@@ -3,8 +3,10 @@
 Decoded by src/world/track/surveyedroad.js (surveyHeights, land) and src/world/terrain/terraingen.js (surveyCode):
   <name>_heights.bin  the grid, row 0 at the SOUTH edge, x0/y0 its south-west node in the game map frame (metres
                       east/north of the control line: the local frame minus lap.npz C0), `spacing` m between nodes.
-                      float32 heights (encoding 'float32'), or uint16 steps of zStep above zMin ('uint16'); either way
-                      little-endian with the byte planes shuffled (all first bytes, then all second bytes, ...), deflate-raw.
+                      float32 heights (encoding 'float32'), or uint16 steps of zStep above zMin ('uint16') stored as
+                      the zigzag residual (mod 2^16) of the plane predictor west + south - south-west (west alone in
+                      row 0, south alone in column 0); either way little-endian with the byte planes shuffled (all
+                      first bytes, then all second bytes, ...), deflate-raw.
                       Heights are absolute (the circuit's datum is subtracted in the game).
   <name>_forest.bin   optional: one bit per node, same order, least significant bit first, deflate-raw.
   src/world/circuits/<name>_terrain.js  exports <CONST>_HEIGHTS = {x0, y0, spacing, nx, ny, offset, encoding,
@@ -34,26 +36,39 @@ def pack_heights(H, encoding='float32', z_step=0.02):
     H = np.asarray(H, np.float64)
     if not np.isfinite(H).all():
         raise ValueError('heightfield has holes: fill them before packing')
-    if encoding == 'float32':
-        a = np.ascontiguousarray(H, '<f4'); meta = {}
-    elif encoding == 'uint16':
+    if encoding == 'uint16':
         z_min = float(np.floor(H.min() / z_step) * z_step)
         q = np.round((H - z_min) / z_step)
         if q.max() > 65535:
             raise ValueError('relief %.1f m too large for uint16 at %.3f m steps' % (H.max() - z_min, z_step))
-        a = np.ascontiguousarray(q, '<u2'); meta = {'zMin': round(z_min, 4), 'zStep': z_step}
-    else:
+        return pack_steps(q), {'zMin': round(z_min, 4), 'zStep': z_step}
+    if encoding != 'float32':
         raise ValueError(encoding)
-    k = a.dtype.itemsize
-    planes = a.view(np.uint8).reshape(-1, k).T.ravel()
-    return _deflate(planes.tobytes()), meta
+    planes = np.ascontiguousarray(H, '<f4').view(np.uint8).reshape(-1, 4).T.ravel()
+    return _deflate(planes.tobytes()), {}
+
+
+def pack_steps(q):
+    """(ny, nx) uint16 steps -> zigzag plane-predictor residuals (mod 2^16), byte planes, deflated."""
+    q = np.asarray(q).astype(np.int64)
+    d = q.copy()
+    d[:, 1:] -= q[:, :-1]
+    d[1:] -= q[:-1]
+    d[1:, 1:] += q[:-1, :-1]
+    d = (d + 32768) % 65536 - 32768
+    z = np.ascontiguousarray((d << 1) ^ (d >> 63), '<u2')
+    return _deflate(z.view(np.uint8).reshape(-1, 2).T.ravel().tobytes())
 
 
 def unpack_heights(b, nx, ny, encoding='float32', z_min=0.0, z_step=1.0):
     raw = np.frombuffer(zlib.decompress(b, -15), np.uint8)
     k = 4 if encoding == 'float32' else 2
     a = raw.reshape(k, -1).T.copy().view('<f4' if k == 4 else '<u2').ravel().reshape(ny, nx)
-    return a.astype(np.float32) if k == 4 else (z_min + a * z_step).astype(np.float32)
+    if k == 4:
+        return a.astype(np.float32)
+    a = (a.astype(np.int64) >> 1) ^ -(a.astype(np.int64) & 1)
+    a = np.cumsum(np.cumsum(a, axis=0), axis=1) % 65536
+    return (z_min + a * z_step).astype(np.float32)
 
 
 def pack_forest(mask):

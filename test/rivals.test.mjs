@@ -3,21 +3,16 @@
 // rivals turn in qualifying, and a qualifying session run by the game.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { circuitById } from '../src/world/circuits/index.js';
-import { prepareCircuit } from '../src/world/track/surveyedroad.js';
-import { getTrack } from '../src/world/track/track.js';
 import { Race, aiLimits } from '../src/sim/race.js';
 import { RIVALS, rivalOf } from '../src/game/rivals.js';
 import { DRIVERS } from '../src/game/teams.js';
 import { MEDAL_PACE, soloLap, medalTimes } from '../src/game/trial.js';
 import { rivalLaps, classify, lapTargets } from '../src/game/qualifying.js';
 import { Engineer } from '../src/game/engineer.js';
+import { course, gamesOn } from './helpers.mjs';
 
-globalThis.window ??= { innerHeight: 900 };          // (snapshot() reads the window's height)
-const { Game } = await import('../src/game/game.js');
 
-await prepareCircuit(circuitById('arvenne'));
-const track = getTrack('arvenne');
+const track = await course('arvenne');
 const byStyle = (label) => RIVALS.filter((r) => r && r.style === label);
 
 test('every rival has a style of their own, the same from race to race', () => {
@@ -73,11 +68,7 @@ test('a race drives each rival to their style: in a fight, in the rain and on th
   assert.ok(plain.cars.every((c) => c.driver === null && c.ai.wetPace === 1));
 });
 
-const model = (id, cls) => ({ id, class: cls, anchors: {}, dims: { wheelbase: 3.4, height: 1.05, width: 1.9, length: 5.2 }, body: null });
-const models = [model('ferrari_499p', 'lmh'), model('redbull_rb17', 'f1')];
-const noop = () => {};
-const cars = new Proxy({}, { get: (t, k) => (k in t ? t[k] : noop), set: (t, k, v) => { t[k] = v; return true; } });
-const game = () => new Game({ track, cars, models, sampler: { height: () => 0 }, input: null, setEvening: null });
+const game = await gamesOn(track);
 
 test('the game names the rivals of a race on this machine, and the engineer has a word about each', () => {
   const g = game();

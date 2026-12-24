@@ -20,6 +20,11 @@ import { KIND, PROTOCOL, decode } from '../src/net/protocol.js';
 import { Room } from './room.mjs';
 import { WebSocketServer } from './ws.mjs';
 
+// What one connection may say in a second, by kind of message: the rest is not read. A driver's machine sends at most 120
+// states and a handful of the others; the room is for all it sent while its link stood still, which arrives at once.
+const MOST = { [KIND.JSON]: 60, [KIND.CAR]: 600 };
+const HELLO_MS = 10000;         // a connection that has not joined by then is dropped (one that was turned away never will)
+
 function options(argv, o = {}) {
   o = { port: 8642, bind: '0.0.0.0', cert: null, key: null, quiet: false, gridSize: 20, ...o };
   const intArg = (flag, val, lo, hi) => {
@@ -120,7 +125,12 @@ function startServer(o) {
       close: () => ws.close(),
       get buffered() { return ws.bufferedAmount; },
     }, { local: fromThisMachine(req) });
+    setTimeout(() => { if (!player.greeted) ws.terminate(); }, HELLO_MS).unref();
+    let second = 0, left;
     ws.on('message', (data, binary) => {
+      const t = Date.now();
+      if (Math.abs(t - second) >= 1000) { second = t; left = { ...MOST }; }
+      if (!(left[data[0]]-- > 0)) return;
       const m = binary ? decode(new Uint8Array(data.buffer, data.byteOffset, data.byteLength)) : null;
       // (a message the room trips over drops its sender, not the room)
       try {
@@ -140,7 +150,7 @@ function startServer(o) {
       log(`Alpenglow server running (port ${port}). Keep this window open; close it to stop the server.`);
       log(`  on this computer: open the game, Multiplayer, Connect (or ${scheme}://localhost:${port}/)`);
       for (const a of room.joinAt) log(`  other players on your network: Multiplayer, Server ${a}, Connect`);
-      resolve({ port, room, close: () => new Promise((r) => { room._end(); for (const c of wss.clients) c.terminate(); wss.close(); server.close(r); }) });
+      resolve({ port, room, close: () => new Promise((r) => { room._end(); for (const c of wss.clients) c.close(); wss.close(); server.close(r); }) });
     });
   });
 }

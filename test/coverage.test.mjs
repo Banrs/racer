@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { LOD_COUNT } from '../src/render/carlod.js';
 import { gpu } from '../src/gpu/device.js';
 import { CarCoverage, canFilterBody, partitionBody } from '../src/render/coverage.js';
 
@@ -8,8 +9,10 @@ test('coverage requires storage-compatible full-size rigid body indices and a le
   const body = { zones: { length: 80000 }, indices: new Uint32Array(600000) };
   const can = (model = {}, part = body, caps = limits) => canFilterBody(model, part, 32 * part.zones.length, caps);
   assert.ok(can());
+  const split = { zones: { length: 150000 }, indices: new Uint32Array(450000) };
+  assert.ok(can({}, split, { ...limits, maxStorageBufferBindingSize: 8 << 20 }));
+  assert.ok(!can({}, split)); // its split vertices exceed this device's binding cap
   assert.ok(can({ articulations: [{ part: 1 }] }));
-  assert.ok(!can({ headPart: 0, class: 'f1' }));
   assert.ok(!can({ wiper: { blade: 0 } }));
   assert.ok(!can({ articulations: [{ part: 0 }] }));
   assert.ok(!can({}, { ...body, indices: new Uint16Array(600000) }));
@@ -56,14 +59,15 @@ test('dense bodies reuse scratch space and retain every instance when the budget
   };
   gpu.features = new Set();
   assert.equal(await CarCoverage.create({}), null, 'fallback without indirect-first-instance');
-  const mesh = { indexCount: 3_000_000, indexFormat: 'uint32', vb: new GPUBuffer(), ib: new GPUBuffer() };
-  const c = new CarCoverage({ count: 20, bodyBuf: new GPUBuffer() }, [mesh, null], { getBindGroupLayout() {} });
+  const mesh = { indexCount: 3_000_000, indexFormat: 'uint32', vb: new GPUBuffer(), ib: new GPUBuffer(), coverageSource: true };
+  const slots = [{ lods: [[mesh]] }, { lods: [[]] }];
+  const c = new CarCoverage({ count: 20, bodyBuf: new GPUBuffer(), slots }, [mesh, null], { getBindGroupLayout() {} });
   const view = { ubo: new GPUBuffer() };
   const enc = { beginComputePass() { return {
     setPipeline() {}, setBindGroup() {}, end() {},
     dispatchWorkgroups(n) { assert.equal(n, Math.ceil(mesh.indexCount / 192)); },
   }; } };
-  c.prepare(enc, view, [1, 0, 3, 3, 3, 5]); // other LOD, other model
+  c.prepare(enc, view, [1, 0, 3, LOD_COUNT, 3, 5]); // other LOD, other model
   assert.equal(bytes, 0);
   c.prepare(enc, view, [0, 1, 1]);
   assert.equal(bytes, mesh.indexCount * 4);
@@ -71,7 +75,13 @@ test('dense bodies reuse scratch space and retain every instance when the budget
   assert.equal(groups, 1);
   assert.equal(c.frame[1], null);
   assert.deepEqual(c.frame[2].draw.args, [0, 1, 0, 0, 2]);
+  c.prepare(enc, view, [1, 2, 1], [0, 2, 1]);
+  assert.equal(c.frame[2], null);
+  const outgoing = [];
+  c.draw({ setIndexBuffer() {}, drawIndexedIndirect(d) { outgoing.push(d.args[4]); } }, mesh, 2, 1, true);
+  assert.deepEqual(outgoing, [2], 'filter the outgoing dense body');
   c.prepare(enc, view, [0, 2, 10]);
+  assert.equal(c.outgoing[2], null);
   assert.ok(bytes <= 64 * 1024 * 1024);
   const drawn = [];
   let direct = 0;
@@ -86,4 +96,15 @@ test('dense bodies reuse scratch space and retain every instance when the budget
   }, mesh, 2, 10);
   assert.equal(direct, 1);
   assert.deepEqual(drawn, [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+
+  c.cars.cabinCar = 3;
+  c.prepare(enc, view, [0, 2, 3]);
+  assert.equal(c.frame[3], null);
+  const mixed = [];
+  c.draw({
+    setIndexBuffer() {},
+    drawIndexedIndirect(d) { mixed.push(['filtered', d.args[4]]); },
+    drawIndexed(n, count, start, base, first) { mixed.push(['full', first, count, n]); },
+  }, mesh, 2, 3);
+  assert.deepEqual(mixed, [['filtered', 2], ['full', 3, 1, mesh.indexCount], ['filtered', 4]]);
 });

@@ -2,7 +2,7 @@
 // and a local first bounce. The depth pass uses the scene meshes, independent of the player's view.
 import { texture, storageBuffer, computePassPipeline, entryBindGroup } from '../gpu/device.js';
 import { m4, v3 } from '../core/math.js';
-import { SHADOW_FORMAT, WGSL_COMMON, WGSL_VIEW, frameBindGroup } from './common.js';
+import { SHADOW_FORMAT, WGSL_COMMON, WGSL_VIEW } from './common.js';
 import { WGSL_LIGHT_TYPES } from './lights.js';
 
 const NEAR = 0.24;
@@ -33,12 +33,23 @@ function setProjectorView(v, data, index) {
 // A single bilinear comparison suffices in the temporally integrated air volume.
 const WGSL_PROJECTOR = /* wgsl */`
 const LAMP_NEAR = ${NEAR};
+// Coaxial backscatter is drawn by three layers (continuous air, wheel
+// mist and resolved drops). Roll off this shared peak only when looking
+// down the nearby projector. Crossing beams and oncoming lamps retain
+// their full phase function. This never changes the light on a surface.
+fn beamVeil(source: vec3f, eye: vec3f, cosine: f32) -> f32 {
+  let d = source - eye;
+  return (1.0 - smoothstep(100.0, 576.0, dot(d,d))) * smoothstep(0.69, 0.944, -cosine);
+}
 fn beamVisibility(index: i32, p: vec3f, n: vec3f, surface: bool) -> f32 {
   let lamp = lightU.dyn[index];
   let toPoint = p - lamp.pos.xyz;
   let d = length(toPoint);
   let biased = toPoint + n * (0.0015 + 0.00062 * d);
-  let q = beamCoords(lamp, biased);
+  // (lampFrame's axes, as packed once per frame on the CPU)
+  let frame = mat3x3f(lightU.frames[index * 2].xyz * lamp.prm.y, lightU.frames[index * 2 + 1].xyz * lamp.prm.z, lamp.dir.xyz);
+  let pb = biased * frame;
+  let q = vec3f(pb.xy / (max(pb.z, 0.001) * lamp.prm.yz), pb.z);
   if (q.z <= LAMP_NEAR) { return 1.0; }
   let uv = ndcToUv(q.xy);
   let grazing = 1.0 - sat(dot(n, -toPoint) / max(d, 0.01));
@@ -56,7 +67,7 @@ fn beamVisibility(index: i32, p: vec3f, n: vec3f, surface: bool) -> f32 {
   let v = vec2f(0.56, 0.83) * texel;
   // 1 - near / z is affine across a plane in projector UV. Follow that plane
   // through the filter, especially on the strip of road just beyond a tyre.
-  let axisN = (n * lampFrame(lamp)).xy;
+  let axisN = (n * frame).xy;
   let incidence = max(-dot(n, biased), max(0.012 * d, 0.02));
   let grad = 2.0 * LAMP_NEAR * lamp.prm.yz * vec2f(1.0, -1.0) * axisN / incidence;
   let limit = 0.16 * LAMP_NEAR / q.z;
@@ -263,9 +274,8 @@ var<workgroup> tile: array<Patch, 64>;
 }`;
 
 class Headlights {
-  constructor(View, textures) {
+  constructor(View) {
     this.views = [new View('lamp-l'), new View('lamp-r')];
-    this.setTextures(textures);
     this.depth = texture('headlamp-depth', SHADOW_FORMAT, WIDTH, HEIGHT, { layers: 2 });
     this.depthView = this.depth.createView({ dimension: '2d-array' });
     this.targets = this.views.map((_, i) => this.depth.createView({ dimension: '2d', baseArrayLayer: i, arrayLayerCount: 1 }));
@@ -273,9 +283,6 @@ class Headlights {
     this.field = storageBuffer('headlamp-bounce', GRID[0] * GRID[1] * GRID[2] * 32);
   }
 
-  setTextures(textures) {
-    for (const v of this.views) v.group = frameBindGroup(v.ubo, textures);
-  }
 
   async init() {
     [this.fit, this.scatter] = await Promise.all(['fit', 'scatter'].map((entry) =>

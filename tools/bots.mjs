@@ -13,7 +13,6 @@ import { circuitById } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack } from '../src/world/track/track.js';
 import { Race } from '../src/sim/race.js';
-import { WEATHER_GRIP } from '../src/sim/params.js';
 import { CAR_CATALOG } from '../src/world/carassets.js';
 
 // A WebSocket whose traffic each way is held back by latency ± jitter ms (never reordered).
@@ -61,7 +60,7 @@ function startBot({ url, name, latency = 0, jitter = 0, host = null, log = () =>
       });
       const hasF1 = models.some((m) => m.class === 'f1');
       const opts = { laps: host?.laps ?? def.laps, models, start: hasF1 ? s.startF1 : s.startLM,
-        difficulty: s.difficulty, grip: WEATHER_GRIP[s.weather] ?? 1 };
+        difficulty: s.difficulty };
       bot.race = new Race({ ...opts, track: getTrack(def.id), carCount: n, seed: config.seed, role: 'client', playerSlot: slot,
         humanSlots: config.humans.map((h) => h.slot), ghostHumans: s.contact !== 'full' });
       net.follow(bot.race);

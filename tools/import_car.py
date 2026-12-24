@@ -30,7 +30,7 @@ from scipy.spatial import cKDTree
 from scipy.optimize import least_squares
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
-from PIL import Image, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ZONE = {"PAINT": 0, "ACCENT": 1, "CARBON": 2, "GLASS": 3, "HEADLIGHT": 4, "TAILLIGHT": 5, "TYRE": 6, "RIM": 7, "METAL": 8, "DISC": 9, "ALLOY": 10,
@@ -145,6 +145,29 @@ def build_atlas(texdir):
         px = np.pad(lin_to_srgb(rgb), ((g, g), (g, g), (0, 0)), mode="edge")
         atlas[(k // cols) * tile:(k // cols + 1) * tile, (k % cols) * tile:(k % cols + 1) * tile] = np.clip(np.rint(px), 0, 255)
     return atlas
+# The game's own logo (src/index.html), 65 wide and 34 high, its top at y = 2
+LOGO = [[(0, 36), (28, 2), (41, 2), (13, 36)], [(20, 36), (44, 7), (65, 36), (50, 36), (43, 24), (34, 36)]]
+LOGO_COLOUR = (255, 134, 85)
+def draw_logo(im, x, y, width, colour):       # x, y: its centre
+    k = 8; k1 = width / 65 * k; box = [int(x - width / 2) - 2, int(y - width / 3) - 2, int(x + width / 2) + 3, int(y + width / 3) + 3]
+    mask = Image.new("L", ((box[2] - box[0]) * k, (box[3] - box[1]) * k)); d = ImageDraw.Draw(mask)
+    for shape in LOGO: d.polygon([((x - box[0]) * k + (px - 32.5) * k1, (y - box[1]) * k + (py - 19) * k1) for px, py in shape], fill=255)
+    im.paste(colour, box[:2], mask.resize((box[2] - box[0], box[3] - box[1]), Image.LANCZOS))
+# The car maker's marks give way to the game's: the boss of the steering wheel, the chassis plate, the name on a label.
+def own_marks(atlas):
+    at = {t[0]: ((k % ATLAS["cols"]) * ATLAS["tile"], (k // ATLAS["cols"]) * ATLAS["tile"]) for k, t in enumerate(TILES)}
+    out = atlas.copy(); x0, y0 = at["steer"]; part = out[y0:y0 + 300, x0:x0 + 256].astype(np.float64)
+    yy, xx = np.mgrid[0:300, 0:256]; r = np.hypot(xx - 129, yy - 174)
+    boss = (r < 108) | ((r < 140) & (part[..., 0] > 40) & (part[..., 2] < 0.65 * part[..., 0]) & (part[..., 1] > 0.88 * part[..., 0]))      # (its yellow, to the last blended pixel)
+    shade = np.where(r < 108, 1.0, np.clip(part[..., 1] / 240, 0.5, 1.0))[..., None]
+    out[y0:y0 + 300, x0:x0 + 256] = np.where(boss[..., None], np.rint(np.array([25, 28, 33]) * shade), part).astype(np.uint8)
+    im = Image.fromarray(out); draw_logo(im, x0 + 128, y0 + 172, 150, LOGO_COLOUR)
+    x0, y0 = at["decals"]; d = ImageDraw.Draw(im)
+    d.rectangle((x0 + 476, y0 + 924, x0 + 620, y0 + 974), fill=(17, 17, 18))
+    draw_logo(im, x0 + 509, y0 + 949, 52, (205, 205, 208))
+    for k, w in enumerate((72, 60, 66, 48)): d.rectangle((x0 + 544, y0 + 932 + 10 * k, x0 + 544 + w, y0 + 935 + 10 * k), fill=(150, 150, 154))
+    d.rectangle((x0 + 288, y0 + 745, x0 + 348, y0 + 763), fill=tuple(int(v) for v in np.median(atlas[y0 + 725:y0 + 740, x0 + 310:x0 + 345].reshape(-1, 3), axis=0)))
+    return np.asarray(im)
 def tile_uv(uv, name):                       # uv: unit square, v down -> the atlas
     cols, tile, g = ATLAS["cols"], ATLAS["tile"], ATLAS["gutter"]; rows = -(-len(TILES) // cols)
     k = [t[0] for t in TILES].index(name)
@@ -164,8 +187,13 @@ def encode(P, N, U, Z, T, uvs):
     qu = np.clip(np.rint(U * 65535), 0, 65535).astype(np.int64) if uvs else np.zeros((len(P), 2), np.int64)
     uniq, inv = np.unique(np.concatenate([q, o, qu, Z[:, None], T[:, None]], 1), axis=0, return_inverse=True)
     tri = inv.reshape(-1, 3); tri = tri[(tri[:, 0] != tri[:, 1]) & (tri[:, 1] != tri[:, 2]) & (tri[:, 0] != tri[:, 2])]
-    idx = tri.reshape(-1).astype(np.int64)
-    flags = 1 | 4 | (2 if uvs else 0)
+    return write_mesh(mn, scale, uniq, tri.reshape(-1).astype(np.int64), uvs), len(uniq), len(tri)
+# uniq is in np.unique's row order, which numbers the vertices. They are written in first-use order (unused ones last),
+# so neighbours in the index stream are near in every stream; flag 8 tells the decoder to sort them back.
+def write_mesh(mn, scale, uniq, idx, uvs):
+    first = np.full(len(uniq), len(idx)); np.minimum.at(first, idx, np.arange(len(idx)))
+    order = np.argsort(first, kind="stable"); uniq = uniq[order]; idx = np.argsort(order)[idx]
+    flags = 1 | 4 | 8 | (2 if uvs else 0)
     out = bytearray(struct.pack("<3f3f3I", *mn, *scale, len(uniq), len(idx), flags))
     def stream16(col):
         d = ((np.diff(uniq[:, col], prepend=0) + 32768) % 65536) - 32768; c = ((d << 1) ^ (d >> 15)) & 0xFFFF
@@ -185,7 +213,7 @@ def encode(P, N, U, Z, T, uvs):
     while rest.any(): count += rest > 0; rest = rest >> 7
     cols = np.stack([((v >> (7 * c)) & 127) | np.where(c < count - 1, 128, 0) for c in range(int(count.max()))], 1)
     out += cols[np.arange(cols.shape[1])[None, :] < count[:, None]].astype(np.uint8).tobytes()
-    return bytes(out), len(uniq), len(tri)
+    return bytes(out)
 
 # --------------------------------------------------------------------------------------------------------------- rig
 # Connected pieces of a triangle soup (corners welded by position); with `angle` (degrees) pieces also end at edges
@@ -409,7 +437,7 @@ def main():
 
     log("building the textures ...")
     mask = np.asarray(Image.open(args.livery).convert("RGBA")) if args.livery else np.array([[[0, 255, 0, 0]]], np.uint8)
-    atlas = build_atlas(args.textures)
+    atlas = own_marks(build_atlas(args.textures))
 
     # ---- measured anchors and dimensions
     A = json.loads(json.dumps(base["anchors"]))
@@ -423,6 +451,7 @@ def main():
         A["wheelDisplay"] = {"centre": r5(c), "right": [round(float(np.abs(pts[:, 0] - c[0]).max()), 5), 0.0, 0.0], "up": r5(up * np.abs((pts - c) @ up).max())}
     led = P3[body & (zone == ZONE["SHIFTLED"])].reshape(-1, 3)
     if len(led): A["shiftLights"] = [round(float(led[:, 0].min()), 5), round(float(led[:, 0].max()), 5)]
+    A["shiftLamps"] = 12                       # (separate round lamps, evenly spaced)
     bp = P3[body].reshape(-1, 3)
     dims = dict(base["dims"]); dims.update({"length": round(float(np.ptp(bp[:, 2])), 5), "width": round(float(2 * np.abs(bp[:, 0]).max()), 5), "height": round(float(bp[:, 1].max()), 5),
         "wheelbase": round(float(wheelbase), 5), "trackF": round(float(wheels["RF"][0] - wheels["LF"][0]), 5), "trackR": round(float(wheels["RR"][0] - wheels["LR"][0]), 5),

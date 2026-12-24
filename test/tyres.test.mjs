@@ -3,15 +3,11 @@
 // player's; and the race engineer's lines about them.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { circuitById } from '../src/world/circuits/index.js';
-import { prepareCircuit } from '../src/world/track/surveyedroad.js';
-import { getTrack } from '../src/world/track/track.js';
 import { Race } from '../src/sim/race.js';
 import { COMPOUNDS, COMPOUND_IDS, START_TEMP, TYRE_FLOOR, tyreGrip, tyreHeat, tyreState, wearScale, pickCompound } from '../src/sim/compound.js';
 import { Engineer } from '../src/game/engineer.js';
+import { course, gamesOn } from './helpers.mjs';
 
-globalThis.window ??= { innerHeight: 900 };          // (snapshot() reads the window's height)
-const { Game } = await import('../src/game/game.js');
 const { SETTINGS_SCHEMA, resultsView } = await import('../src/ui/settings.js');
 
 const { soft, medium, hard, inter, wet } = COMPOUNDS;
@@ -81,13 +77,11 @@ test('the compound for a race follows its length, the pace and the sky', () => {
   assert.equal(pick(0.67, 0.78), 'soft');
 });
 
-await prepareCircuit(circuitById('arvenne'));
-const track = getTrack('arvenne');
+const track = await course('arvenne');
 
 test('a field races on its sets: they warm up, wear and slow the cars that wear them out', () => {
   const run = (tyres, laps = 2) => {
     const race = new Race({ track, carCount: 4, models: Array(4).fill({ class: 'f1' }), role: 'host', playerSlot: -1, laps, difficulty: 0.62, seed: 11, tyres });
-    assert.equal(race.planning, !!tyres, 'on tyres the rivals carry a second speed plan, for a worn set');
     const base = race.cars.map((c) => c.wheels.map((w) => w.gripBase ?? w.gripScale)), marks = [];
     let hot = 0, last = 0, incidents = 0;
     for (let i = 0; i < 60 * 600 && !race.complete; i++) {
@@ -105,7 +99,7 @@ test('a field races on its sets: they warm up, wear and slow the cars that wear 
   const on = run({ compound: 'auto' });
   assert.equal(on.race.tyres, true);
   for (const c of on.race.cars) {
-    assert.ok(c.ai.planLo && c.ai.planHi && c.ai.blendK < 1, 'the plan in use lies between the two: ' + c.ai.blendK);
+    assert.ok(c.ai.low > 0 && c.ai.low < 1, 'the plan in use lies between a new set\'s and a worn one\'s: ' + c.ai.low);
     const ty = c.tyres;
     assert.equal(ty.compound.id, 'soft', 'a short race at a Pro\'s pace is a Soft\'s');
     const worst = Math.max(...ty.wear), least = Math.min(...ty.wear);
@@ -124,9 +118,8 @@ test('a field races on its sets: they warm up, wear and slow the cars that wear 
   assert.equal(off.race.tyres, false);
   off.race.cars.forEach((c, k) => {
     assert.equal(c.tyres, undefined);
-    assert.equal(c.ai.planLo, undefined);
     assert.deepEqual(c.wheels.map((w) => w.gripScale), off.base[k]);
-    assert.deepEqual([c.ai.gripK, c.ai.tyrePace, c.ai.blendK], [c.ai._grip0, 1, 1]);
+    assert.deepEqual([c.ai.gripK, c.ai.tyrePace, c.ai.low], [c.ai._grip0, 1, 0]);
   });
 });
 
@@ -145,11 +138,7 @@ test('in the rain the field is on Wets, and they run in their window', () => {
   assert.ok(field('clear').cars.every((c) => c.tyres.compound.wet === soft.wet));
 });
 
-const model = (id, cls) => ({ id, class: cls, anchors: {}, dims: { wheelbase: 3.4, height: 1.05, width: 1.9, length: 5.2 }, body: null });
-const models = [model('ferrari_499p', 'lmh'), model('redbull_rb17', 'f1')];
-const noop = () => {};
-const cars = new Proxy({}, { get: (t, k) => (k in t ? t[k] : noop), set: (t, k, v) => { t[k] = v; return true; } });
-const game = () => new Game({ track, cars, models, sampler: { height: () => 0 }, input: null, setEvening: null });
+const game = await gamesOn(track);
 
 test('the game fits the set the driver chose, shows it, and reports it at the flag', () => {
   const g = game();

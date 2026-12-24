@@ -2,24 +2,16 @@
 // for the leader once the time is up, a lapped car is classified a lap down, and a trial's medals and stored best lap.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { circuitById } from '../src/world/circuits/index.js';
-import { prepareCircuit } from '../src/world/track/surveyedroad.js';
-import { getTrack } from '../src/world/track/track.js';
 import { Race } from '../src/sim/race.js';
+import { course, gamesOn } from './helpers.mjs';
 
 const store = new Map();
-globalThis.window ??= { innerHeight: 900, localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) } };
-const { Game } = await import('../src/game/game.js');
+globalThis.window ??= { localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) } };
 const { MEDAL_PACE, medalFor, loadTrace, saveTrace } = await import('../src/game/trial.js');
 const { resultsView } = await import('../src/ui/settings.js');
 
-await prepareCircuit(circuitById('arvenne'));
-const track = getTrack('arvenne');
-const model = (id, cls) => ({ id, class: cls, anchors: {}, dims: { wheelbase: 3.4, height: 1.05, width: 1.9, length: 5.2 }, body: null });
-const models = [model('ferrari_499p', 'lmh'), model('redbull_rb17', 'f1')];
-const noop = () => {};
-const cars = new Proxy({}, { get: (t, k) => (k in t ? t[k] : noop), set: (t, k, v) => { t[k] = v; return true; } });
-const game = () => new Game({ track, cars, models, sampler: { height: () => 0 }, input: null, setEvening: null });
+const track = await course('arvenne');
+const game = await gamesOn(track);
 // Runs a game to its end with the AI at the player's wheel (the green hands the car to the player: taken back then).
 function drive(g, each) {
   g.inputEnabled = true;

@@ -4,7 +4,7 @@
 //   texB rgba8: premultiplied normal.xy * 0.5 + 0.5 (r, g), baked shading (b), accent coverage (a: hat, shirt under
 //               an open jacket, a chest band). What is left of the coverage is hair (above the shoulders) or shoes.
 // The colours are chosen per spectator in the static shader (src/render/static.js), so one atlas dresses everyone.
-import { gpu, fullscreenPipeline, drawFullscreen, WGSL_DOWN_COLOR, downsampleMips } from '../gpu/device.js';
+import { gpu, texture, unscoped, fullscreenPipeline, drawFullscreen, WGSL_DOWN_COLOR, downsampleMips } from '../gpu/device.js';
 import { WGSL_COMMON } from './common.js';
 
 const CROWD = { COLS: 16, ROWS: 4, SEATED: 48, STANDING: 16, W: 2048, H: 1024, MIPS: 6 };
@@ -112,18 +112,22 @@ fn figure(p: vec2f, id: i32) -> Hit {
   if (t.reg == TOP) {
     let ty = (p.y - hipY) / (shY - hipY);
     let mid = abs(p.x - cx * mix(0.3, 1.0, sat(ty)));
-    t.sh *= mix(0.78, 1.0, smoothstep(0.0, 0.4, ty));
+    t.sh *= mix(0.9, 1.0, smoothstep(0.0, 0.4, ty));
     if (r5.y < 0.3 && mid < 0.02 + 0.045 * ty && ty < 0.97) { t = paint(t, ACC, 0.95); }             // open jacket
     else if (r5.y > 0.86 && ty > 0.6 && ty < 0.73) { t = paint(t, ACC, 1.0); }                       // chest band
     else if (r5.y > 0.3 && r5.y < 0.42 && mid < 0.008) { t.sh *= 0.7; }                              // zip
+    else if (r5.y > 0.42 && r5.y < 0.5 && ty < 0.9 && fract(p.y / 0.075) < 0.42) { t = paint(t, ACC, 1.0); }   // hoops
+    else if (r5.y > 0.5 && r5.y < 0.62 && ty > 0.5 && ty < 0.76 && mid < 0.075) { t = paint(t, ACC, 1.0); }   // a print
+    else if (r5.y > 0.62 && r5.y < 0.7 && ty > 0.66) { t = paint(t, ACC, 1.0); }                    // a yoke
+    else if (!child && r5.y > 0.7 && r5.y < 0.78 && abs(mid - 0.098 * wide) < 0.017) { t = paint(t, DARK, 0.9); }   // a rucksack's straps
     let nl = (p - vec2f(cx, shY + 0.005)) / vec2f(0.05, 0.03 + 0.05 * r4.x);
-    if (dot(nl, nl) < 1.0) { t = paint(t, SKIN, 0.82); }                                              // neckline
+    if (dot(nl, nl) < 1.0) { t = paint(t, SKIN, 0.92); }                                              // neckline
   }
   h = t;
   // ---- neck, head, face
   let hc = vec2f(cx + (r2.y - 0.5) * 0.03, shY + 0.045 + 0.1 * hs);
   let hr = vec2f(0.076, 0.1) * hs;
-  h = cap(h, p, vec2f(cx, shY - 0.02), vec2f(hc.x, hc.y - 0.07 * hs), 0.043 * hs, 0.043 * hs, 0.02, SKIN, 0.72);
+  h = cap(h, p, vec2f(cx, shY - 0.02), vec2f(hc.x, hc.y - 0.07 * hs), 0.043 * hs, 0.043 * hs, 0.02, SKIN, 0.86);
   h = ell(h, p, hc, hr, 0.1, SKIN, 1.0);
   let q = (p - hc) / hr;
   // hair: 0 short, 1 long, 2 bald, 3 cap, 4 beanie, 5 brimmed hat, 6 hood, 7 short with a bun
@@ -138,7 +142,7 @@ fn figure(p: vec2f, id: i32) -> Hit {
     else if (abs(e.y) < 0.008 && abs(abs(e.x) - 0.03 * hs) < 0.014) { h.sh *= 0.5; }
     if (abs(p.y - (hc.y - 0.048 * hs)) < 0.005 && abs(p.x - hc.x) < 0.02) { h.sh *= 0.7; }
     if (!child && r4.x < 0.12 && q.y < -0.28 + 0.3 * abs(q.x)) { h = paint(h, DARK, 0.9); }           // beard
-    if (style == 3 || style == 5) { h.sh *= mix(0.62, 1.0, smoothstep(0.03, -0.03, p.y - hc.y)); }   // brim shadow
+    if (style == 3 || style == 5) { h.sh *= mix(0.7, 1.0, 1.0 - smoothstep(-0.03, 0.03, p.y - hc.y)); }   // brim shadow
   }
   if (style == 0 || style == 7) {
     let cut = hc.y + (0.045 - 0.065 * smoothstep(0.55, 1.0, abs(q.x))) * hs;
@@ -207,6 +211,28 @@ fn figure(p: vec2f, id: i32) -> Hit {
   return h;
 }
 
+// The share of the open light the figure leaves its own surface at p (n: the normal there, z: the depth): the horizon
+// that nearer parts raise over the surface, cos^2 of it averaged over six directions, looked for at two distances.
+fn openTo(p: vec2f, id: i32, z: f32, n: vec2f) -> f32 {
+  let tilt = n / sqrt(max(1.0 - dot(n, n), 0.1));
+  var sum = 0.0;
+  for (var k = 0; k < 6; k++) {
+    let a = (f32(k) + 0.5) * 1.0471976;
+    let d = vec2f(cos(a), sin(a));
+    var up = 0.0;
+    for (var m = 0; m < 2; m++) {
+      let r = select(0.035, 0.09, m == 1);
+      let o = figure(p + d * r, id);
+      if (o.reg == 0) { continue; }
+      // (a round limb does not shade itself; the layers stand further apart than the limbs they order)
+      let dz = max((o.z - z) * 0.6 + min(dot(tilt, d), 0.0) * r * 0.3 - 0.003, 0.0);
+      up = max(up, dz * dz / (dz * dz + r * r));
+    }
+    sum += 1.0 - up;
+  }
+  return sum / 6.0;
+}
+
 struct Out { @location(0) a: vec4f, @location(1) b: vec4f }
 @fragment fn fs_main(in: FsOut) -> Out {
   let dim = vec2f(${CROWD.W}.0, ${CROWD.H}.0);
@@ -215,7 +241,7 @@ struct Out { @location(0) a: vec4f, @location(1) b: vec4f }
   let c = floor(in.uv * cell);
   let id = i32(c.y) * ${CROWD.COLS} + i32(c.x);
   let sizePx = dim / cell;
-  var top = 0.0; var skin = 0.0; var legs = 0.0; var acc = 0.0; var cov = 0.0; var sh = 0.0; var n = vec2f(0.0);
+  var top = 0.0; var skin = 0.0; var legs = 0.0; var acc = 0.0; var cov = 0.0; var sh = 0.0; var n = vec2f(0.0); var z = 0.0;
   for (var j = 0; j < 4; j++) { for (var i = 0; i < 4; i++) {
     let q = (floor(px) + (vec2f(f32(i), f32(j)) + 0.5) / 4.0 - c * sizePx) / sizePx;      // 0..1 in the cell
     let p = vec2f(q.x - 0.5, (1.0 - q.y) * 2.0);
@@ -223,9 +249,13 @@ struct Out { @location(0) a: vec4f, @location(1) b: vec4f }
     if (q.x < 0.03 || q.x > 0.97 || q.y < 0.015 || q.y > 0.985) { continue; }
     let h = figure(p, id);
     if (h.reg == 0) { continue; }
-    cov += 1.0; sh += h.sh; n += h.n;
+    cov += 1.0; sh += h.sh; n += h.n; z += h.z;
     if (h.reg == TOP) { top += 1.0; } else if (h.reg == SKIN) { skin += 1.0; } else if (h.reg == LEGS) { legs += 1.0; } else if (h.reg == ACC) { acc += 1.0; }
   } }
+  if (cov > 0.0) {
+    let q = (floor(px) + 0.5 - c * sizePx) / sizePx;
+    sh *= openTo(vec2f(q.x - 0.5, (1.0 - q.y) * 2.0), id, z / cov, n / cov);
+  }
   var o: Out;
   o.a = vec4f(top, skin, legs, cov) / 16.0;
   o.b = vec4f((n * 0.5 + 0.5 * cov) / 16.0, sh * 0.8 / 16.0, acc / 16.0);
@@ -236,23 +266,17 @@ let cached = null;
 // Bakes the atlas once (it outlives circuit switches, so it is kept out of the world's allocation scope).
 async function crowdAtlas() {
   if (cached) return cached;
-  const d = gpu.device, scope = gpu.scope;
-  gpu.scope = null;
-  try {
-    const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT;
-    const mk = (label) => d.createTexture({ label, format: 'rgba8unorm', size: [CROWD.W, CROWD.H], mipLevelCount: CROWD.MIPS, usage });
-    const a = mk('crowdA'), b = mk('crowdB');
-    const [pFig, pDown] = await Promise.all([
-      fullscreenPipeline('crowd-figures', FIGURE_FS, [{ format: 'rgba8unorm' }, { format: 'rgba8unorm' }]),
-      fullscreenPipeline('crowd-mip', WGSL_DOWN_COLOR, [{ format: 'rgba8unorm' }]),
-    ]);
-    const enc = d.createCommandEncoder();
-    drawFullscreen(enc, pFig, [a.createView({ baseMipLevel: 0, mipLevelCount: 1 }), b.createView({ baseMipLevel: 0, mipLevelCount: 1 })], [], 'crowd-figures', [0, 0, 0, 0]);
-    for (const t of [a, b]) downsampleMips(enc, t, pDown, 0, 'crowd-mip');
-    d.queue.submit([enc.finish()]);
-    cached = { a, b };
-  } finally { gpu.scope = scope; }
-  return cached;
+  const [pFig, pDown] = await Promise.all([
+    fullscreenPipeline('crowd-figures', FIGURE_FS, [{ format: 'rgba8unorm' }, { format: 'rgba8unorm' }]),
+    fullscreenPipeline('crowd-mip', WGSL_DOWN_COLOR, [{ format: 'rgba8unorm' }]),
+  ]);
+  const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT;
+  const [a, b] = unscoped(() => ['crowdA', 'crowdB'].map((label) => texture(label, 'rgba8unorm', CROWD.W, CROWD.H, { mips: CROWD.MIPS, usage })));
+  const enc = gpu.device.createCommandEncoder();
+  drawFullscreen(enc, pFig, [a.createView({ baseMipLevel: 0, mipLevelCount: 1 }), b.createView({ baseMipLevel: 0, mipLevelCount: 1 })], [], 'crowd-figures', [0, 0, 0, 0]);
+  for (const t of [a, b]) downsampleMips(enc, t, pDown, 0, 'crowd-mip');
+  gpu.device.queue.submit([enc.finish()]);
+  return cached = { a, b };
 }
 
 export { CROWD, crowdAtlas };

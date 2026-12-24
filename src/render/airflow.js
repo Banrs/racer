@@ -8,6 +8,7 @@
 // Infinite spatial resolution, 0 3D textures, 0 GPU compute passes, and batched low-churn ground height updates.
 import { gpu, texture, uniformBuffer } from '../gpu/device.js';
 import { WGSL_CAR_PROFILE } from './carProfile.js';
+import { SURF } from '../world/track/track.js';
 
 const GN = 128;                   // ground map cells per side
 const GH = 2;                     // ground map cell size (m) -> 256 x 256 m coverage around camera
@@ -172,7 +173,6 @@ fn outsideCabin(a: vec3f, b: vec3f) -> vec2f {
 class AirFlow {
   constructor() {
     this.data = new Float32Array(12 + MAX_CARS * CAR_F);
-    this.cars = new Float32Array(MAX_CARS * CAR_F);
     this.carCount = 0; this.moving = 0;
     this.gorg = null;
     this._track = null;
@@ -202,10 +202,17 @@ class AirFlow {
         const wz = (z0 + j + 0.5) * GH;
         const row = j * w * 2;
         for (let i = 0; i < w; i++) {
-          const r = track.surface((x0 + i + 0.5) * GH, wz, this.hint, q);
-          this.hint = q.i;
-          scr[row + i * 2] = r.y;
-          scr[row + i * 2 + 1] = r.type;
+          const wx = (x0 + i + 0.5) * GH;
+          let y, type;
+          if (track.surveyRoad) {                                 // as Track.surface has it, without the place on the lap
+            const g = track.surveyedGround(wx, wz);
+            y = g.y; type = g.material < 0 ? SURF.GRASS : g.material;
+          } else {
+            track.surface(wx, wz, this.hint, q);
+            this.hint = q.i; y = q.y; type = q.type;
+          }
+          scr[row + i * 2] = y;
+          scr[row + i * 2 + 1] = type;
         }
       }
       // Split across toroidal X and Z wrap boundaries (at most 4 batched writeTexture calls!)
@@ -235,7 +242,7 @@ class AirFlow {
     else { this.gorg[0] = gx; this.gorg[1] = gz; }
   }
 
-  update(cam, focus, wind, track) {
+  update(cam, wind, track) {
     // (the ground under every car whose spray is simulated, from 90 m behind the camera to 170 m ahead: off the map
     // the drops never splash and the puffs have no road to skim)
     const cx = cam[0] + cam[3] * 40, cz = cam[2] + cam[4] * 40;
@@ -244,16 +251,15 @@ class AirFlow {
     u[0] = wind[0]; u[1] = wind[1]; u[2] = wind[2]; u[3] = this.carCount;
     u[4] = Math.sin(17 * Math.PI / 180); u[5] = 28.0; u[6] = this.moving; u[7] = 0;
     u[8] = this.gorg ? this.gorg[0] : 0; u[9] = this.gorg ? this.gorg[1] : 0; u[10] = track ? 1 : 0; u[11] = 0;
-    if (this.carCount > 0) u.set(this.cars.subarray(0, this.carCount * CAR_F), 12);
     gpu.device.queue.writeBuffer(this.ubo, 0, u, 0, 12 + this.carCount * CAR_F);
   }
 
   setCars(list) {
-    const c = this.cars;
+    const c = this.data;
     let n = 0, moving = 0;
     for (let i = 0; i < list.length && n < MAX_CARS; i++) {
       const e = list[i];
-      const o = n * CAR_F, sp = Math.hypot(e.v[0], e.v[1], e.v[2]);
+      const o = 12 + n * CAR_F, sp = Math.hypot(e.v[0], e.v[1], e.v[2]);
       const hw = e.width * 0.5, ht = e.height, span = e.span, rho = 1.2;
       const deficit = Math.min(0.6, e.cd / (2 * e.width * Math.max(ht, 0.8)) * 1.7);
       const gam = sp > 3 ? (e.df / 3) / (rho * sp * span) : 0;

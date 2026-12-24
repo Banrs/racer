@@ -23,6 +23,7 @@
 //     exhausts:   [[x,y,z], ...],       backfire flashes
 //     chase:  [x,y,z],                  point the chase camera looks at
 //     bonnet: [x,y,z],                  eye point of the bonnet camera (optional: without it the view is skipped)
+//     nose:   [x,y,z],                  OPTIONAL eye point of the nose camera (default [0, 0.5, -2.3])
 //     tcam:   [x,y,z],                  OPTIONAL eye point on the F1 centreline roll-hoop pod or the Le Mans roof;
 //                                       tcamPitch (rad), tcamFov (deg)
 //     wingcam: [x,y,z],                 OPTIONAL F1 nose/front-wing mount, ahead of the front axle;
@@ -30,23 +31,29 @@
 //     driverEye: [x,y,z],               OPTIONAL fitted neutral eye shared by the camera and driver.
 //                                       cockpitPitch (rad) and cockpitFov (deg) apply directly.
 //     cockpit: [x,y,z],                 Legacy seat reference with a class-specific sightline offset.
-//     neck: [x,y,z],                    OPTIONAL F1 driver's head rotation pivot at the top of the neck
+//     neck: [x,y,z],                    F1 driver's head rotation pivot at the top of the neck
+//     haloGuide: [[x,y,z], ...],        OPTIONAL F1 halo: the hoop's left and right flanks, then points down the
+//                                       underside of its pillar. The T-cam HUD sits below them.
 //     wheelDisplay: { centre, right, up }   OPTIONAL the steering wheel's screen: its centre and its half extents to
 //                                       the right and up (vectors, metres). Triangles of ZONE.DISPLAY inside that
 //                                       rectangle show the live display image (ui/onboard.js draws it).
 //     shiftLights: [x0, x1],            OPTIONAL span of the ZONE.SHIFTLED strip along X (they fill left to right)
+//     shiftLamps: n,                    OPTIONAL the strip is n separate lamps in the mesh, not a plain band the shader cuts into 15
 //   }
 //   articulations: [ ... ]              OPTIONAL rigged parts driven by the active aero or the rig channels, see below
-//   interiorHide: [partId, ...]         OPTIONAL parts hidden from the cockpit camera
-//   headPart, haloPart                  OPTIONAL F1 part ids (4 = head, 5 = halo)
+//   bakedDriver: [partId, ...]          OPTIONAL parts of the source model's own driver, left out when it is decoded
+//   haloPart                            OPTIONAL F1 part id of the halo (5)
 //   textures: { livery, detail }       OPTIONAL ImageBitmaps: linear RGBA weights and sRGB detail albedo
+//   lampsModelled: true                 OPTIONAL each LED of the headlamps is its own mesh (without it the shader draws a matrix)
+//   clearGlass: true                    OPTIONAL embedded model whose GLASS and LENS triangles are clear panes: the loader moves
+//                                       them into `glazing` and `lampCovers`, meshes of their own drawn after the body
 //   interiorCut: true                   OPTIONAL closed-cockpit model: for the car the cockpit camera sits in, ZONE.GLASS
 //                                       is not drawn and the shell is shaded from the inside (dark trim)
 // }
 // ZONE picks the material of a triangle; the two livery colours of each team are applied to PAINT and ACCENT.
 //
-// AERO CHANNELS — the car's active aerodynamics, published per car every frame (the sim's Car.aero, interpolated into
-// the render state as rs.aero by Car.sampleRender(); the renderer copies them into each car's instance data):
+// AERO CHANNELS — the car's active aerodynamics, published per car every frame (rs.aero, from the sim's
+// Car.aero by Car.sampleRender(), both flaps from its one wing trim; the renderer copies them into each car's instance data):
 //   frontFlap  0..1  front wing flap angle. 1 = maximum attack (high downforce: rest, cornering, braking),
 //                    0 = fully trimmed flat. Above 240 km/h it falls progressively so the downforce stays at 1,700 kg.
 //   rearWing   0..1  rear wing flap angle, same meaning (1 = maximum attack, 0 = flat / low drag).
@@ -54,7 +61,6 @@
 //                    (1 = fully deployed). Add it on top of rearWing for the rear flap's angle.
 //   lowDrag    0..1  how much of the current trim is the straight-line low-drag mode (flat out on a straight above
 //                    200 km/h). For an indicator or a DRS-style slot gap; the flap angles above already include it.
-//   (also in rs.aero: trim 0..1, the common wing trim, = 1 - frontFlap.)
 // The actuators are rate-limited in the sim (full travel in ~0.35 s), so the channels are smooth; map them linearly.
 //
 // RIGGED PARTS: tag the vertices of each moving part in body.parts (Uint8Array, one PART ID per vertex: 0 = rigid
@@ -102,30 +108,6 @@ const AERO_CHANNELS = ['frontFlap', 'rearWing', 'airBrake', 'lowDrag'];
 //   door      rs.door: 0 shut .. 1 fully open (the driver's door in the Le Mans start, see race.doorOpen)
 const RIG_CHANNELS = ['steer', 'rpm', 'interior', 'lamp', 'compFL', 'compFR', 'compRL', 'compRR', 'passengerDoor', 'wiper', 'x0', 'door'];
 
-function partBounds(mesh, part) {
-  if (!(part > 0) || !mesh?.parts) return null;
-  const { positions, parts } = mesh;
-  const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
-  for (let i = 0; i < parts.length; i++) {
-    if (parts[i] !== part) continue;
-    for (let k = 0; k < 3; k++) {
-      const x = positions[i * 3 + k];
-      min[k] = Math.min(min[k], x); max[k] = Math.max(max[k], x);
-    }
-  }
-  return min[0] < Infinity ? { min, max } : null;
-}
-
-function driverHeadRig(model) {
-  if (model.class !== 'f1') return null;
-  const part = model.headPart ?? 4, neck = model.anchors?.neck;
-  if (part > 0 && neck) return { part, neck };
-  // The first F1 imports tag the helmet but have no neck anchor. Use the base of that helmet.
-  const bounds = partBounds(model.body, part);
-  if (!bounds) return null;
-  const { min, max } = bounds;
-  return { part, neck: [(min[0] + max[0]) * 0.5, min[1], (min[2] + max[2]) * 0.5] };
-}
 
 const ZONE = {
   PAINT: 0,       // main body colour (clear-coated; the livery pattern may tint parts of it with the accent colour)
@@ -147,7 +129,6 @@ const ZONE = {
   RAINLIGHT: 17,  // red rear safety LED
   STATUSLED: 18,  // green marshal status LED
   CHROME: 19,
-  HELMET: 20,     // primary livery colour modulated by the detail atlas
   MIRRORLIGHT: 21, // amber lateral safety LED
   LENS: 22,        // clear optical cover, submitted in the forward transparent pass
   TOWSTRAP: 23,    // dyed red recovery webbing
@@ -162,6 +143,7 @@ const ZONE = {
   SWITCH_CYAN: 31,
   SWITCH_RED: 32,
   DRL: 33,         // diffuse running-light guide, separate from the projection LEDs
+  FLOCK: 34,       // black flocking on top of a dash: next to no reflection, even at a glancing angle
 };
 // The optics of a model's mirrors (CarModel.mirrorOptics, OPTIONAL; without it every ZONE.MIRROR face is flat):
 //   [{ box: [[x0,y0,z0], [x1,y1,z1]], turn: [across, up], camera }]  the entry whose MODEL-frame box holds a mirror
@@ -443,7 +425,7 @@ function buildStandInCar() {
       exhausts: [[-0.22, 0.2, 2.44], [0.22, 0.2, 2.44]],
       chase: [0, 0.75, 0], bonnet: [0, 0.98, -1.25],
       tcam: [0, 1.185, -0.06], tcamPitch: -0.085,             // on the crown of the canopy
-      cockpit: [0, 0.865, 0.0], cockpitPitch: -0.035,         // seated on the centreline under the bubble
+      cockpit: [0, 0.865, 0.0], driverEye: [0, 0.95, -0.01], seatEye: [0, 0.89, -0.01], cockpitPitch: -0.075,   // on the centreline
       wheelDisplay: cockpit.display, shiftLights: cockpit.leds,
     },
   };
@@ -458,4 +440,4 @@ function prototypeCar() {
   return standIn;
 }
 
-export { AERO_CHANNELS, RIG_CHANNELS, partBounds, driverHeadRig, ZONE, PROTOTYPE, prototypeCar };
+export { AERO_CHANNELS, RIG_CHANNELS, ZONE, PROTOTYPE, prototypeCar };

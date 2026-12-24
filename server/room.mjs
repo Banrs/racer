@@ -56,7 +56,6 @@ function cleanRaceOpts(opts, carCount) {
   if (!opts || typeof opts !== 'object') return null;
   const out = {};
   if (typeof opts.laps === 'number' && Number.isFinite(opts.laps)) out.laps = Math.max(1, Math.min(50, Math.round(opts.laps)));
-  if (typeof opts.grip === 'number' && Number.isFinite(opts.grip) && opts.grip >= 0.1 && opts.grip <= 2) out.grip = opts.grip;
   if (WEATHER_KINDS.includes(opts.weather)) out.weather = opts.weather;
   if (STARTS.includes(opts.start)) out.start = opts.start;
   if (typeof opts.difficulty === 'number' && Number.isFinite(opts.difficulty) && opts.difficulty >= 0 && opts.difficulty <= 1) out.difficulty = opts.difficulty;
@@ -151,6 +150,7 @@ class Room {
     const host = this._controls(p);
     switch (m.type) {
       case 'hello':
+        if (p.greeted) return;
         const other = m.protocol !== PROTOCOL || (this.build && m.build && m.build !== this.build);
         if (other) {
           // (only typeof-checked values go into the text: the message is untrusted)
@@ -198,11 +198,10 @@ class Room {
     // (timed no earlier than its last state, nor than a sane link's delay ago: an older moment would bring its laps forward)
     t = Math.max(t, car._tNow, race.time - STAMP_AGE_S);
     writeCar(car, rec);
-    // the state as its driver sent it, for the snapshots: with its own stamp, so the others place it at its moment
-    this.raw[car.index] = { rec, t };
-    // and on to the others at once, not at the next snapshot (up to a snapshot interval sooner). The race state is for
-    // the last tick less the step not yet taken, as in _snapshot: the moment now would stamp the state late.
-    const clock = this.last - race.acc * 1000, msg = encodeSnapshot(clock, race, [{ slot: car.index, age: (race.time - t) * 1000, rec }], true);
+    this.raw[car.index] = rec;
+    // on to the others at once, with its driver's own stamp (re-stamped here it would judder). The race state is for the
+    // last tick less the step not yet taken, as in _snapshot: the moment now would stamp the state late.
+    const clock = this.last - race.acc * 1000, msg = encodeSnapshot(clock, race, [{ slot: car.index, age: (race.time - t) * 1000, rec }]);
     for (const q of this.players) if (q !== p && q.loaded && q.socket.buffered <= 1 << 16) q.socket.send(msg);
     race.remoteMoved(car, t);
     // with contact on, the AI meets the car where it is by now: its state is the link's latency old
@@ -220,14 +219,14 @@ class Room {
     if (!(s >= 0 && s <= tr.length) || Math.hypot(rec[VEL], rec[VEL + 1], rec[VEL + 2]) > MAX_SPEED) return false;
     // (where two stretches of track pass each other the driver's machine may hold to the other one: as good, if the
     // car is as near it)
-    tr.locate(x, z, car.trackHint, LOC);
+    tr.vehiclePosition(x, z, car.trackHint, LOC);
     if (Math.abs(tr.deltaS(LOC.s, s)) > S_MATCH_M) {
       const near = Math.abs(LOC.d);
-      tr.locate(x, z, Math.floor(s / tr.ds) % tr.n, LOC);
+      tr.vehiclePosition(x, z, Math.floor(s / tr.ds) % tr.n, LOC);
       if (Math.abs(tr.deltaS(LOC.s, s)) > S_MATCH_M || Math.abs(LOC.d) > near + 1) return false;
     }
     // (from the last state as its driver sent it: with contact on, the car itself has been moved on from there)
-    const from = this.raw[car.index]?.rec, reach = Math.min(p.reach + span, REACH_M);
+    const from = this.raw[car.index], reach = Math.min(p.reach + span, REACH_M);
     const far = from ? Math.hypot(x - from[POS], y - from[POS + 1], z - from[POS + 2]) : Math.hypot(x - car.pos[0], y - car.pos[1], z - car.pos[2]);
     if (far <= reach) p.reach = reach - far;
     else {
@@ -296,13 +295,11 @@ class Room {
         ...this.raceOpts, track, carCount: this.config.cars, playerSlot: -1, role: 'host', seed: this.config.seed,
         humanSlots: this.config.humans.map((h) => h.slot), ghostHumans: this.settings.contact !== 'full',
       });
-      this.race.prepare();        // (weather that moves: the field's wet plans, before the clock starts)
     } catch (e) { this._abort('The race could not be started: ' + e.message); return; }
     this.state = 'racing';
     this.rec = makeRecord();
     this.recs = this.race.cars.map(() => makeRecord());
-    this.raw = this.race.cars.map(() => null);                    // each human car's latest state from its driver: { rec, t }
-    this.ages = new Float64Array(this.race.cars.length);
+    this.raw = this.race.cars.map(() => null);                    // each human car's latest state from its driver
     this.pending = [];                                  // events since the last snapshot
     this.finishedAt = 0;
     const now = performance.now();
@@ -387,9 +384,9 @@ class Room {
       const car = this._carOf(p);
       if (car?.remote && (p.quiet += Math.min(dt, 0.1)) > SILENT_S) this._take(p, car);
     }
-    if (urgent || now >= this.nextSnap) { this.nextSnap = now + SNAPSHOT_MS; this._snapshot(now); }
+    if (urgent || now >= this.nextSnap) { this.nextSnap = Math.max(this.nextSnap + SNAPSHOT_MS, now); this._snapshot(now); }
     // the timing goes first when a driver is home: their machine learns they finished before the handover
-    if (home.length || now >= this.nextTiming) { this.nextTiming = now + TIMING_MS; this._racers(timingOf(race)); }
+    if (home.length || now >= this.nextTiming) { this.nextTiming = Math.max(this.nextTiming + TIMING_MS, now); this._racers(timingOf(race)); }
     for (const slot of home) { const p = this._ownerOf(slot); if (p) { p.driving = false; this._send(p, { type: 'handover', slot, to: 'host' }); } }
     // a car the race took from its driver (out of the circuit for longer than their machine had to put it back): they are told
     for (const p of this.players) if (p.driving && !this._carOf(p)?.remote) { p.driving = false; this._send(p, { type: 'handover', slot: p.slot, to: 'host' }); }
@@ -400,25 +397,19 @@ class Room {
   }
 
   _snapshot(now) {
-    const race = this.race;
+    const race = this.race, track = race.track;
     if (this.pending.length) { this._racers({ type: 'events', events: this.pending }); this.pending = []; }
-    // every state with its own moment: the race state is for now less the step not yet taken (race.acc); a human
-    // car's is its driver's, stamped on their machine (the server never re-stamps it, which would make it judder)
-    const clock = now - race.acc * 1000, ages = this.ages;
-    race.cars.forEach((c, i) => {
-      const raw = c.remote && this.raw[i];
-      if (raw) { this.recs[i].set(raw.rec); ages[i] = (race.time - raw.t) * 1000; } else { readCar(c, this.recs[i]); ages[i] = 0; }
-    });
+    // the race state is for now less the step not yet taken (race.acc). A car its driver has is left out: their states
+    // went on as they arrived (carState), with their own stamps.
+    const clock = now - race.acc * 1000, ours = race.cars.filter((c) => !c.remote);
+    for (const c of ours) readCar(c, this.recs[c.index]);
     // cars far from a driver's own go at a sixth of the rate (they are predicted across the longer gaps)
-    const all = (this.snapCount = (this.snapCount || 0) + 1) % 6 === 0, track = race.track;
+    const all = (this.snapCount = (this.snapCount || 0) + 1) % 6 === 0;
     for (const p of this.players) {
       // a link (or a machine) that falls behind skips snapshots rather than queue up stale ones: 64 KB is ~half a second
       if (!p.loaded || p.socket.buffered > 1 << 16) continue;
-      const mine = this._carOf(p), cars = [];
-      race.cars.forEach((c, slot) => {
-        if (c === mine && c.remote) return;
-        if (all || !mine || Math.abs(track.deltaS(mine.s, c.s)) < FAR_M) cars.push({ slot, age: ages[slot], rec: this.recs[slot] });
-      });
+      const mine = this._carOf(p);
+      const cars = ours.filter((c) => all || !mine || Math.abs(track.deltaS(mine.s, c.s)) < FAR_M).map((c) => ({ slot: c.index, rec: this.recs[c.index] }));
       p.socket.send(encodeSnapshot(clock, race, cars));
     }
   }

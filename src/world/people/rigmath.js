@@ -1,5 +1,5 @@
 // Pure 3x3/vec3 math, analytic 2-bone IK, steering-wheel/door geometry and the Le Mans boarding timings for DriverRig.
-import { clamp, smoothstep } from '../../core/math.js';
+import { clamp, lerp, smoothstep } from '../../core/math.js';
 
 // ---------------------------------------------------------------- 3x3 & vector math (allocation-free helpers)
 const v3set = (o, x, y, z) => { o[0] = x; o[1] = y; o[2] = z; return o; };
@@ -181,19 +181,12 @@ function sampleKeys(keys, n, t, out) {
 
 // Steering wheel metadata extracted once from a CarModel
 function steerWheelInfo(model) {
-  if (!model) return null;
   if (model._driverWheel) return model._driverWheel;
-  const art = (model.articulations || []).find((a) => a.channel === 'steer');
+  const art = model.articulations.find((a) => a.channel === 'steer'), [angle0, angle1] = art.angle;
   const isF1 = model.class === 'f1';
-  const pivot = art?.pivot ? art.pivot.slice() : (isF1 ? [0, 0.669, -0.652] : [-0.150, 0.638, -0.691]);
-  const axis = art?.axis ? art.axis.slice() : [0, 0, -1];
-  const al = Math.hypot(axis[0], axis[1], axis[2]) || 1;
-  axis[0] /= al; axis[1] /= al; axis[2] /= al;
-  const angle0 = art?.angle?.[0] ?? 0;
-  const angle1 = art?.angle?.[1] ?? 8.2673491;
   // Measure wheel rim grip radius from steering wheel vertices if present
   let gripR = isF1 ? 0.120 : 0.125;
-  if (art && model.body?.parts && model.body?.positions) {
+  if (model.body?.parts) {
     const parts = model.body.parts, pos = model.body.positions;
     let minX = Infinity, maxX = -Infinity;
     for (let i = 0; i < parts.length; i++) {
@@ -204,22 +197,18 @@ function steerWheelInfo(model) {
     }
     if (Number.isFinite(minX) && maxX - minX > 0.18) gripR = clamp((maxX - minX) * 0.445, 0.105, 0.148);
   }
-  const doorArt = (model.articulations || []).find((a) => a.channel === 'door');
-  const doorAxis = doorArt?.axis ? doorArt.axis.slice() : [0, 1, 0];
-  const dal = Math.hypot(doorAxis[0], doorAxis[1], doorAxis[2]) || 1;
-  doorAxis[0] /= dal; doorAxis[1] /= dal; doorAxis[2] /= dal;
-  const info = {
-    pivot, axis, angle0, angle1, gripR, isF1, hasDoor: !!doorArt,
-    doorPivot: doorArt?.pivot ? doorArt.pivot.slice() : [-0.3186, 0.9438, -0.4444],
-    doorAxis,
-    doorAngle: doorArt?.angle?.[1] ?? -1.3,
+  // (the prototype has no door: its driver reaches for where the 499P's would be)
+  const door = model.articulations.find((a) => a.channel === 'door');
+  return model._driverWheel = {
+    pivot: art.pivot, axis: v3norm(new Float64Array(3), Float64Array.from(art.axis)), angle0, angle1, gripR, isF1, hasDoor: !!door,
+    doorPivot: door?.pivot ?? [-0.3186, 0.9438, -0.4444], doorAxis: v3norm(new Float64Array(3), Float64Array.from(door?.axis ?? [0, 1, 0])), doorAngle: door?.angle[1] ?? -1.3,
+    handle: model.driverRig ? PADDLE : DOOR_EXT_HANDLE,
   };
-  model._driverWheel = info;
-  return info;
 }
 
 // Articulated points on the left dihedral door (part 3) in car MODEL space for a given doorOpen in [0, 1].
 // Verified against CAR_FERRARI_499P door mesh: closed bbox x=[-0.514,-0.081], y=[0.578,1.045], z=[-0.674,+0.017].
+const PADDLE = [-0.470, 0.845, 0.025];        // the RB17's rear external release
 const DOOR_EXT_HANDLE = [-0.40, 0.88, -0.01]; // outer rear edge at mid height: where the left hand takes the door from outside
 const DOOR_INT_HANDLE = [-0.31, 0.71, -0.26]; // inner mid-lower door grip (below visor, inside doorway, zero clip)
 const _doorRotM = new Float64Array(9);
@@ -237,7 +226,7 @@ function doorPoint(wheel, localPt, doorOpen, out = [0, 0, 0]) {
 
 // Le Mans start boarding: the door's timing and the stride, shared by sim/race.js, game/camera.js and people/rig.js.
 const ARRIVAL = { x: -1.24, z: 0.02 };
-const DOOR_PULL = [0.07, 0.19, 0.25];
+const DOOR_PULL = [0.045, 0.13, 0.19];
 const DOOR_HANDED = 0.85;
 const DOOR_SHUT = [0.06, 0.48];
 function doorOpenAt(stage, t) {
@@ -248,6 +237,10 @@ function doorOpenAt(stage, t) {
   if (stage === 'fire') return 1 - smoothstep(DOOR_SHUT[0], DOOR_SHUT[1], t);
   return 0;
 }
-const strideLength = (v) => clamp(1.15 + 0.31 * v, 1.2, 3.4);
+// Full left/right cycles a second at speed v. A walker's steps quicken with the pace; a runner's hardly do, from the first
+// one off the mark: more speed is longer steps.
+const cadence = (v) => lerp(0.60 + 0.42 * v, 1.78 + 0.035 * v, smoothstep(1.2, 2.3, v));
+// Distance per cycle.
+const strideLength = (v) => Math.max(0.04, v / cadence(v));
 
-export { v3set, v3copy, v3add, v3sub, v3len, v3dist, v3norm, v3cross, m3id, m3copy, m3mul, m3mulT, m3vec, m3euler, m3fromQuat, m3fromAxisAngle, m3fromCols, m3frame, m3blend, sampleKeys, solveTwoBoneIK, steerWheelInfo, DOOR_EXT_HANDLE, DOOR_INT_HANDLE, doorPoint, ARRIVAL, doorOpenAt, strideLength };
+export { v3set, v3copy, v3add, v3sub, v3len, v3dist, v3norm, v3cross, m3id, m3copy, m3mul, m3mulT, m3vec, m3euler, m3fromQuat, m3fromAxisAngle, m3fromCols, m3frame, m3blend, sampleKeys, solveTwoBoneIK, steerWheelInfo, PADDLE, DOOR_INT_HANDLE, doorPoint, ARRIVAL, doorOpenAt, strideLength };

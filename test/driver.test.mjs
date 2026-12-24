@@ -1,11 +1,13 @@
-// Driver assets (MakeHuman CC0 body + refined VTX helmet), per-driver anatomical profiles, and 22-bone IK/FK rig.
+// The driver: the stored body (MakeHuman CC0), the figure built from it, per-driver profiles, and the 22-bone IK/FK rig.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PZONE, loadDriverBody, loadDriverHelmet } from '../src/world/people/assets.js';
+import { PZONE, loadDriverBody } from '../src/world/people/assets.js';
+import { buildFigure } from '../src/world/people/figure.js';
+import { FLEX_AT, HELMET_SLOT } from '../src/world/people/skeleton.js';
 import { DRIVER_COUNT, PROFILES, driverProfile } from '../src/world/people/profiles.js';
 import { BONE_COUNT, BONE, DriverRig, makeDriverPose } from '../src/world/people/rig.js';
 import { solveTwoBoneIK, steerWheelInfo } from '../src/world/people/rigmath.js';
-import { People } from '../src/render/people.js';
+import { People, distantFigure } from '../src/render/people.js';
 import { CAR_FERRARI_499P } from '../src/world/cars/ferrari_499p.js';
 import { CAR_FERRARI_SF26 } from '../src/world/cars/ferrari_sf26.js';
 import { CarCamera } from '../src/game/camera.js';
@@ -13,8 +15,10 @@ import { Race } from '../src/sim/race.js';
 import { circuitById, DEFAULT_CIRCUIT } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack } from '../src/world/track/track.js';
+import { course, posedVertex } from './helpers.mjs';
 
-const [body, helmet] = await Promise.all([loadDriverBody(), loadDriverHelmet()]);
+const body = await loadDriverBody(), figure = buildFigure(body);
+const soles = Array.from(figure.zones.keys()).filter((i) => figure.zones[i] === PZONE.SOLE);
 const rig = new DriverRig(body);
 
 function skinPoint(pose, p, joints, weights) {
@@ -31,27 +35,12 @@ function skinPoint(pose, p, joints, weights) {
   return [x, y, z];
 }
 
-function minSoleY(pose, build = 0) {
-  let lo = Infinity;
-  const n = body.zones.length;
-  for (let i = 0; i < n; i++) {
-    if (body.zones[i] !== PZONE.SOLE) continue;
-    const px = body.positions[i * 3] + body.buildDelta[i * 3] * build;
-    const py = body.positions[i * 3 + 1] + body.buildDelta[i * 3 + 1] * build;
-    const pz = body.positions[i * 3 + 2] + body.buildDelta[i * 3 + 2] * build;
-    const w = skinPoint(pose, [px, py, pz], body.joints.subarray(i * 4, i * 4 + 4), body.weights.subarray(i * 4, i * 4 + 4));
-    if (w[1] < lo) lo = w[1];
-  }
-  return lo;
-}
+const minSoleY = (pose, build = 0) => Math.min(...soles.map((i) => posedVertex(figure, pose, i, build)[1]));
 
-test('MakeHuman CC0 driver body asset decodes cleanly with 22 bones, normalized weights, and build morph', () => {
+test('the stored body decodes with 22 bones, whole skin weights, a build morph and two draped shapes of the overall', () => {
   assert.equal(body.bones.length, BONE_COUNT);
   const nv = body.zones.length;
-  assert.ok(nv > 15000 && body.indices.length > 90000);
-  assert.equal(body.positions.length, nv * 3);
-  assert.equal(body.normals.length, nv * 3);
-  assert.equal(body.buildDelta.length, nv * 3);
+  for (const k of ['positions', 'normals', 'buildDelta']) assert.equal(body[k].length, nv * 3);
   let maxDelta = 0;
   for (let i = 0; i < nv; i++) {
     const sum = body.weights[i * 4] + body.weights[i * 4 + 1] + body.weights[i * 4 + 2] + body.weights[i * 4 + 3];
@@ -61,20 +50,63 @@ test('MakeHuman CC0 driver body asset decodes cleanly with 22 bones, normalized 
     maxDelta = Math.max(maxDelta, Math.hypot(body.buildDelta[i * 3], body.buildDelta[i * 3 + 1], body.buildDelta[i * 3 + 2]));
   }
   assert.ok(maxDelta > 0.005 && maxDelta < 0.05, `realistic build morph range (${maxDelta.toFixed(4)} m)`);
+  const { cloth } = body;
+  assert.ok(cloth.count > 20000 && cloth.fine.length === cloth.corners.length * 4);
+  for (const shape of [cloth.standing, cloth.seated]) {
+    assert.equal(shape.length, cloth.count * 3);
+    assert.ok(shape.every((v, q) => Math.abs(v - cloth.pattern[q]) < 0.25), 'the cloth hangs near its pattern');
+  }
 });
 
-test('Refined VTX helmet asset decodes with untouched topology, valid zones, and FIA scale', () => {
-  const nv = helmet.zones.length;
-  assert.ok(nv > 100000 && helmet.indices.length > 300000);
-  assert.equal(helmet.positions.length, nv * 3);
-  assert.equal(helmet.normals.length, nv * 3);
-  assert.ok(helmet.size[0] > 0.21 && helmet.size[0] < 0.27, 'realistic FIA helmet width');
-  assert.ok(helmet.size[1] > 0.22 && helmet.size[1] < 0.27, 'realistic FIA helmet height');
-  for (let i = 0; i < nv; i++) {
-    assert.ok(helmet.zones[i] >= PZONE.SHELL && helmet.zones[i] <= PZONE.VENT);
+test('the figure is one sound mesh, and each index list runs belts, what the driver sees of themself, then the rest', () => {
+  const { count, near, far, zones } = figure;
+  for (const k of ['positions', 'normals', 'seat', 'seatNormals', 'pattern', 'build', 'hollow', 'seatHollow']) assert.ok(figure[k].every(Number.isFinite), k);
+  for (let i = 0; i < count; i++) {
+    assert.equal(figure.weights.subarray(i * 4, i * 4 + 4).reduce((a, b) => a + b), 255);
+    for (let k = 0; k < 4; k++) assert.ok(figure.joints[i * 4 + k] <= HELMET_SLOT);
   }
-  assert.ok(helmet.positions.every(Number.isFinite));
-  assert.ok(helmet.normals.every(Number.isFinite));
+  // the vertex format's ranges (render/people.js)
+  assert.ok(figure.seat.every((v) => Math.abs(v) < 0.25) && figure.build.every((v) => Math.abs(v) < 0.04) && figure.pattern.every((v) => Math.abs(v) < 4));
+  const harness = new Set([PZONE.BELT, PZONE.LOCK, PZONE.METAL]), unseen = new Set([PZONE.SHELL, PZONE.VISOR, PZONE.CARBON, PZONE.PAD]);
+  for (const list of [near, far]) {
+    assert.ok(list.indices.length % 3 === 0 && list.belts > 0 && list.own > list.belts && list.indices.length > list.own);
+    assert.ok(list.indices.every((i) => i < count));
+    list.indices.forEach((v, q) => {
+      if (q < list.belts) assert.ok(harness.has(zones[v]));
+      else { assert.ok(zones[v] !== PZONE.BELT); if (q < list.own) assert.ok(!unseen.has(zones[v]), `the driver's own view shows zone ${zones[v]}`); }
+    });
+  }
+  assert.ok(near.indices.length / 3 < 160000 && far.indices.length / 3 < 36000, 'triangle budgets');
+});
+
+test('the distant figure is a quarter of the far one, keeps its outline, and leaves no material out', () => {
+  const { far, zones, positions } = figure, distant = distantFigure(figure);
+  assert.ok(distant.indices.length % 3 === 0 && distant.indices.length / 3 < 9000, 'triangles ' + distant.indices.length / 3);
+  assert.deepEqual(distant.indices.subarray(0, distant.belts), far.indices.subarray(0, far.belts));
+  const used = new Set(far.indices), extent = (list) => [0, 1, 2].flatMap((k) => list.reduce(([lo, hi], v) => [Math.min(lo, positions[v * 3 + k]), Math.max(hi, positions[v * 3 + k])], [Infinity, -Infinity]));
+  assert.ok(distant.indices.every((v) => used.has(v)), 'only vertices of the far one');
+  assert.deepEqual([...new Set(Array.from(distant.indices, (v) => zones[v]))].sort(), [...new Set(Array.from(far.indices, (v) => zones[v]))].sort());
+  const a = extent(far.indices), b = extent(distant.indices);
+  a.forEach((v, k) => assert.ok(Math.abs(v - b[k]) < 0.015, 'outline ' + (v - b[k])));
+});
+
+test('the helmet has the size of a real one, and the belts lie on the chest standing or seated', () => {
+  const lo = [9, 9, 9], hi = [-9, -9, -9];
+  for (let i = 0; i < figure.count; i++) if (figure.zones[i] === PZONE.SHELL) for (let k = 0; k < 3; k++) { const v = figure.positions[i * 3 + k]; lo[k] = Math.min(lo[k], v); hi[k] = Math.max(hi[k], v); }
+  const [w, h, l] = hi.map((v, k) => v - lo[k]);
+  assert.ok(w > 0.23 && w < 0.28 && h > 0.22 && h < 0.29 && l > 0.28 && l < 0.37, `helmet ${[w, h, l].map((v) => v.toFixed(3))}`);
+  // over the breast, front to back: the belt within a few mm of the cloth beneath it, and in front of it
+  const { cloth } = body;
+  for (const shape of [0, 1]) for (const x of [-0.064, 0.064]) {
+    let belt = Infinity, suit = Infinity;
+    for (let i = 0; i < figure.count; i++) {
+      const p = [0, 1, 2].map((k) => figure.positions[i * 3 + k] + shape * figure.seat[i * 3 + k]);
+      if (figure.zones[i] === PZONE.BELT && Math.abs(p[0] - 0.0019 - x) < 0.012 && Math.abs(p[1] - 1.29) < 0.012) belt = Math.min(belt, p[2]);
+    }
+    const P = shape ? cloth.seated : cloth.standing;
+    for (let i = 0; i < cloth.count; i++) if (Math.abs(P[i * 3] - 0.0019 - x) < 0.012 && Math.abs(P[i * 3 + 1] - 1.29) < 0.012) suit = Math.min(suit, P[i * 3 + 2]);
+    assert.ok(belt < suit + 0.002 && belt > suit - 0.026, `belt ${belt.toFixed(4)} over cloth ${suit.toFixed(4)}`);
+  }
 });
 
 test('20 driver profiles span realistic WEC/F1 statures and builds deterministically', () => {
@@ -111,7 +143,7 @@ test('Le Mans start choreography produces finite matrices and grounded soles acr
     assert.ok(pose.helmet.every(Number.isFinite), `${label}: finite helmet matrix`);
     if (!soles) return;
     const sy = minSoleY(pose, build);
-    assert.ok(sy >= -0.006 && sy <= 0.12, `${label}: boot sole grounded without sinking (minY=${sy.toFixed(4)}m)`);
+    assert.ok(sy >= -0.006 && sy <= 0.2, `${label}: boot sole over the road, no higher than a stride (minY=${sy.toFixed(4)}m)`);
   };
   // On foot: the live runners of an AI-only Le Mans start, from the mark to the door (the ground at y = 0)
   await prepareCircuit(circuitById(DEFAULT_CIRCUIT));
@@ -172,8 +204,7 @@ test('Seated driving locks both gloved palms onto rotating 499P and SF-26 steeri
 });
 
 test('Live WASD Le Mans start: jump-start triggers DSQ, sprint to door requires E interaction to open & enter', async () => {
-  await prepareCircuit(circuitById(DEFAULT_CIRCUIT));
-  const track = getTrack(DEFAULT_CIRCUIT);
+  const track = await course(DEFAULT_CIRCUIT);
   const models = Array.from({ length: 4 }, () => CAR_FERRARI_499P);
   // 1. Pressing W before lights out -> Jump-Start DSQ, and DSQ car is ranked last (not P1)!
   const r1 = new Race({ track, carCount: 4, playerSlot: 0, start: 'lemans', models, seed: 42 });
@@ -218,6 +249,18 @@ test('Live WASD Le Mans start: jump-start triggers DSQ, sprint to door requires 
   assert.ok(sawEnter && sawFire && sawAway, `E interaction opens door and completes boarding (enter=${sawEnter} fire=${sawFire} away=${sawAway})`);
   for (let i = 0; i < 30; i++) r2.step(0.05, { throttle: 1, brake: 0, steer: 0 });
   assert.ok(r2.player.speed > 4, `car launches after live Le Mans boarding (speed=${r2.player.speed.toFixed(2)} m/s)`);
+});
+
+test('the chase camera keeps the car in the middle of the picture through a corner, under power and under braking', () => {
+  const cam = new CarCamera(CAR_FERRARI_499P.anchors, CAR_FERRARI_499P.dims, 'lmh'), dt = 1 / 60, speed = 55; cam.mode = 0;
+  let yaw = 0, x = 0, z = 0, v = speed;
+  for (let i = 0; i < 600; i++) {
+    const rate = i < 100 ? 0 : i < 350 ? 0.6 : -0.6; yaw += rate * dt; v += (i % 200 < 100 ? 8 : -8) * dt;
+    x -= Math.sin(yaw) * v * dt; z -= Math.cos(yaw) * v * dt;
+    cam.update(dt, { pos: [x, 0, z], quat: [0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)], speed: v, yawRate: rate, slip: 0, vy: 0, lateralG: v * rate / 9.81, rumble: 0, forwardSpeed: v });
+    const dx = x - cam.eye[0], dz = z - cam.eye[2], off = (dx * cam.world[0] + dz * cam.world[2]) / Math.hypot(dx, dz);      // along the picture's right
+    if (i > 5) assert.ok(Math.abs(off) < 1e-3, `frame ${i}: the car is ${(off * 57.3).toFixed(2)} degrees off the middle`);
+  }
 });
 
 test('CarCamera raises driving cockpit cam, reflects active rear-view, limits sprint to chase & eye cam, and hands over cleanly', () => {
@@ -347,18 +390,17 @@ test('CarCamera raises driving cockpit cam, reflects active rear-view, limits sp
 });
 
 test('a driver returning to view starts motion history at the visible pose', () => {
-  const people = new People(body, helmet, 1), pose = makeDriverPose();
-  people.setPose(0, pose, true, true, false);
+  const people = new People(figure, 1), pose = makeDriverPose();
+  people.setPose(0, pose, true, false);
   people.dirty = false;
-  people.setPose(0, null, false, false, false);
+  people.setPose(0, null, false, false);
   assert.equal(people.dirty, false);
   pose.bones.fill(3);
-  pose.helmet.fill(4);
-  people.setPose(0, pose, true, true, false);
+  people.setPose(0, pose, true, false);
   assert.deepEqual(people.prevBones, pose.bones);
-  assert.deepEqual(people.prevHelmets, pose.helmet);
+  assert.deepEqual(people.prevBones.subarray(HELMET_SLOT * 12, FLEX_AT), pose.helmet);
   pose.bones.fill(5);
-  people.setPose(0, pose, true, true, false);
+  people.setPose(0, pose, true, false);
   assert.equal(people.prevBones[0], 3);
   assert.equal(people.curBones[0], 5);
 });

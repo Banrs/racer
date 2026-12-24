@@ -386,7 +386,10 @@ async function bakeTextures() {
   }
   d.queue.submit([enc.finish()]);
   ubo.destroy(); ubo2.destroy(); aux.destroy();
-  return { noise, matAlbedo, matNormal };
+  return {
+    noise, matAlbedo, matNormal, noiseView: noise.createView(),
+    albedoArrayView: matAlbedo.createView({ dimension: '2d-array' }), normalArrayView: matNormal.createView({ dimension: '2d-array' }),
+  };
 }
 
 export { MAT, MAT_LOD_SHIFT, PHONE, bakeTextures };

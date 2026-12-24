@@ -47,7 +47,7 @@ function push(name, kind, mesh, place = null) {
   if (!mesh.indices.length) return;
   const vertices = mesh.zones.length;
   const parts = mesh.parts ?? new Uint8Array(vertices);
-  const rec = { name, kind, vertices, triangles: mesh.indices.length / 3 };
+  const rec = { name, kind, vertices, triangles: mesh.indices.length / 3, ...(place ? { place } : {}) };
   const add = (key, typed) => {
     const bytes = Buffer.from(typed.buffer, typed.byteOffset, typed.byteLength);
     const pad = (4 - (bytes.length % 4)) % 4;
@@ -70,7 +70,7 @@ let wheels = null, rearWingRig;
 for (const name of SECTIONS) {
   if (!known.has(name)) continue;
   let car;
-  try { car = await buildRB17Car({ sections: [name], keepCaches: true }); } catch (err) { console.error(`section ${name}: ${err.message}`); process.exit(1); }
+  try { car = await buildRB17Car({ sections: [name] }); } catch (err) { console.error(`section ${name}: ${err.message}`); process.exit(1); }
   push(name, 'body', car.body);
   if (name === 'forebody' && car.lampCovers) push('lamp_covers', 'optics', car.lampCovers);
   if (name === 'greenhouse' && car.glazing) push('canopy_glazing', 'glazing', car.glazing);

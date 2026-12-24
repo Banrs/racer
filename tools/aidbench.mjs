@@ -15,6 +15,7 @@ import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack } from '../src/world/track/track.js';
 import { Race } from '../src/sim/race.js';
 import { slipLoadScale } from '../src/sim/tire.js';
+import { AID_PRESETS } from '../src/sim/aids.js';
 
 const HZ = 60, DT = 1 / HZ;
 const o = { cls: 'both', keys: false, circuit: DEFAULT_CIRCUIT };
@@ -48,7 +49,7 @@ function makeRace(cls, assists) {
 }
 
 // A wheel's peaks scale with its surface and load, as the aids' targets do (aids.js).
-const peakScale = (car, w) => (w.slipScale || 1) * slipLoadScale(car.tire, w.load);
+const peakScale = (car, w) => w.slipScale * slipLoadScale(car.tire, w.load);
 
 function sample(car, acc) {
   const p = car.p, W = car.wheels;
@@ -158,12 +159,11 @@ function findCorners() {
   return picks;
 }
 const EXITS = findCorners();
-const LEVELS = { off: { abs: 0, tc: 0, sc: 0, steerHelp: 0 }, medium: { abs: 1, tc: 1, sc: 1, steerHelp: 1 }, full: { abs: 2, tc: 2, sc: 2, steerHelp: 2 } };
 const classes = o.cls === 'both' ? ['lmh', 'f1'] : [o.cls];
 console.log(`straight at s=${S0.toFixed(0)} on ${o.circuit}, keys=${o.keys}`);
 for (const cls of classes) {
   console.log(`\n=== ${cls}`);
-  for (const [name, A] of Object.entries(LEVELS)) {
+  for (const [name, A] of Object.entries(AID_PRESETS)) {
     const L = launch(cls, A);
     console.log(`${name.padEnd(6)} launch  0-100 ${r2(L.t100)} 0-200 ${r2(L.t200)}  spin ${r2(L.spin || 0)} kMax ${r2(L.kMax)} cut ${L.cut}`);
     for (const v of [70, 120, 180]) {

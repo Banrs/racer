@@ -24,7 +24,7 @@ async function initGPU(canvas) {
   if (!navigator.gpu) throw new GpuUnsupportedError('This browser does not expose WebGPU.');
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
   if (!adapter) throw new GpuUnsupportedError('No WebGPU adapter is available on this device.');
-  const wanted = ['float32-filterable', 'timestamp-query', 'depth-clip-control', 'rg11b10ufloat-renderable', 'float32-blendable', 'indirect-first-instance'];
+  const wanted = ['float32-filterable', 'timestamp-query', 'depth-clip-control', 'rg11b10ufloat-renderable', 'indirect-first-instance'];
   const requiredFeatures = wanted.filter((f) => adapter.features.has(f));
   const L = adapter.limits;
   const requiredLimits = {
@@ -51,29 +51,29 @@ async function initGPU(canvas) {
 }
 
 // ---- allocation tracking -----------------------------------------------------------------------
-// Every buffer and texture is counted (gpu.mem: live objects and approximate bytes). While gpu.scope is an array,
-// new buffers and textures are also pushed into it, so a world can release everything it created in one go.
-const BPP = { r8unorm: 1, rg8unorm: 2, rgba8unorm: 4, 'rgba8unorm-srgb': 4, rgba8snorm: 4, bgra8unorm: 4, r16uint: 2, rg16uint: 4, r16float: 2, rg16float: 4, rgba16float: 8, r32float: 4, rg32float: 8, rgba32float: 16, depth32float: 4, depth24plus: 4, rg11b10ufloat: 4, r32uint: 4 };
-gpu.mem = { buffers: 0, textures: 0, bytes: 0 };
+// Every buffer and texture is counted (gpu.mem: live objects). While gpu.scope is an array, new buffers and textures
+// are also pushed into it, so a world can release everything it created in one go.
+gpu.mem = { buffers: 0, textures: 0 };
 gpu.scope = null;
+// Runs fn with no allocation scope: what it creates outlives the world being built.
+function unscoped(fn) {
+  const prev = gpu.scope;
+  gpu.scope = null;
+  try { return fn(); } finally { gpu.scope = prev; }
+}
 function trackAllocations(device) {
   const mem = gpu.mem;
-  const wrap = (obj, bytes, kind) => {
-    mem[kind]++; mem.bytes += bytes;
+  const wrap = (obj, kind) => {
+    mem[kind]++;
     if (gpu.scope) gpu.scope.push(obj);
     const destroy = obj.destroy.bind(obj);
     let live = true;
-    obj.destroy = () => { if (live) { live = false; mem[kind]--; mem.bytes -= bytes; } destroy(); };
+    obj.destroy = () => { if (live) { live = false; mem[kind]--; } destroy(); };
     return obj;
   };
   const cb = device.createBuffer.bind(device), ct = device.createTexture.bind(device);
-  device.createBuffer = (desc) => wrap(cb(desc), desc.size, 'buffers');
-  device.createTexture = (desc) => {
-    const s = Array.isArray(desc.size) ? desc.size : [desc.size.width, desc.size.height || 1, desc.size.depthOrArrayLayers || 1];
-    const mips = desc.mipLevelCount || 1;
-    const bytes = Math.round(s[0] * (s[1] || 1) * (s[2] || 1) * (BPP[desc.format] || 4) * (mips > 1 ? 4 / 3 : 1) * (desc.sampleCount || 1));
-    return wrap(ct(desc), bytes, 'textures');
-  };
+  device.createBuffer = (desc) => wrap(cb(desc), 'buffers');
+  device.createTexture = (desc) => wrap(ct(desc), 'textures');
 }
 
 // ---- shaders -----------------------------------------------------------------------------------
@@ -243,7 +243,7 @@ function drawFullscreen(encoder, pipeline, views, groups, label, clear = null) {
     colorAttachments: views.map((view) => ({ view, loadOp: clear ? 'clear' : 'load', storeOp: 'store', clearValue: clear || [0, 0, 0, 0] })),
   });
   pass.setPipeline(pipeline);
-  groups.forEach((g, i) => pass.setBindGroup(i, g));
+  for (let i = 0; i < groups.length; i++) pass.setBindGroup(i, groups[i]);
   pass.draw(3);
   pass.end();
 }
@@ -269,21 +269,18 @@ function dispatch2D(pass, pipeline, group, w, h, gx = 8, gy = 8) {
 }
 function clearTextures(enc, label, textures) {
   for (const t of textures) {
-    enc.beginRenderPass({ label, colorAttachments: [{ view: t.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] }).end();
+    enc.beginRenderPass({ label, colorAttachments: [{ view: t.createView({ baseMipLevel: 0, mipLevelCount: 1 }), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] }).end();
   }
 }
 
 // Reads back a 2D float texture (r32float / rgba32float / rgba16float) into a typed array.
-async function readTexture(tex, bytesPerPixel, ArrayType = Float32Array) {
-  const w = tex.width, h = tex.height;
+// (of mip level `mip`)
+async function readTexture(tex, bytesPerPixel, ArrayType = Float32Array, mip = 0) {
+  const w = Math.max(1, tex.width >> mip), h = Math.max(1, tex.height >> mip);
   const bytesPerRow = Math.ceil((w * bytesPerPixel) / 256) * 256;
-  const prevScope = gpu.scope;
-  gpu.scope = null;
-  let buf;
-  try { buf = gpu.device.createBuffer({ size: bytesPerRow * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }); }
-  finally { gpu.scope = prevScope; }
+  const buf = gpu.device.createBuffer({ size: bytesPerRow * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
   const enc = gpu.device.createCommandEncoder();
-  enc.copyTextureToBuffer({ texture: tex }, { buffer: buf, bytesPerRow, rowsPerImage: h }, [w, h, 1]);
+  enc.copyTextureToBuffer({ texture: tex, mipLevel: mip }, { buffer: buf, bytesPerRow, rowsPerImage: h }, [w, h, 1]);
   gpu.device.queue.submit([enc.finish()]);
   await buf.mapAsync(GPUMapMode.READ);
   const src = new Uint8Array(buf.getMappedRange());
@@ -323,4 +320,28 @@ function dataTexture(label, format, width, height, data, bytesPerPixel) {
   return tex;
 }
 
-export { gpu, GpuUnsupportedError, MAX_TEXTURE_2D, initGPU, shader, renderPipeline, computePipeline, texture, mipCount, buffer, vertexBuffer, indexBuffer, uniformBuffer, storageBuffer, sampler, FULLSCREEN_VS, fullscreenPipeline, bindGroup, entryBindGroup, drawFullscreen, WGSL_DOWN_COLOR, downsampleMips, computePassPipeline, dispatch2D, clearTextures, readTexture, fromHalf, halfArray, dataTexture };
+// Upload a canvas or take ownership of a bitmap. Share linear mip generation
+// between model textures and procedural material masks.
+async function imageTexture(label, format, image, fallback) {
+  const hasImage = !!(image && image.width > 0 && image.height > 0);
+  const d = gpu.device, width = hasImage ? image.width : 1, height = hasImage ? image.height : 1;
+  const mips = mipCount(width, height);
+  const tex = texture(label, format, width, height, {
+    mips, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+  });
+  if (hasImage) {
+    d.queue.copyExternalImageToTexture({ source: image }, { texture: tex, premultipliedAlpha: false }, [width, height]);
+    image.close?.();
+    if (mips > 1) {
+      const pipeline = await fullscreenPipeline('image-mip', WGSL_DOWN_COLOR, [{ format }]);
+      const enc = d.createCommandEncoder({ label });
+      downsampleMips(enc, tex, pipeline, 0, label);
+      d.queue.submit([enc.finish()]);
+    }
+  } else {
+    d.queue.writeTexture({ texture: tex }, new Uint8Array(fallback), { bytesPerRow: 4 }, [1, 1]);
+  }
+  return tex;
+}
+
+export { gpu, unscoped, imageTexture, GpuUnsupportedError, MAX_TEXTURE_2D, initGPU, shader, renderPipeline, computePipeline, texture, mipCount, buffer, vertexBuffer, indexBuffer, uniformBuffer, storageBuffer, sampler, FULLSCREEN_VS, fullscreenPipeline, bindGroup, entryBindGroup, drawFullscreen, WGSL_DOWN_COLOR, downsampleMips, computePassPipeline, dispatch2D, clearTextures, readTexture, fromHalf, halfArray, dataTexture };

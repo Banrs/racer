@@ -26,7 +26,6 @@ import { IMP } from './shaders.js';
 import { UP as Y, add, cross, nrm as norm } from '../geom.js';
 
 const CODE = { BARK: 0, TWIG: 1, ROCK: 2, WOOD: 3, LEAF: 8 };
-const IMP_ROWS = IMP.ROWS;          // rows of the impostor hull
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
 class VegBuilder extends MeshBuilder {
@@ -70,7 +69,8 @@ function capFan(mb, cx, cy, cz, n, sides, ao, ringPt) {
 // shell its leafy outer length (m), hang: share of hanging sprays under the branches, gap: shoot spacing along a
 // branch (card lengths), dup: share of shoots with a second spray along the bough, roll: largest roll of a spray
 // about its axis (rad), tubeSides/tubeMin: the primaries' wood (sides, shortest branch drawn). Broadleaves: pts attraction points per m^3 of crown, D node
-// length, trop tropism (upward pull per step: high in the fastigiate Lombardy poplar), cpn cards per leafy node.
+// length, trop tropism (upward pull per step: high in the fastigiate Lombardy poplar), cpn cards per leafy node, lead:
+// how far up the crown the stem runs as one (oak forks low, beech and poplar hardly).
 // spray: card length in multiples of the layer's CARD_M (its leaves at their measured size). keep: share of the
 // cards in the reduced level.
 // Sizes: Norway spruce 25-35 m in closed stands, silver fir similar, European larch 25-35 m with a sparse crown,
@@ -109,21 +109,21 @@ const S = {
     layer: FOLIAGE.FIR, spray: 1.05, sprayAng: 1.1, bare: 0.2, hang: 0.0, profile: 'fir', nUp: 0.7, flare: 0.45, bark: [0.72, 0.72, 0.72], dead: 1, keep: 0.3, gap: 0.3, dup: 0.1, tubeSides: 3, tubeMin: 0.8, shell: 1.4, roll: 1.0 },
   larch: { kind: 'conifer', H: 23, TR: 0.3, R: 3.4, cb: 0.18, whorl: 0.45, per: 4, inter: 2, ang0: 1.75, ang1: 1.0, droop: 0.42, upturn: 0.45,
     layer: FOLIAGE.LARCH, spray: 1.1, sprayAng: 0.65, bare: 0.12, hang: 0.45, profile: 'larch', nUp: 0.5, flare: 0.6, bark: [0.78, 0.55, 0.46], dead: 0.6, keep: 0.3, gap: 0.4, dup: 0.1, tubeSides: 3, tubeMin: 0.8, shell: 2.0, roll: 1.2 },
-  pine: { kind: 'pine', H: 23, TR: 0.29, R: 4.2, cb: 0.6, whorl: 1.25, per: 3, ang0: 1.25, ang1: 0.75, droop: 0.05, upturn: 0.32,
-    layer: FOLIAGE.PINE, spray: 1.15, profile: 'umbrella', nUp: 0.8, flare: 0.35, bark: [0.88, 0.6, 0.47], dead: 0.8, keep: 0.3 },
-  oak: { kind: 'broad', H: 17, TR: 0.42, R: 7.2, cb: 0.24, layer: FOLIAGE.OAK, spray: 1.1, pts: 2.9, D: 0.5, trop: 0.02, cpn: 6.2, lumps: 0.22,
+  pine: { kind: 'pine', H: 23, TR: 0.29, R: 4.2, cb: 0.6, whorl: 1.25, per: 3, ang0: 1.43, ang1: 0.98, droop: 0.12, upturn: 0.21,
+    layer: FOLIAGE.PINE, spray: 1.15, profile: 'umbrella', nUp: 0.8, flare: 0.35, bark: [0.88, 0.6, 0.47], keep: 0.3 },
+  oak: { kind: 'broad', H: 17, TR: 0.42, R: 7.2, cb: 0.24, layer: FOLIAGE.OAK, spray: 1.0, pts: 2.9, D: 0.5, trop: 0.02, cpn: 5.4, lead: 0.42, lumps: 0.22,
     profile: 'oak', nUp: 0.6, flare: 0.45, bark: [0.62, 0.6, 0.57], keep: 0.3, shell: 0.55 },
-  beech: { kind: 'broad', H: 24, TR: 0.36, R: 5.4, cb: 0.34, layer: FOLIAGE.BEECH, spray: 1.1, pts: 3.1, D: 0.5, trop: 0.12, cpn: 6.6, lumps: 0.14,
+  beech: { kind: 'broad', H: 24, TR: 0.36, R: 5.4, cb: 0.34, layer: FOLIAGE.BEECH, spray: 1.0, pts: 3.1, D: 0.5, trop: 0.12, cpn: 5.6, lead: 0.7, lumps: 0.2,
     profile: 'beech', nUp: 0.6, flare: 0.4, bark: [0.85, 0.86, 0.84], keep: 0.3, shell: 0.6 },
-  chestnut: { kind: 'broad', H: 19, TR: 0.45, R: 6.6, cb: 0.26, layer: FOLIAGE.CHESTNUT, spray: 1.1, pts: 2.6, D: 0.5, trop: 0.06, cpn: 5.4, lumps: 0.2,
+  chestnut: { kind: 'broad', H: 19, TR: 0.45, R: 6.6, cb: 0.26, layer: FOLIAGE.CHESTNUT, spray: 1.0, pts: 2.6, D: 0.5, trop: 0.06, cpn: 5.4, lead: 0.58, lumps: 0.24,
     profile: 'dome', nUp: 0.6, flare: 0.5, bark: [0.6, 0.56, 0.52], keep: 0.3, shell: 0.55 },
-  poplar: { kind: 'broad', H: 26, TR: 0.36, R: 2.2, cb: 0.06, layer: FOLIAGE.POPLAR, spray: 1.0, pts: 9, D: 0.4, trop: 0.45, cpn: 9, lumps: 0.1,
+  poplar: { kind: 'broad', H: 26, TR: 0.36, R: 2.2, cb: 0.06, layer: FOLIAGE.POPLAR, spray: 1.0, pts: 9, D: 0.4, trop: 0.45, cpn: 6, lead: 0.85, lumps: 0.1,
     profile: 'column', nUp: 0.45, flare: 0.5, bark: [0.75, 0.74, 0.68], keep: 0.3, shell: 0.5 },
-  hedge: { kind: 'shrub', H: 3.4, TR: 0.05, R: 2.1, cb: 0.0, layer: FOLIAGE.HEDGE, spray: 1.0, pts: 40, D: 0.17, trop: 0.05, cpn: 2.4, stems: 7, lumps: 0.18,
+  hedge: { kind: 'shrub', H: 3.4, TR: 0.05, R: 2.1, cb: 0.0, layer: FOLIAGE.HEDGE, spray: 1.0, pts: 40, D: 0.17, trop: 0.05, cpn: 1.7, stems: 7, lumps: 0.18,
     profile: 'ellipse', nUp: 0.5, flare: 0, bark: [0.6, 0.55, 0.5], keep: 0.45, shell: 0.5 },
-  bush: { kind: 'shrub', H: 1.3, TR: 0.025, R: 0.85, cb: 0.0, layer: FOLIAGE.BUSH, spray: 0.95, pts: 260, D: 0.09, trop: 0.05, cpn: 2.2, stems: 5, lumps: 0.15,
+  bush: { kind: 'shrub', H: 1.3, TR: 0.025, R: 0.85, cb: 0.0, layer: FOLIAGE.BUSH, spray: 0.8, pts: 260, D: 0.09, trop: 0.05, cpn: 1.8, stems: 5, lumps: 0.15,
     profile: 'ellipse', nUp: 0.5, flare: 0, bark: [0.6, 0.5, 0.42], keep: 0.5, shell: 0.5 },
-  bramble: { kind: 'shrub', H: 1.1, TR: 0.02, R: 1.0, cb: 0.0, layer: FOLIAGE.HEDGE, spray: 1.0, pts: 260, D: 0.09, trop: -0.05, cpn: 2.2, stems: 6, lumps: 0.15,
+  bramble: { kind: 'shrub', H: 1.1, TR: 0.02, R: 1.0, cb: 0.0, layer: FOLIAGE.HEDGE, spray: 0.8, pts: 260, D: 0.09, trop: -0.05, cpn: 2, stems: 6, lumps: 0.15,
     profile: 'ellipse', nUp: 0.5, flare: 0, bark: [0.5, 0.38, 0.34], keep: 0.5, shell: 0.5 },
   fern: { kind: 'fern', H: 0.85, R: 0.9, layer: FOLIAGE.FERN, fronds: 11, nUp: 0.75, keep: 0.55 },
   log: { kind: 'log', H: 0.6, R: 3.5, TR: 0.27, bark: [0.66, 0.6, 0.55] },
@@ -132,9 +132,9 @@ const S = {
 };
 
 // Types per environment. var: overrides on the species (variants: forest-grown, open-grown, young, leaning ...).
-// lod: [full->reduced, reduced->impostor or cull] in metres at 1080p / 55 degrees; imp: has an impostor;
+// lod: [full->impostor], or without one [full->reduced, reduced->cull], in metres at 1080p / 55 degrees; imp: has an impostor;
 // shadow: furthest shadow cascade it casts into (0..3). (New types go at the end: trees.js places by index.)
-const T_TREE = { lod: [70, 70], imp: true, shadow: 3 };
+const T_TREE = { lod: [70], imp: true, shadow: 3 };
 const T_SMALL = { lod: [16, 70], imp: false, shadow: 1 };
 const T_PROP = { lod: [30, 95], imp: false, shadow: 1 };
 const ENV_TYPES = {
@@ -155,17 +155,17 @@ const ENV_TYPES = {
     // beech in the montane mixed forest of the northern Alps' lower slopes (the fir-beech-spruce woods of 600-1400 m,
     // Ellenberg, "Vegetation Ecology of Central Europe", 1988)
     { sp: 'beech', var: { seed: 109, H: 22, R: 4.6, cb: 0.4 }, ...T_TREE, role: 'beech' },
-    { sp: 'beech', var: { seed: 113, H: 18, R: 5.0, cb: 0.16 }, ...T_TREE, role: 'beechEdge' },
+    { sp: 'beech', var: { seed: 113, H: 17, R: 5.25, cb: 0.15, lean: 0.052, lumps: 0.25 }, ...T_TREE, role: 'beechEdge' },
   ],
   country: [
-    { sp: 'pine', var: { seed: 211 }, ...T_TREE, role: 'forest' },
-    { sp: 'pine', var: { seed: 223, H: 25, lean: 0.035, R: 4.6 }, ...T_TREE, role: 'forest' },
-    { sp: 'pine', var: { seed: 227, H: 15, cb: 0.31, R: 3.7, TR: 0.2, lean: 0.072 }, ...T_TREE, role: 'edge' },
-    { sp: 'oak', var: { seed: 229, spray: 1.31, lean: 0.04 }, ...T_TREE, role: 'field' },
+    { sp: 'pine', var: { seed: 211, cb: 0.48, lean: 0.045 }, ...T_TREE, role: 'forest' },
+    { sp: 'pine', var: { seed: 223, H: 24, cb: 0.59, lean: 0.053, R: 4.3 }, ...T_TREE, role: 'forest' },
+    { sp: 'pine', var: { seed: 227, H: 15, cb: 0.21, R: 3.5, TR: 0.19, lean: 0.083 }, ...T_TREE, role: 'edge' },
+    { sp: 'oak', var: { seed: 229, H: 15.4, R: 7.6, lean: 0.065, cb: 0.195, lumps: 0.29 }, ...T_TREE, role: 'field' },
     { sp: 'oak', var: { seed: 233, H: 19, R: 5.5, cb: 0.4 }, ...T_TREE, role: 'broad' },
     { sp: 'poplar', var: { seed: 239 }, ...T_TREE, role: 'poplar' },
-    { sp: 'hedge', var: { seed: 241 }, ...T_TREE, lod: [56, 56], role: 'hedge' },
-    { sp: 'hedge', var: { seed: 251, H: 4.6, R: 2.6, layer: FOLIAGE.OAK, spray: 0.75, cpn: 1.4 }, ...T_TREE, lod: [56, 56], role: 'hedge' },
+    { sp: 'hedge', var: { seed: 241 }, ...T_TREE, lod: [56], role: 'hedge' },
+    { sp: 'hedge', var: { seed: 251, H: 4.6, R: 2.6, layer: FOLIAGE.OAK, spray: 0.8, cpn: 1 }, ...T_TREE, lod: [56], role: 'hedge' },
     { sp: 'bramble', var: { seed: 257 }, ...T_SMALL, role: 'bush' },
     { sp: 'fern', var: { seed: 263, fronds: 9, H: 0.95 }, ...T_SMALL, lod: [14, 55], role: 'fern' },
     { sp: 'log', var: { seed: 269, TR: 0.22 }, ...T_PROP, role: 'log' },
@@ -174,7 +174,7 @@ const ENV_TYPES = {
     // standards over coppice, and chestnut and oak as hedgerow trees (bocage)
     { sp: 'beech', var: { seed: 277 }, ...T_TREE, role: 'broad' },
     { sp: 'chestnut', var: { seed: 281, H: 18, R: 5.4, cb: 0.34 }, ...T_TREE, role: 'broad' },
-    { sp: 'chestnut', var: { seed: 283, spray: 1.34, lean: 0.055 }, ...T_TREE, role: 'field' },
+    { sp: 'chestnut', var: { seed: 283, R: 6.45, H: 18, lean: 0.068, cb: 0.21, lumps: 0.28 }, ...T_TREE, role: 'field' },
   ],
 };
 
@@ -214,9 +214,12 @@ class Grower {
     const h = rr > 0.05 ? [dx / rr, 0, dz / rr] : norm([dir[0], 0, dir[2]]);
     return norm([h[0], (this.P.nUp ?? 0.6) + 0.7 * u * u, h[2]]);
   }
+  // Occlusion goes by the depth below the crown's surface, sideways or up, whichever is nearer: a flat pine top is open
+  // to the sky at its middle too. A crown narrower than the foliage is deep (some 1.2 m; young plants less) stays
+  // light to its axis, so a spire does not end in a dark leader.
   ao(p) {
-    const c = this.centre(p[1]), rr = Math.hypot(p[0] - c[0], p[2] - c[1]);
-    const rel = Math.min(1, rr / Math.max(0.35, this.crownR(p[1]) || this.P.R));
+    const c = this.centre(p[1]), rr = Math.hypot(p[0] - c[0], p[2] - c[1]), er = this.crownR(p[1]) || this.P.R;
+    const rel = Math.min(1, 1 - Math.min(er - rr, this.H - p[1]) / Math.max(0.35, Math.min(1.2, this.P.R / 3), er));
     const u = Math.min(1, Math.max(0, (p[1] - this.cbH) / Math.max(0.1, this.H - this.cbH)));
     return Math.min(1, (0.22 + 0.78 * Math.pow(rel, 0.85)) * (0.62 + 0.38 * u) + 0.06);
   }
@@ -303,7 +306,10 @@ class Grower {
         mb.tri(a, a + 1, a + cols + 1); mb.tri(a, a + cols + 1, a + cols);
       }
     };
-    emit(this.mb, l, l > 0.5 ? 3 : 2, fold ? 3 : 2, fold ? l * widthK * 0.28 : 0);
+    // The centre of the parabola deviates from a straight chord by |droop|*l/4.
+    // Skip the middle ring where that bend is smaller than a twig cluster. Keep
+    // the cross-fold and the same tip, normal, UVs and wind weights at both ends.
+    emit(this.mb, l, Math.abs(droop) * l > 0.125 ? 3 : 2, fold ? 3 : 2, fold ? l * widthK * 0.28 : 0);
     if (kept) emit(this.mr, l * this.grow, 2, 2, 0);
   }
   // Curve of a primary branch: start, unit direction, length, droop and tip upturn.
@@ -373,7 +379,9 @@ function growConifer(g) {
     const n = Math.max(3, Math.round(P.per * (1 - 0.3 * u)));
     for (let j = 0; j < n; j++) {
       const a = az + (j / n) * Math.PI * 2 + (rnd() - 0.5) * 0.5;
-      const L = Math.max(0.3, g.crownR(y) * (0.82 + 0.3 * rnd()));
+      // Gaps in successive whorls line up on the same side of a shaded bough.
+      const tier = 0.98 + 0.09 * Math.sin(y * 1.85 + a * 2) + 0.07 * Math.sin(y * 0.82 - a);
+      const L = Math.max(0.3, g.crownR(y) * tier * (0.76 + 0.46 * rnd()));
       const th = P.ang0 + (P.ang1 - P.ang0) * Math.pow(u, 0.8) + (rnd() - 0.5) * 0.2;
       branch(y, a, L, th, true);
     }
@@ -418,8 +426,8 @@ function growPine(g) {
       const a = (i / k) * Math.PI * 2 + rnd();
       const sideV = norm(Math.abs(t[1]) > 0.95 ? cross(t, [1, 0, 0]) : cross(t, Y));
       const up2 = cross(sideV, t);
-      const spread = 0.55 + 0.25 * rnd();
-      const d = norm(add(add(t, sideV, Math.cos(a) * spread), up2, Math.sin(a) * spread + 0.25));
+      const spread = 0.74 + 0.39 * rnd();
+      const d = norm(add(add(t, sideV, Math.cos(a) * spread), up2, Math.sin(a) * spread + 0.1));
       const cr = cross(d, add(Y, sideV, 0.3 * Math.cos(a)));
       const s = norm(Math.hypot(cr[0], cr[1], cr[2]) > 1e-4 ? cr : cross(d, [1, 0, 0]));
       g.card(add(p, t, -0.15), d, s, sl * (0.8 + 0.35 * rnd()), P.layer, 0.6, 1, phase, 0.08, 0.55, Y, true);
@@ -434,8 +442,8 @@ function growPine(g) {
       for (let k = 0; k < forks; k++) {
         const a = along(pts, 0.5 + 0.35 * (k / forks) + 0.1 * rnd());
         const side = norm(cross(a.t, Y));
-        const d = norm(add(add(a.t, side, (rnd() - 0.5) * 1.6), Y, 0.35));
-        limb(a.p, d, L * (0.38 + 0.2 * rnd()), depth + 1, phase);
+        const d = norm(add(add(a.t, side, (rnd() - 0.5) * 1.6), Y, 0.12));
+        limb(a.p, d, L * (0.33 + 0.21 * rnd()), depth + 1, phase);
       }
     }
     // tufts along the outer part and at the end
@@ -446,12 +454,15 @@ function growPine(g) {
   let az = rnd() * 6.28;
   for (let y = g.cbH; y < H * 0.93; y += P.whorl * (0.8 + 0.4 * rnd())) {
     const u = (y - g.cbH) / (H - g.cbH);
-    const n = Math.max(2, Math.round(P.per * (0.8 + 0.4 * rnd())));
+    const n = Math.max(2, Math.round(P.per * (0.85 + 0.45 * rnd())));
     for (let j = 0; j < n; j++) {
       const a = az + (j / n) * Math.PI * 2 + (rnd() - 0.5) * 0.8;
       const th = P.ang0 + (P.ang1 - P.ang0) * u + (rnd() - 0.5) * 0.3;
       const c = g.centre(y), dir = [Math.cos(a) * Math.sin(th), Math.cos(th), Math.sin(a) * Math.sin(th)];
-      limb([c[0], y, c[1]], dir, Math.max(0.6, g.crownR(y) * (0.8 + 0.4 * rnd()) / Math.max(0.5, Math.sin(th))), 0, rnd());
+      // A shortening leader forms broken shelves below the apex. End the
+      // upper forks inside the crown rather than extending above the tree.
+      const reach = g.crownR(y) * (0.75 + 0.46 * rnd()) / Math.max(0.65, Math.sin(th));
+      limb([c[0], y, c[1]], dir, Math.max(0.6, Math.min(reach, (H - y) * 0.89)), 0, rnd());
     }
     az += 1.1 + rnd();
   }
@@ -556,9 +567,14 @@ function growBroad(g) {
       }
     }
   } else {
-    const top = Math.max(1.5, cb * 0.92);
-    let prev = -1;
-    for (let y = -0.5; y <= top + 1e-6; y += Dn) { const c = g.centre(Math.max(0, y)); seeds.push([c[0], y, c[1], prev]); prev = seeds.length - 1; }
+    // (the stem runs on into the crown, P.lead of its height, wandering a little more at every fork: the limbs leave it
+    // one above another, not all from one point)
+    const top = Math.max(1.5, cb * 0.92) + (H - cb) * P.lead;
+    let prev = -1, wx = 0, wz = 0;
+    for (let y = -0.5; y <= top + 1e-6; y += Dn) {
+      if (y > cb) { wx += (rnd() - 0.5) * 0.22; wz += (rnd() - 0.5) * 0.22; }
+      const c = g.centre(Math.max(0, y)); seeds.push([c[0] + wx, y, c[1] + wz, prev]); prev = seeds.length - 1;
+    }
   }
   // attraction points: per m^3 of crown
   let vol = 0;
@@ -588,6 +604,8 @@ function growBroad(g) {
   const depthToTip = new Int32Array(N).fill(99);
   for (let i = N - 1; i >= 0; i--) { if (main[i] < 0) depthToTip[i] = 0; const p = par[i]; if (p >= 0) depthToTip[p] = Math.min(depthToTip[p], depthToTip[i] + 1); }
   for (let i = 0; i < N; i++) rad[i] = Math.max(0.005, P.TR * Math.pow(tips[i] / total, 1 / 2.5) * Math.min(1, 0.3 + 0.7 * depthToTip[i] / 5));
+  // (the stem itself tapers evenly: by the tips alone it would step in at every limb)
+  if (!shrub) { const end = Yp[seeds.length - 1]; for (let i = 0; i < seeds.length; i++) rad[i] = P.TR * (1 - 0.8 * Math.max(0, Yp[i] / end) ** 1.25); }
   // crown normal and occlusion for the envelope (an ellipsoid-like crown, not the conifer's cone)
   const cyc = (y0 + y1) / 2, ry = (y1 - y0) / 2;
   g.crownN = (p) => {
@@ -597,7 +615,8 @@ function growBroad(g) {
   g.ao = (p) => {
     const c = g.centre(p[1]), az = Math.atan2(p[2] - c[1], p[0] - c[0]);
     const er = Math.max(0.3, envR(Math.min(y1 - 0.01, Math.max(y0 + 0.01, p[1])), az));
-    const rel = Math.min(1, Math.hypot(p[0] - c[0], p[2] - c[1]) / er), u = Math.min(1, Math.max(0, (p[1] - y0) / (y1 - y0)));
+    // (as in Grower.ao, the nearer of the crown's side and its top: the middle of a dome's top is open to the sky)
+    const rel = Math.min(1, Math.max(Math.hypot(p[0] - c[0], p[2] - c[1]) / er, 1 - (y1 - p[1]) / er)), u = Math.min(1, Math.max(0, (p[1] - y0) / (y1 - y0)));
     return Math.min(1, (0.2 + 0.8 * Math.pow(rel, 1.1)) * (0.55 + 0.45 * u) + 0.08);
   };
   // chains: from each branching node along its main child to a tip; one tube each
@@ -633,12 +652,14 @@ function growBroad(g) {
     const out = g.crownN(p);
     const k = Math.floor(P.cpn * (depthToTip[i] === 0 ? 1.3 : 0.85) + rnd());
     for (let j = 0; j < k; j++) {
-      const d = norm(add(add(gdir, out, 0.7), [rnd() - 0.5, rnd() - 0.5, rnd() - 0.5], 1.1));
+      // Fan the thin twigs away from the leader. A crown has clusters of
+      // leaves with individual edges, including on the sky-facing tips.
+      const d = norm(add(add(gdir, out, 0.48), [rnd() - 0.5, rnd() - 0.5, rnd() - 0.5], 1.86));
       // card plane toward the light: its normal between the crown's outward normal and the sky, rolled at random
       const nPref = norm(add(add(out, Y, 0.9), [rnd() - 0.5, rnd() - 0.5, rnd() - 0.5], 0.8));
       let s = cross(d, nPref); const sl = Math.hypot(s[0], s[1], s[2]);
       s = sl > 1e-3 ? [s[0] / sl, s[1] / sl, s[2] / sl] : norm(cross(d, [1, 0, 0]));
-      const l = card0 * (0.8 + 0.4 * rnd());
+      const l = card0 * (0.75 + 0.53 * rnd());
       const fl = Math.min(1, 1 - Math.pow(rad[i] / P.TR, 0.5));
       g.card(add(p, d, -l * 0.12), d, s, l, P.layer, fl, 1, chainPhase[i], 0.06 + 0.08 * rnd(), 0.5, nPref, false);
     }
@@ -689,6 +710,36 @@ function growRock(g) {
   }
 }
 
+// Light and gravity bend an exposed limb as a unit. Apply the same continuous
+// displacement to branches, twigs and leaves in both meshes *before* fitting
+// the impostor hull, so that the three levels keep the same outline.
+function shapeCrown(g, exposed) {
+  const { P, H, cbH } = g;
+  const phase = P.seed * 2.39;
+  const amp = exposed ? 1 : 0.53;
+  const fall = exposed ? 0.18 : 0.071;
+  for (const m of [g.mb, g.mr]) {
+    const v = m.f32;
+    for (let i = 0; i < m.vcount; i++) {
+      const j = i * 8, x = v[j], y = v[j + 1], z = v[j + 2];
+      if (y < cbH * 0.6) continue;
+      const h = Math.min(1, (y - cbH * 0.6) / (H - cbH * 0.6));
+      const reach = Math.min(1.2, Math.hypot(x, z) / P.R);
+      const lobe = Math.sin(x * 0.91 + z * 0.43 + y * 0.29 + phase);
+      const tilt = Math.sin(z * 0.77 - x * 0.36 + y * 0.49 - phase);
+      const billow = amp * (0.095 * lobe + 0.068 * tilt);
+      v[j] = x * (1 + billow) + amp * P.R * h * h * 0.26;
+      v[j + 1] = y + (billow * 0.86 - fall * reach * (1 - h)) * P.R * reach;
+      v[j + 2] = z * (1 + billow * 0.85);
+      if (m.i16[i * 16 + 9] >= CODE.LEAF * 512) {
+        // Shoots at the exposed tips are paler than mature leaves inside.
+        const c = i * 32 + 31;
+        m.u8[c] = Math.min(255, m.u8[c] * 0.64 + 54 * h + 28 * (1 + lobe));
+      }
+    }
+  }
+}
+
 const GROW = { conifer: growConifer, pine: growPine, broad: growBroad, shrub: growBroad, fern: growFern, log: growLog, stump: growStump, rock: growRock };
 
 // Builds both LODs of every type for an environment into one mesh. Returns { mb, types: [{ ranges: [lod0, lod1],
@@ -710,6 +761,7 @@ function growVegetation(env) {
     const P = { ...S[def.sp], ...def.var };
     const g = new Grower(P, P.seed || 1);
     GROW[P.kind](g);
+    if (P.kind === 'broad' && P.profile !== 'column') shapeCrown(g, def.role === 'field' || def.role === 'beechEdge');
     let rh = 0, y0 = Infinity, y1 = -Infinity;
     const src = g.mb;
     for (let i = 0; i < src.vcount; i++) {
@@ -722,8 +774,8 @@ function growVegetation(env) {
     // edges between rows enclose it), plus a margin
     const hx = bounds.rh * 1.03 + 0.05, hy = 0.5 * (bounds.y1 - bounds.y0) * 1.03 + 0.05, cy = (bounds.y0 + bounds.y1) / 2;
     const prof = [];
-    for (let r = 0; r <= IMP_ROWS; r++) {
-      const yr = cy + (r / IMP_ROWS * 2 - 1) * hy, dy = 2 * hy / IMP_ROWS;
+    for (let r = 0; r <= IMP.ROWS; r++) {
+      const yr = cy + (r / IMP.ROWS * 2 - 1) * hy, dy = 2 * hy / IMP.ROWS;
       let w = 0;
       for (let i = 0; i < src.vcount; i++) {
         const y = src.f32[i * 8 + 1];
@@ -739,9 +791,9 @@ function growVegetation(env) {
     const ranges = [appendInto(mb, g.mb), appendInto(mb, g.mr)];
     return { def, P, ranges, bounds };
   });
-  // the impostor hull: 3 x (IMP_ROWS + 1) vertex ids (the impostor pipeline reads no vertex buffer)
+  // the impostor hull: 3 x (IMP.ROWS + 1) vertex ids (the impostor pipeline reads no vertex buffer)
   const hullFirst = mb.icount;
-  for (let r = 0; r < IMP_ROWS; r++) for (let c = 0; c < 2; c++) {
+  for (let r = 0; r < IMP.ROWS; r++) for (let c = 0; c < 2; c++) {
     const a = r * 3 + c;
     mb.tri(a, a + 1, a + 4); mb.tri(a, a + 4, a + 3);
   }

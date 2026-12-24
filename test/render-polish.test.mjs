@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gpu } from '../src/gpu/device.js';
+import { Terrain } from '../src/world/terrain/terrain.js';
+import { TERRAIN } from '../src/world/terrain/terraingen.js';
+import { ARVENNE } from '../src/world/circuits/arvenne.js';
+import { flashRadiance } from '../src/render/lightning.js';
+import { Clouds } from '../src/render/clouds.js';
 import { Atmosphere } from '../src/render/atmosphere.js';
 import { GI } from '../src/render/gi.js';
 import { SSR } from '../src/render/ssr.js';
@@ -14,7 +19,28 @@ import { PausedFrames } from '../src/render/paused.js';
 import { SETTINGS_SCHEMA } from '../src/ui/settings.js';
 import { Post } from '../src/render/post.js';
 import { CASCADES, WGSL_SHADOWS, Shadows } from '../src/render/shadows.js';
-import { VIEW_FLOATS } from '../src/render/common.js';
+import { VIEW_FLOATS, V } from '../src/render/common.js';
+import { Mirrors } from '../src/render/mirrors.js';
+import { CAR_WGSL } from '../src/render/cars.js';
+import { prototypeCar } from '../src/world/carslot.js';
+import { CAR_FERRARI_SF26 } from '../src/world/cars/ferrari_sf26.js';
+import { CAR_FERRARI_499P } from '../src/world/cars/ferrari_499p.js';
+import { buildRB17Car } from '../src/world/cars/rb17.js';
+
+test('every car material reads only fields passed from the vertex shader', () => {
+  // The mock GPU accepts any shader. Even a material absent from the current
+  // mesh (e.g. the placeholder's rims) must compile for every car at startup.
+  const rb17 = buildRB17Car({ sections: ['wheels'] });
+  for (const model of [CAR_FERRARI_SF26, CAR_FERRARI_499P, rb17, prototypeCar()]) {
+    const code = CAR_WGSL(model, model.haloPart).replace(/\/\/[^\n]*/g, '');
+    const output = code.match(/struct VOut\s*\{([^}]+)\}/)[1];
+    const fields = new Set(Array.from(output.matchAll(/(\w+)\s*:/g), m => m[1]));
+    const fragment = code.match(/fn fs_gbuffer\(in: VOut\b[\s\S]*?\n\}/)[0];
+    const reads = new Set(Array.from(fragment.matchAll(/\bin\.(\w+)/g), m => m[1]));
+    assert.ok(reads.size > 0);
+    for (const name of reads) assert.ok(fields.has(name), `${model.id}: VOut has no field ${name}`);
+  }
+});
 
 function installMockGpu(t) {
   const prev = {
@@ -128,7 +154,7 @@ test('reflection misses share a bounded indirect queue without carrying work acr
   assert.deepEqual(calls[0], ['ssr-trace', 240, 135]);
 });
 
-test('reflection bounds pack translations, bank and squared radius but preserve overflow instance count', async (t) => {
+test('reflection car boxes pack each body\'s world bounds, capped at the traced slots, with the overflow count kept', async (t) => {
   installMockGpu(t);
   const ssr = new SSR();
   await ssr.init();
@@ -139,32 +165,34 @@ test('reflection bounds pack translations, bank and squared radius but preserve 
     body.set([0.8, 0.6, 0, 7 * i, -0.6, 0.8, 0, 1 + i, 0, 0, 1, -200 + i], p);
     body[p + 25] = 2.5 + i / 16;
   }
-  ssr.cars = { count, visible: count, body };
+  ssr.cars = { count, visible: count, body, modelIndex: new Uint8Array(count) };
+  ssr._modelBounds = [new Float32Array([-1, -0.5, -2, 1, 0.5, 2])];
   let words;
   gpu.device.queue.writeBuffer = (b, offset, a, start, size) => {
     if (b === ssr.rtUbo) words = a.slice(start, start + size);
   };
   ssr.run({}, 0, false);
-  assert.equal(words.length, 12 + 20 * 8);
-  assert.equal(words[0], count);
+  assert.equal(words.length, 12 + 20 * 24);
+  assert.equal(words[0], 20);
   assert.equal(words[2], count);
+  // Rotated half extents: 0.8 * 1 + 0.6 * 0.5 across, 0.6 * 1 + 0.8 * 0.5 up, 2 along; plus the 5 cm margin.
+  const near = (a, b) => a.every((v, k) => Math.abs(v - b[k]) < 1e-4);
   for (let i = 0; i < 20; i++) {
-    const p = 12 + i * 8;
-    assert.deepEqual(words.slice(p, p + 8),
-      new Float32Array([7 * i, 1 + i, -200 + i, (2.5 + i / 16) ** 2, 0.6, 0.8, 0, 0]));
+    const p = 12 + i * 24;
+    assert.ok(near([...words.slice(p, p + 3), ...words.slice(p + 4, p + 7)],
+      [7 * i - 1.15, 1 + i - 1.05, -200 + i - 2.05, 7 * i + 1.15, 1 + i + 1.05, -200 + i + 2.05]), `car ${i}`);
   }
   ssr.cars.visible = 0;
   ssr.run({}, 0, false);
   assert.equal(words.length, 12);
   assert.equal(words[0], 0);
 
-  // Far origins and developer scenes retain the full field. For origins
-  // within 256 m, the CPU can rule out a distant car even at full reach.
+  // Far origins retain the full field. For origins within 256 m, the CPU
+  // can rule out a distant car even at full reach.
   const eye = [3000, 0, -1000];
-  ssr.reach = 700;
   ssr.cars.visible = count;
   ssr.run({}, 0, false, false, eye);
-  assert.equal(words[9], count);
+  assert.equal(words[9], 0);
   ssr.cars.visible = 6;
   for (const [i, distance] of [1700, 955, 1200, 959, 2, 1001].entries()) {
     body[stride * i + 3] = eye[0] + distance;
@@ -173,18 +201,88 @@ test('reflection bounds pack translations, bank and squared radius but preserve 
   }
   ssr.run({}, 0, false, false, eye);
   assert.equal(words[9], 3);
-  assert.deepEqual([words[19], words[27], words[35]], [1, 3, 4]);
+  assert.deepEqual([words[15], words[39], words[63]], [1, 3, 4]);
   assert.equal(words[0], 6);
-  ssr.reach = 500;
-  ssr.run({}, 0, false, false, eye);
-  assert.equal(words[9], 1);
-  assert.equal(words[19], 4);
+});
+
+test('lightning preserves stroke order, daylight response and headroom for the channel at night', () => {
+  for (const limit of [1.35, 44]) {
+    for (const exposure of [0.00002, 0.02, 0.1]) {
+      assert.equal(flashRadiance(0, exposure, limit), 0);
+      let last = 0;
+      for (const energy of [1, 100, 1000, 2500, 45000, 250000]) {
+        const light = flashRadiance(energy, exposure, limit);
+        assert.ok(light > last && light <= energy);
+        assert.ok(light * exposure < limit);
+        last = light;
+      }
+    }
+  }
+  assert.ok(flashRadiance(1000, 0.00002, 1.35) > 980);
+});
+
+test('cloud tracing covers odd targets, alternates the High checkerboard and seeds cuts at full detail', t => {
+  installMockGpu(t);
+  const clouds = new Clouds();
+  clouds.size = [801, 451];
+  const step = (reset = false) => {
+    clouds.prepare([0, 2, 0], [0, 1, 0], 1 / 60, 1, reset);
+    return [...clouds.dims.slice(2), ...clouds.data.slice(8, 10)];
+  };
+  assert.deepEqual(step(true), [801, 451, 0, 0]);
+  assert.deepEqual(step(), [401, 451, 0, 0]);
+  assert.deepEqual(step(), [401, 451, 1, 0]);
+  clouds.setMode('medium');
+  const phases = new Set();
+  for (let i = 0; i < 4; ++i) {
+    const [w, h, x, y] = step();
+    assert.deepEqual([w, h], [401, 226]);
+    phases.add(x + 2 * y);
+  }
+  assert.deepEqual(phases, new Set([0, 1, 2, 3]));
+  clouds.setMode('ultra');
+  assert.deepEqual(step(), [801, 451, 0, 0]);
+  assert.deepEqual(step(), [801, 451, 0, 0]);
+});
+
+test('terrain quadrants cover the world once and only collapse beyond the morph band', t => {
+  installMockGpu(t);
+  const { nearRes, farRes, center, farSize, leafSize } = TERRAIN;
+  const ground = new Terrain({ cpu: { nearH: new Float32Array(nearRes ** 2), farH: new Float32Array(farRes ** 2) } }, ARVENNE.env);
+  ground.nodeData = new Float32Array(5600 * 4);
+  ground.nodeDataEven = new Float32Array(5600 * 4);
+  const camera = [center[0] + 7, 2, center[1] + 5];
+  for (const radius of [140, 225]) {
+    ground.r0 = radius;
+    ground.select([], 0, camera);
+    const seen = new Set();
+    let area = 0;
+    for (const [data, count, even] of [[ground.nodeData, ground.count, false], [ground.nodeDataEven, ground.countEven, true]]) {
+      for (let i = 0; i < count * 4; i += 4) {
+        const [ox, oz, size, tag] = data.subarray(i, i + 4);
+        const x = ox + (tag & 1) * size / 2, z = oz + ((tag >> 1) & 1) * size / 2, level = tag >> 2;
+        assert.equal(size, leafSize * 2 ** level);
+        seen.add([x, z, size].join());
+        area += size * size / 4;
+        if (even) {
+          const d = p => Math.max(p, -p - size / 2, 0);
+          const u = Math.min(1, Math.max(0, (level - 2) / 3));
+          const range = radius * 2 ** level * (1 + 1.2 * u * u * (3 - 2 * u));
+          assert.ok(Math.hypot(d(x - camera[0]), d(z - camera[2])) >= 0.96 * range);
+        }
+      }
+    }
+    assert.equal(seen.size, ground.count + ground.countEven);
+    assert.equal(area, farSize ** 2);
+    assert.ok(ground.count > 0 && ground.countEven > 0);
+  }
 });
 
 test('Atmosphere seeds irrCube before onSky on boot and time-slices 1 probe face per steady frame', async (t) => {
   installMockGpu(t);
   const atmo = new Atmosphere();
   await atmo.init();
+  atmo.setCloudDome({});
   const events = [];
   atmo.onSky = () => events.push('onSky');
   const encoder = {
@@ -194,7 +292,7 @@ test('Atmosphere seeds irrCube before onSky on boot and time-slices 1 probe face
     },
   };
 
-  // Frame 1: seeds clear-sky irrCube (6 face + 18 down + 6 irr) before onSky, then full 6-face probe (72 passes).
+  // Frame 1: seeds clear-sky irrCube (6 face + 18 down + 6 irr) before onSky, then full 6-face probe (66 passes).
   atmo.update(encoder, [0, 0.5, -0.866], 10, true);
   const onSkyIdx = events.indexOf('onSky');
   assert.ok(onSkyIdx > 0, 'onSky must run after sky-view and irrCube seed');
@@ -203,20 +301,19 @@ test('Atmosphere seeds irrCube before onSky on boot and time-slices 1 probe face
   assert.equal(beforeSky.filter((e) => e === 'probe-face').length, 6);
   assert.equal(beforeSky.filter((e) => e === 'probe-down').length, 18);
   assert.equal(beforeSky.filter((e) => e === 'probe-irr').length, 6);
-  assert.equal(afterSky.length, 72);
+  assert.equal(afterSky.length, 66);
 
-  // Frame 2 (steady state): no seed before onSky; only 1 cubemap face (12 probe passes) after onSky.
+  // Frame 2 (steady state): no seed before onSky; only 1 cubemap face (11 probe passes) after onSky.
   events.length = 0;
   atmo.update(encoder, [0, 0.501, -0.865], 10.5, false);
   const onSkyIdx2 = events.indexOf('onSky');
   assert.deepEqual(events.slice(0, onSkyIdx2), ['atmo-sky']);
   const probe2 = events.slice(onSkyIdx2 + 1);
-  assert.equal(probe2.length, 12);
+  assert.equal(probe2.length, 11);
   assert.equal(probe2.filter((e) => e === 'probe-face').length, 1);
   assert.equal(probe2.filter((e) => e === 'probe-down').length, 4);
   assert.equal(probe2.filter((e) => e === 'probe-prefilter').length, 5);
   assert.equal(probe2.filter((e) => e === 'probe-irr').length, 1);
-  assert.equal(probe2.filter((e) => e === 'probe-irr-sky').length, 1);
   assert.equal(atmo._probeFace, 1);
 
   // Explicit reset triggers a full 6-face probe rebuild without re-seeding irrCube when sun didn't jump.
@@ -224,54 +321,53 @@ test('Atmosphere seeds irrCube before onSky on boot and time-slices 1 probe face
   atmo.update(encoder, [0, 0.501, -0.865], 10.5, true);
   const onSkyIdx3 = events.indexOf('onSky');
   assert.deepEqual(events.slice(0, onSkyIdx3), ['atmo-sky']);
-  assert.equal(events.slice(onSkyIdx3 + 1).length, 72);
+  assert.equal(events.slice(onSkyIdx3 + 1).length, 66);
   assert.equal(atmo._probeFace, 0);
 });
 
-test('GI and SSR lazy-allocate targets only when enabled and expose 1x1 dummy views when disabled', async (t) => {
+test('GI allocates only its mode\'s targets and SSR lazy-allocates, exposing a 1x1 dummy view when disabled', async (t) => {
   const { createdTextures } = installMockGpu(t);
   const gi = new GI();
   const ssr = new SSR();
   await Promise.all([gi.init(), ssr.init()]);
   assert.equal(createdTextures.length, 2, 'only two 1x1 dummy textures allocated at init');
 
-  // Disable before first resize (simulating Low preset boot): zero full-res targets allocated.
-  gi.setEnabled(false);
+  // SSR disabled before the first resize (simulating Low preset boot): no full-res SSR targets.
   ssr.setQuality(false, 2);
   const dummy = {};
   gi.resize(1920, 1080, dummy, dummy, dummy, dummy, [dummy, dummy], [dummy, dummy]);
   ssr.resize(1920, 1080, dummy, dummy, dummy, dummy, dummy, [dummy, dummy], [dummy, dummy]);
-  assert.equal(createdTextures.length, 2);
-  assert.equal(gi.view, gi._dummyView);
   assert.equal(ssr.view, ssr._dummyView);
 
-  // Enable both: probe-mode GI allocates only 2 targets (final + spec); SSR allocates 4.
-  assert.equal(gi.setEnabled(true), true);
+  // Probe-mode GI allocates only 2 targets (final + spec). Reflections: the depth pyramid, the half-resolution rays'
+  // three, the lacquer's two and the finished picture; at full resolution the rays' own target is the picture.
   assert.equal(ssr.setQuality(true, 2), true);
   assert.equal(gi.textures.length, 2);
-  assert.equal(ssr.textures.length, 4);
+  assert.equal(ssr.textures.length, 7);
+  const half = [...ssr.textures];
+  ssr.setQuality(true, 1);
+  assert.ok(half.every((tex) => tex.destroyed));
+  assert.equal(ssr.textures.length, 6);
+  ssr.setQuality(true, 2);
   assert.notEqual(gi.view, gi._dummyView);
   assert.notEqual(ssr.view, ssr._dummyView);
 
-  // Switch GI to Ultra SVGF traced mode: destroys probe targets and allocates full 9-texture SVGF ping-pong set.
+  // With the cars traced: the old targets go, and the rays' target, SVGF's eight and the two finished pictures come.
   const prevProbe = [...gi.textures];
-  assert.equal(gi.setTraced(true), true);
+  assert.equal(gi.setTraced(true, false), true);
   assert.ok(prevProbe.every((tex) => tex.destroyed), 'switching to traced mode destroys prior probe targets');
-  assert.equal(gi.textures.length, 9);
-  assert.equal(gi.specView, gi._dummyView);
+  assert.equal(gi.textures.length, 11);
 
-  // Switch GI back to probe mode: destroys Ultra targets and returns to compact 2-texture allocation.
+  // Back to the probes alone: the two finished pictures.
   const prevUltra = [...gi.textures];
-  assert.equal(gi.setTraced(false), true);
-  assert.ok(prevUltra.every((tex) => tex.destroyed), 'switching back to probe mode destroys Ultra SVGF targets');
+  assert.equal(gi.setTraced(false, true), true);
+  assert.ok(prevUltra.every((tex) => tex.destroyed), 'switching back to the probes destroys the denoiser targets');
   assert.equal(gi.textures.length, 2);
 
-  // Disable again: all allocated targets are destroyed and 1x1 dummy views are restored.
-  const prevAllocated = [...gi.textures, ...ssr.textures];
-  assert.equal(gi.setEnabled(false), true);
+  // Disable SSR again: its targets are destroyed and the 1x1 dummy view is restored.
+  const prevAllocated = [...ssr.textures];
   assert.equal(ssr.setQuality(false, 2), true);
   assert.ok(prevAllocated.every((tex) => tex.destroyed), 'all disabled targets must be destroyed');
-  assert.equal(gi.view, gi._dummyView);
   assert.equal(ssr.view, ssr._dummyView);
 });
 
@@ -283,6 +379,30 @@ test('Lights.reset replaces a destroyed staticBuf with a live placeholder buffer
   lights.reset();
   assert.equal(lights.staticBuf.destroyed, false);
   assert.equal(lights.cellBuf.destroyed, false);
+});
+
+test('Auto scale steps reuse display targets and rebind scene inputs, even across Native AA', async (t) => {
+  installMockGpu(t);
+  const p = new Post(), view = {};
+  await p.init({ ubo: {} });
+  const resize = (w, h, scale) => p.resize(w, h, view, {}, {}, {}, Math.round(w * scale), Math.round(h * scale), {});
+  resize(1920, 1080, 1);
+  const display = [...p.textures, p.glass.tex, ...p.fsr.outputTextures];
+  const output = p.fsr.v.hist;
+  for (const s of [0.75, 0.6, 1]) {
+    const motion = p.gMotion, meter = p.gMeter, old = p.fsr.recon;
+    resize(1920, 1080, s);
+    assert.equal(p.fsr.v.hist, output);
+    assert.ok(display.every(texture => !texture.destroyed));
+    assert.equal(p.fsr.rw, Math.round(s * 1920));
+    assert.ok(old.destroyed);
+    assert.notEqual(motion, p.gMotion);
+    assert.notEqual(meter, p.gMeter);
+    assert.equal(p.fsr.frameIndex, 0);
+  }
+  resize(1601, 901, 0.75);
+  assert.ok(display.every(texture => texture.destroyed));
+  assert.notEqual(p.fsr.v.hist, output);
 });
 
 test('Post keeps the velocity history across an anti-aliasing switch and releases FSR on TAA', async (t) => {
@@ -328,6 +448,10 @@ test('Post keeps the velocity history across an anti-aliasing switch and release
   const fsr = p.fsr;
   assert.equal(fsr.pAccum, fsr.pNative);
   assert.notEqual(fsr.pNative, fsr.pUpscale);
+  assert.equal(fsr.pReactivity, fsr.pReactNative);
+  assert.equal(fsr.newLocks, null);
+  assert.equal(fsr.v.instab, null);
+  assert.ok(fsr.groups.every(g => !g.instab));
   for (const x of [0, -0.375, 0.25]) for (const y of [0.125, -0.25]) {
     fsr.update(0.05, 8, true, 2 * x / 1280, -2 * y / 720);
     for (let i = 0; i < 9; i++) {
@@ -340,6 +464,9 @@ test('Post keeps the velocity history across an anti-aliasing switch and release
   }
   p.resize(1280, 720, d, d, d, d, 1280, 716, d);
   assert.equal(fsr.pAccum, fsr.pUpscale);
+  assert.equal(fsr.pReactivity, fsr.pReact);
+  assert.ok(fsr.newLocks && fsr.v.instab);
+  assert.ok(fsr.groups.every(g => g.instab));
 });
 
 test('Shadow cascades cover the whole view frustum, and the first one does not fade toward the second near the eye', (t) => {
@@ -393,7 +520,24 @@ test('Shadow cascades cover the whole view frustum, and the first one does not f
   }
 });
 
-test('The camera measures the resolved scene before its five bloom passes and shares one exposure', async (t) => {
+test('a still point seen in an off-axis mirror has no motion, whatever the jitter of the frame', () => {
+  // (the fragment's side of pixelVelocity in common.js: the pixel's ndc, less the jitter slot, plus the view's shift,
+  // against the same point through the unjittered projection, which is what the previous frame's position carries)
+  const mv = { data: new Float32Array(VIEW_FLOATS), set(world, proj, jx, jy) { this.nj = Float32Array.from(proj); this.proj = Float32Array.from(proj); this.proj[8] -= jx; this.proj[9] -= jy; } };
+  const main = { data: new Float32Array(VIEW_FLOATS) }, x = [1, 0, 0], y = [0, 1, 0], z = [0, 0, 1];
+  for (const tan of [[0.25, 0.6, -0.2, 0.02], [-0.3, 0.1, -0.05, 0.12], [-0.6, 0.6, -0.3, 0.3]]) {
+    for (let frame = 0; frame < 8; frame++) {
+      Mirrors.prototype._setView.call({}, mv, { main, frame }, [0, 0, 0], x, y, z, tan, 0.05, 256, 128, false);
+      const p = [(tan[0] + tan[1]) * 7, (tan[2] + tan[3]) * 9, -20], d = mv.data;
+      for (const k of [0, 1]) {
+        const ndc = (P) => (P[5 * k] * p[k] + P[8 + k] * p[2]) / -p[2];
+        assert.ok(Math.abs(ndc(mv.proj) - d[V.jitter + k] + d[V.shift + k] - ndc(mv.nj)) < 1e-6, `tan ${tan}, frame ${frame}, axis ${k}`);
+      }
+    }
+  }
+});
+
+test('The camera measures the resolved scene before its six bloom passes and shares one exposure', async (t) => {
   installMockGpu(t);
   const p = new Post(), lights = new Lights(), depth = {};
   await p.init(lights);
@@ -402,16 +546,21 @@ test('The camera measures the resolved scene before its five bloom passes and sh
   assert.equal(p.gMeter[0].entries[4].resource, depth);
   assert.equal(p.gMeter[0].entries[5].resource.buffer, lights.ubo);
   assert.equal(p.gMeter[0].entries[3].resource.buffer, p.gFinal[0].entries[2].resource.buffer);
-  const passes = [], target = {};
-  const pass = { setPipeline() {}, setBindGroup() {}, dispatchWorkgroups(n) { assert.equal(n, 1); }, draw() {}, end() {} };
+  const passes = [], target = {}, grid = [];
+  const pass = {
+    setPipeline() {}, setBindGroup() {}, draw() {}, end() {},
+    dispatchWorkgroups(...n) { if (passes.at(-1) === 'tone-grid') grid.push(n); else assert.deepEqual(n, [1]); },
+  };
   p.run({
     beginComputePass(d) { passes.push(d.label); return pass; },
     beginRenderPass(d) { passes.push(d.colorAttachments[0].view); return pass; },
     copyBufferToBuffer(buffer, from, dest, to, bytes) { assert.equal(buffer, p.expoBuf); assert.equal(bytes, 16); },
   }, target, true);
-  assert.equal(p.bloom.length, 5);
-  assert.deepEqual(passes, [p.histViews[0], 'exposure', ...p.bloomViews, target]);
-  assert.deepEqual(p.bloom.map((tex) => tex.width), [639, 319, 159, 79, 39]);
+  // the local exposure grid: one group per tile (17 rows, columns by the image's aspect), then a blur in groups of 4
+  assert.deepEqual(grid, [[30, 17], [8, 5, 8]]);
+  assert.equal(p.bloom.length, 6);
+  assert.deepEqual(passes, [p.histViews[0], 'exposure', ...p.bloomViews, 'tone-grid', target]);
+  assert.deepEqual(p.bloom.map((tex) => tex.width), [639, 319, 159, 79, 39, 19]);
 });
 
 test('Integrated GGX stays energy bounded and matches the analytic limits at normal incidence', () => {
@@ -445,8 +594,8 @@ test('rain keeps the preset budget and draws exactly once across fixed and Auto 
     _cars: () => null, post: { glass: { glassMetaView: {} } }, main: { ubo: {}, world: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 3200, 1, -2500, 1] },
     textures: { rainOccView: {} }, lights: { ubo: {}, staticBuf: {}, cellBuf: {}, projectors: { depthView: {} } },
     atmo: { cubeView: {} }, shadows: { ubo: {}, arrayView: {}, setResolution(res) { this.res = res; } },
-    clouds: { ubo: {}, shadowView: {}, setMode() {} }, vol: { setQuality() {} }, gi: { setEnabled() {}, setTraced() {} },
-    ssao: {}, ddgi: { setTier() {} }, mirrors: { setQuality() {} }, ssr: new SSR(), depthView: {},
+    clouds: { ubo: {}, shadowView: {}, setMode() {} }, vol: { setQuality() {} }, gi: { setTraced() {} },
+    ssao: {}, ddgi: { setTier() {} }, mirrors: { setQuality() {} }, ssr: new SSR(), depthView: {}, farDepth: { view: {} },
     outW: 1920, outH: 1080, fovY: 55 * Math.PI / 180, dt: 1 / 60, exposure: 1,
   });
   const app = { ui: { settings }, renderer: r, rainFx: rain, fx };
@@ -504,7 +653,7 @@ test('rain keeps the preset budget and draws exactly once across fixed and Auto 
   assert.equal(draws + dispatches, 0);
 });
 
-test('a stationary offline pause reuses the canvas, but resize, settings, HDR, planning and online play stay live', () => {
+test('a stationary offline pause reuses the canvas, but resize, settings, HDR and online play stay live', () => {
   const gate = new PausedFrames(), size = { w: 1920, h: 1080 }, post = {};
   const app = { ui: { screen: 'pause' }, game: { paused: true, race: {} }, renderer: { post }, online: { active: false } };
   const tick = () => gate.reuse(app, size, 1);
@@ -515,7 +664,7 @@ test('a stationary offline pause reuses the canvas, but resize, settings, HDR, p
     for (let i = 0; i < 8; i++) assert.equal(tick(), false);
     assert.equal(tick(), true);
   }
-  for (const [obj, key] of [[app, 'freeCam'], [app.online, 'active'], [app.ui, 'online'], [app.game.race, 'planning']]) {
+  for (const [obj, key] of [[app, 'freeCam'], [app.online, 'active'], [app.ui, 'online']]) {
     obj[key] = true;
     assert.equal(tick(), false); assert.equal(tick(), false);
     obj[key] = false;

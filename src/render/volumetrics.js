@@ -11,8 +11,7 @@ import { WGSL_FAR_U, WGSL_TERRAIN_SUN } from './farfield.js';
 import { WGSL_LIGHTS_CORE } from './lights.js';
 import { WGSL_PROJECTOR } from './headlights.js';
 import { WGSL_CLOUD_U, WGSL_CLOUD_SHADOW, WGSL_HAZE_SIGMA } from './clouds.js';
-import { FogLights, WGSL_FOG_LIGHTS } from './fogLights.js';
-import { REAR_LAMPS } from './particles.js';
+import { REAR_LAMPS, WGSL_MEDIA } from './particles.js';
 
 const WGSL_VOL_U = /* wgsl */`
 struct VolU {
@@ -26,11 +25,13 @@ struct VolU {
 
 // Lighting-pass lookup. Expects vu (VolU), volTex (texture_3d), lin. uv: un-jittered screen uv, z: view depth (m).
 const WGSL_VOL_APPLY = /* wgsl */`
+// the grid holds light pre-exposed, as the scene's own targets do: in nits, fog towards the sun passes what half floats hold
+fn froxelLight(uvw: vec3f) -> vec4f { return textureSampleLevel(volTex, lin, uvw, 0.0) * vec4f(vec3f(1.0 / max(view.preExp.x, 1e-12)), 1.0); }
 fn volumetricAt(uv: vec2f, z: f32) -> vec4f {
   if (vu.grid.w < 0.5) { return vec4f(0.0, 0.0, 0.0, 1.0); }
   let s = log(max(z, vu.depth.x) / vu.depth.x) / vu.depth.z;
   let w = sat(s - 0.5 / vu.grid.z);
-  let v = textureSampleLevel(volTex, lin, vec3f(uv, w), 0.0);
+  let v = froxelLight(vec3f(uv, w));
   // fade in over the first slice (the grid starts at the near distance)
   return mix(vec4f(0.0, 0.0, 0.0, 1.0), v, sat(s * vu.grid.z));
 }`;
@@ -83,8 +84,6 @@ ${WGSL_TERRAIN_SUN}
 ${WGSL_SUN_AT}
 ${WGSL_SKY_RAD}
 @group(0) @binding(25) var beamDepth: texture_depth_2d_array;
-${WGSL_FOG_LIGHTS}
-@group(0) @binding(26) var<uniform> fogU: FogLights;
 ${WGSL_LIGHTS_CORE}
 ${WGSL_PROJECTOR}
 ${WGSL_CLOUD_SHADOW}
@@ -119,14 +118,11 @@ fn addLamp(l: Light, p: vec3f, rd: vec3f, scale: f32) -> vec3f {
 // ---- the spray, smoke and dust: extinction per species in m (rgba: water, tyre smoke, light dust, dark soil dust).
 // Water drops scatter forward (the mist's 40 um and the roostertail's 250 um: g about 0.85) with a broad backward
 // lobe, about the 1 / 18 per steradian of extinction that lidars measure off water clouds, which is what makes a
-// headlamp's beam stand white in the spray ahead; smoke and dust as their sprites have it (particles.js)
-fn phSprayW(c: f32) -> f32 { return 0.8 * hgFast(c, 0.8) + 0.2 * hgFast(c, -0.2); }
-// (with as much again scattered on through a plume's dense core, which has lost its direction: particles.js phSmoke)
-fn phSprayS(c: f32) -> f32 { return mix((hgFast(c, 0.55) + 0.5 * hgFast(c, 0.25)) / 1.5, 0.0796, 0.4); }
-fn phSprayD(c: f32) -> f32 { return mix((hgFast(c, 0.68) + 0.5 * hgFast(c, 0.32)) / 1.5, 0.0796, 0.4); }
+// headlamp's beam stand white in the spray ahead; smoke and dust as their sprites have it
+fn phWater(c: f32) -> f32 { return 0.8 * hgFast(c, 0.8) + 0.2 * hgFast(c, -0.2); }
+${WGSL_MEDIA('hgFast', 'su')}
 fn sprayScatter(m: vec4f, c: f32) -> vec3f {
-  return vec3f(0.99) * (m.x * phSprayW(c)) + vec3f(0.86, 0.87, 0.89) * (m.y * phSprayS(c))
-       + (vec3f(0.64, 0.57, 0.45) * m.z + vec3f(0.38, 0.32, 0.22) * m.w) * phSprayD(c);
+  return ALB * (m * vec4f(phaseOf(0u, c), phaseOf(1u, c), vec2f(phaseOf(2u, c))));
 }
 // Integrate extinction towards a light, independently of the camera path integrated below.
 // Midpoints of five widening segments concentrate samples at the scattering site. March
@@ -150,7 +146,7 @@ fn plumeTransmissionO(origin: vec4f, dir: vec3f, distanceToLight: f32) -> f32 {
   return exp(-tau);
 }
 // In-scattered light (per metre) and extinction of the puffs at p, seen along rd
-fn sprayLight(p: vec3f, rd: vec3f, m: vec4f, lights: u32) -> vec4f {
+fn sprayLight(p: vec3f, rd: vec3f, m: vec4f) -> vec4f {
   var L = vec3f(0.0);
   let origin = view.viewProjNJ * vec4f(p, 1.0);
   if (cu.extra.z != 1.0 || p.y >= cu.layer.y) {
@@ -164,13 +160,14 @@ fn sprayLight(p: vec3f, rd: vec3f, m: vec4f, lights: u32) -> vec4f {
   // puff at road level sees some 60 per cent of that sky past the barriers, trees and cars, and below it wet asphalt,
   // far darker than the land the probe's lower half holds. (Lit by the probe as it was, the spray under an overcast
   // stood at three times the sky around it.)
-  let up = textureSampleLevel(irrCube, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
+  // (and the cloud a lightning flash lights, View.prevDt.z, which the probe does not hold)
+  let up = textureSampleLevel(irrCube, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb + vec3f(0.86, 0.92, 1.0) * (view.prevDt.z / PI);
   // Occlusion inside an overcast plume still matters when no direct sun reaches it.
   // Keep the diffuse return from neighbouring droplets as the core thickens.
   var skyShare = 1.0;
   if (m.x > 0.001) { skyShare = 0.66 + 0.34 * plumeTransmissionO(origin, vec3f(0.0, 1.0, 0.0), 3.2); }
   let amb = 0.5 * (0.6 * up * skyShare + min(textureSampleLevel(irrCube, lin, vec3f(0.0, -1.0, 0.0), 0.0).rgb, 0.12 * up));
-  L += amb * (vec3f(0.99) * m.x + vec3f(0.86, 0.87, 0.89) * m.y + vec3f(0.64, 0.57, 0.45) * m.z + vec3f(0.38, 0.32, 0.22) * m.w);
+  L += amb * (ALB * m);
   let cb = lampCell(p);
   var slots = cb.y & 0xffu;
   while (slots != 0u) {
@@ -187,38 +184,35 @@ fn sprayLight(p: vec3f, rd: vec3f, m: vec4f, lights: u32) -> vec4f {
     }
   }
   var moving = vec3f(0.0);
+  var backscatter = 0.0;
   var rear = vec3f(0.0);
-  var candidates = lights;
+  var candidates = dynamicMask(p);
   while (candidates != 0u) {
     let i = i32(countTrailingZeros(candidates));
     candidates &= candidates - 1u;
     let d3 = lightU.dyn[i].pos.xyz - p;
     let l = lightU.dyn[i];
     let d2 = dot(d3, d3);
-    let e = lightIrradiance(l, d3, d2, select(0.6, 4.0, l.color.w > 1.5));
+    let e = movingIrradiance(i, l, d3, d2, select(0.6, 4.0, l.color.w > 1.5));
     if (any(e > vec3f(0.0))) {
       var vis = 1.0;
       if (i < i32(lightU.head2.w)) { vis = beamVisibility(i, p, vec3f(0.0), false); }
       if (vis > 0.0) {
         let ld = d3 * inverseSqrt(max(d2, 1e-6));
         vis *= plumeTransmissionO(origin, ld, sqrt(d2));
-        let source = e * vis * sprayScatter(m, dot(ld, rd));
+        let cosine = dot(ld, rd);
+        let source = e * vis * sprayScatter(m, cosine);
+        if (i < i32(lightU.head2.w)) { backscatter = max(backscatter, beamVeil(l.pos.xyz, view.camPos.xyz, cosine)); }
         if (l.color.w > 0.5 && l.color.w < 1.5) { rear += source; }
         else { moving += source; }
       }
     }
   }
-  let nr = i32(su.info.x);
-  for (var i = 0; i < nr; i++) {
-    let d3 = su.lamp[i * 3].xyz - p;
-    let d2 = dot(d3, d3);
-    if (d2 > 256.0) { continue; }
-    let Ld = d3 * inverseSqrt(max(d2, 1e-6));
-    let ax = sat(dot(-Ld, su.lamp[i * 3 + 2].xyz));
-    let win = 1.0 - d2 * d2 / 65536.0;
-    if (ax > 0.0) {
-      let vis = plumeTransmissionO(origin, Ld, sqrt(d2));
-      rear += su.lamp[i * 3 + 1].rgb * (vis * ax * ax * win * win / max(d2, 0.6)) * sprayScatter(m, dot(Ld, rd));
+  for (var i = 0; i < i32(su.info.x); i++) {
+    let l = rearLamp(i, p, 0.6);
+    if (l.w > 0.0) {
+      let e = su.lamp[i * 3 + 1].rgb * (l.w * plumeTransmissionO(origin, l.xyz, distance(p, su.lamp[i * 3].xyz)));
+      rear += e * sprayScatter(m, dot(l.xyz, rd));
     }
   }
   // Sub-cell lamps can put their entire forward peak into a single grid sample.
@@ -226,7 +220,7 @@ fn sprayLight(p: vec3f, rd: vec3f, m: vec4f, lights: u32) -> vec4f {
   // Apply one factor across RGB. Extinction and the visible safety LED stay intact.
   let sigma = dot(m, vec4f(1.0));
   let peak = max(moving.r, max(moving.g, moving.b)) / max(sigma, 1e-5);
-  let shoulder = 0.62 / max(view.sunColor.w, 1e-6);
+  let shoulder = mix(0.62, 0.091, backscatter) / max(view.sunColor.w, 1e-6);
   L += moving * (shoulder / (shoulder + peak));
   // The tiny tail emitters face the chase camera. Their narrow forward
   // peak occupies only part of a froxel. Give that unresolved component
@@ -310,64 +304,36 @@ fn sprayLight(p: vec3f, rd: vec3f, m: vec4f, lights: u32) -> vec4f {
   var Ldyn = vec3f(0.0);
   // History rejection depends on lamp proximity, including the unlit side of a beam.
   var nearest2 = 75.0 * 75.0;
-  let lights = fogLights(id);
-  let candMask = lights.x;
-  let nearMask = lights.y;
-  var allMask = candMask | nearMask;
-  while (allMask != 0u) {
-    let i = countTrailingZeros(allMask);
-    let bit = 1u << i;
-    allMask &= allMask - 1u;
-    let l = lightU.dyn[i];
-    let d3 = l.pos.xyz - p;
+  let candidates = dynamicMask(p);
+  for (var i = 0; i < i32(lightU.head2.x); i++) {
+    let d3 = lightU.dyn[i].pos.xyz - p;
     let d2 = dot(d3, d3);
-    if ((nearMask & bit) != 0u) { nearest2 = min(nearest2, d2); }
-    if ((candMask & bit) != 0u) {
-      let ii = i32(i);
-      if (ii < i32(lightU.head2.w)) {
-        // projector beam: one beamCoords/lampFrame evaluation for the profile and the depth lookup
-        let r2 = l.pos.w * l.pos.w;
-        if (d2 < r2 && d2 >= 1e-8) {
-          let Ld = d3 * inverseSqrt(d2);
-          let cd = dot(-Ld, l.dir.xyz);
-          if (cd >= inverseSqrt(1.0 + l.prm.y * l.prm.y)) {
-            let q = beamCoords(l, -d3);
-            let f = sat(1.0 - sq(d2 / r2));
-            let e = l.color.rgb * beamProfile(q.xy) * (f * f / max(0.67 + d2, 4.0));
-            if (!all(e <= vec3f(0.0))) {
-              var vis = 1.0;
-              if (q.z > LAMP_NEAR) {
-                let z = 1.0 - LAMP_NEAR / q.z - (0.0000024 + 0.0000036) - 0.001 / q.z;
-                vis = textureSampleCompareLevel(beamDepth, shadowCmp, ndcToUv(q.xy), ii, z);
-              }
-              let power = e * (lampPhase(Ld, rd) * vis);
-              let peak = max(power.r, max(power.g, power.b));
-              Ldyn += power / (1.0 + peak * view.sunColor.w * (0.0018 + 0.011 * view.misc.z));
-            }
-          }
+    nearest2 = min(nearest2, d2);
+    if ((candidates & (1u << u32(i))) != 0u) {
+      let l = lightU.dyn[i];
+      let e = movingIrradiance(i, l, d3, d2, select(1.0, 4.0, l.color.w > 1.5));
+      if (!all(e <= vec3f(0.0))) {
+        let Ld = normalize(d3);
+        var power = e * lampPhase(Ld, rd);
+        if (i < i32(lightU.head2.w)) {   // (a projector beam: its depth map, and less of it where it veils the eye)
+          let veil = beamVeil(l.pos.xyz, view.camPos.xyz, dot(Ld, rd));
+          power *= beamVisibility(i, p, vec3f(0.0), false) * (1.0 - veil * (0.76 + 0.13 * view.misc.z));
         }
-      } else {
-        let e = lightIrradiance(l, d3, d2, select(1.0, 4.0, l.color.w > 1.5));
-        if (!all(e <= vec3f(0.0))) {
-          let power = e * (1.0 * lampPhase(normalize(d3), rd));
-          // The moving beam can cross a whole cell before the next frame. Limit its
-          // unresolved near-field peak, especially in rain, before temporal accumulation.
-          let peak = max(power.r, max(power.g, power.b));
-          Ldyn += power / (1.0 + peak * view.sunColor.w * (0.0018 + 0.011 * view.misc.z));
-        }
+        // The moving beam can cross a whole cell before the next frame. Limit its
+        // unresolved near-field peak, especially in rain, before temporal accumulation.
+        let peak = max(power.r, max(power.g, power.b));
+        Ldyn += power / (1.0 + peak * view.sunColor.w * (0.0018 + 0.011 * view.misc.z));
       }
     }
   }
   let dynNear = 1.0 - smoothstep(18.0, 75.0, sqrt(nearest2));
-  // the fog bank also scatters the light of the sky and of the ground below it (the irradiance probe holds E / pi,
-  // the mean radiance over each hemisphere; isotropic scattering of both halves of the sphere)
-  var amb = vec3f(0.0);
-  if (sigV > 0.0) {
-    amb = 0.5 * (textureSampleLevel(irrCube, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb + textureSampleLevel(irrCube, lin, vec3f(0.0, -1.0, 0.0), 0.0).rgb);
-  }
+  // the grid's own medium also scatters the light of the sky and of the ground below it (the irradiance probe holds
+  // E / pi, the mean radiance over each hemisphere; isotropic scattering of both halves of the sphere). Mist that only
+  // took light away darkened the distance wherever no sun or lamp lit it.
+  let amb = 0.5 * (textureSampleLevel(irrCube, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb + textureSampleLevel(irrCube, lin, vec3f(0.0, -1.0, 0.0), 0.0).rgb);
   let sigT = sig + sigV;
   // (the lamps light the clear haze as well: neither the sky model nor applyFog holds their light)
-  var cur = vec4f(Lin * sigT + (Lst + Ldyn) * (sigT + sigA) + amb * sigV - shade, sigT);
+  var cur = vec4f(Lin * sigT + (Lst + Ldyn) * (sigT + sigA) + amb * sigT - shade, sigT);
   // ---- temporal: reproject the froxel centre into last frame's grid. The history converges the depth jitter; where
   // the light of a moving car's lamps dominates, the history holds its last position, so the new frame weighs more
   // there (Hillaire, "Physically Based and Unified Volumetric Rendering in Frostbite", SIGGRAPH 2015: temporal
@@ -407,7 +373,8 @@ fn sprayLight(p: vec3f, rd: vec3f, m: vec4f, lights: u32) -> vec4f {
       // in extinction read as holes, particularly when the lamps hit the droplets.
       let scale = (detail.r - detail.g) * (1.0 - smoothstep(5.0, 20.0, length(delta)));
       let gain = 1.0 + clamp(scale * 0.78, -0.25, 0.25);
-      spr = sprayLight(pc, normalize(delta), m * gain, lights.x);
+      let water = chaseWater(delta, view.follow);
+      spr = sprayLight(pc, normalize(delta), vec4f(m.x * water, m.yzw) * gain);
     }
   }
   // Only the stable medium is fed back into history. Both the primary
@@ -444,12 +411,15 @@ var<workgroup> gSliceZ: array<f32, 96>;
     // integrates over its length: (1 - tr) / sigma loses all its digits as sigma goes to zero)
     acc += T * s.rgb * select((1.0 - tr) / max(s.a, 1e-9), ds, s.a * ds < 1e-3);
     T *= tr;
-    textureStore(outTex, vec3i(vec2i(id.xy), z), vec4f(acc, T));
+    textureStore(outTex, vec3i(vec2i(id.xy), z), vec4f(hdr3(acc * view.preExp.x), T));
     z0 = z1;
   }
 }`;
 
-const GRIDS = { medium: [96, 54, 48], high: [160, 90, 64], ultra: [160, 90, 96] };
+// Keep the logarithmic depth resolution for headlight shafts and tyre
+// spray. The broad lateral gradients can be reconstructed across a few
+// more pixels on High, including at Auto's smaller scene resolutions.
+const GRIDS = { medium: [96, 54, 48], high: [128, 72, 64], ultra: [160, 90, 96] };
 
 // Rain rates (mm/h) between which the valley fog thins to nothing (Volumetrics.setWeather).
 const FOG_RAIN = [0.05, 1];
@@ -498,8 +468,6 @@ class Volumetrics {
 
   async init() {
     this.ubo = uniformBuffer('volumetrics', this.data.byteLength);
-    this.fogLights = new FogLights();
-    this.lightUbo = uniformBuffer('vol-lights', this.fogLights.masks.byteLength);
     this._dummyView = texture('vol-dummy', 'rgba16float', 1, 1, { layers: 1, dimension: '3d', usage: GPUTextureUsage.TEXTURE_BINDING }).createView({ dimension: '3d' });
     this._sprayDummyU = uniformBuffer('vol-spray-dummy', 16 + REAR_LAMPS * 48);
     [this.pInject, this.pIntegrate] = await Promise.all([
@@ -510,11 +478,11 @@ class Volumetrics {
   }
 
   // the froxel grid of the current quality, null when off
-  get _gridSize() { return this.enabled ? GRIDS[this.quality] || GRIDS.high : null; }
+  get _gridSize() { return GRIDS[this.quality] || null; }
 
   setQuality(q) {
     const old = this._gridSize;
-    this.quality = q === 'auto' ? 'high' : q;
+    this.quality = q;
     if (this._gridSize !== old) this._alloc();
   }
 
@@ -565,7 +533,7 @@ class Volumetrics {
         Ff.ubo, Ff.horizonView, Ff.pyrView, lin, Li.ubo, Li.staticBuf, Li.cellBuf,
         C.detailView, sampler('linearRepeat'), views[1 - i], out,
         C.ubo, C.shadowView, A.ubo, A.transTex, A.irrView, A.skyTex,
-        this.spray?.view || this._dummyView, this.mediumView, this.spray?.ubo || this._sprayDummyU, Li.projectors.depthView, this.lightUbo,
+        this.spray?.view || this._dummyView, this.mediumView, this.spray?.ubo || this._sprayDummyU, Li.projectors.depthView,
       ]),
       integrate: bindGroup(this.pIntegrate, 0, [res.viewUbo, this.ubo, this.mediumView, this.integView]),
     }));
@@ -591,10 +559,8 @@ class Volumetrics {
     gpu.device.queue.writeBuffer(this.ubo, 0, u);
   }
 
-  run(enc, view) {
+  run(enc) {
     if (!this.enabled || !this.groups) return;
-    const words = this.fogLights.build(view.data, this.res.lights.data, this.data);
-    gpu.device.queue.writeBuffer(this.lightUbo, 0, this.fogLights.masks, 0, words);
     const group = this.groups[this.writeIndex];
     const [gx, gy, gz] = this.grid;
     let c = enc.beginComputePass({ label: 'vol-inject' });

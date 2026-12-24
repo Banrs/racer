@@ -1,5 +1,7 @@
 # Handoff: open fixes (2026-12-11)
 
+> A dated note, kept for its evidence. Some functions and numbers in it have changed since: [ARCHITECTURE.md](ARCHITECTURE.md) and the code are current.
+
 A defect hunt on 46034f5 (the head of the issues 18 to 21 fix) reproduced about 30 defects with Node scripts. This
 change fixes the ones below. The session ended early, so the rest is listed here with what is known. Nothing in this
 change was seen on screen: the DOM and CSS edits are unrun, and the opt-in `screens` job in CI is the way to get frames.

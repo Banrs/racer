@@ -9,17 +9,17 @@
 //   net.away(bool) · net.close() · net.stats
 //
 // Every car this machine does not drive is drawn where it is now, by the server's clock: from its newest state, which
-// carries its own moment (a human car's is its driver's own stamp), carried on by its motion (interp.js). When a newer
+// carries its own moment (a human car's is its driver's own stamp), carried on by its motion (StateBuffer). When a newer
 // state corrects the prediction, the difference fades out over SMOOTH s instead of jumping. The car this machine
 // drives is simulated here from the host's handover on; after each step its state goes to the server (up to SEND_HZ),
 // stamped with the moment it is for. A car the server took back unasked (it had heard nothing of it for a while, or
 // put it back on the track) is asked for again at the next frame. The order and places are worked out here every
 // frame from the cars as drawn (lap counts from the host), so the tower agrees with what is on screen.
 import { PROTOCOL, KIND, encodeJSON, encodeCarMsg, decode, applyTiming } from './protocol.js';
-import { POS, Q0, VEL, ANG, S, RESPAWNS, makeRecord, readCar, writeCar, blendRecords } from './carstate.js';
+import { POS, Q0, VEL, ANG, S, RESPAWNS, makeRecord, readCar, writeCar } from './carstate.js';
 
 const CLOCK_KEEP = 16;
-const BUF_SIZE = 16, PREDICT = 250, MAX_ACCEL = 60;          // ms; m/s² (a racing car brakes at ~5 g)
+const PREDICT = 250, MAX_ACCEL = 60;                          // ms; m/s² (a racing car brakes at ~5 g)
 const SEND_HZ = 120, PING_MS = 1000, SMOOTH = 0.08, SNAP_M = 4;
 const SILENT_S = 5;                                           // s of frames without a word from the server mid-race: the link is gone
 
@@ -40,44 +40,30 @@ class Clock {
   serverNow() { return this.now() + this.offset; }
 }
 
-// Ring buffer of recent remote-car states: blends inside the kept span, extrapolates up to PREDICT ms past newest.
+// A remote car's newest state and the one before it: the car is drawn from the newest, carried on by its motion for up
+// to PREDICT ms. (The clock is the least-round-trip sample, so a state is never from the future by more than a slip.)
 class StateBuffer {
-  constructor() {
-    this.t = new Float64Array(BUF_SIZE);
-    this.recs = Array.from({ length: BUF_SIZE }, makeRecord);
-    this.n = 0; this.head = 0; this.version = 0;
-  }
-  get newest() { return this.n ? this.t[this.head] : -Infinity; }
-  clear() { this.n = 0; this.version++; }
+  constructor() { this.t = -Infinity; this.span = 0; this.rec = makeRecord(); this.prev = makeRecord(); this.version = 0; }
+  clear() { this.t = -Infinity; this.version++; }
   push(t, rec) {
-    if (this.n && t <= this.newest) return;
-    this.head = (this.head + 1) % BUF_SIZE;
-    this.t[this.head] = t; this.recs[this.head].set(rec);
-    if (this.n < BUF_SIZE) this.n++;
+    if (t <= this.t) return;
+    this.span = (t - this.t) / 1000; this.t = t;
+    [this.prev, this.rec] = [this.rec, this.prev]; this.rec.set(rec);
     this.version++;
   }
   sample(t, out) {
-    if (!this.n) return false;
-    let i = this.head;
-    if (t >= this.t[i]) { out.set(this.recs[i]); this._predict(out, Math.min(t - this.t[i], PREDICT) / 1000); return true; }
-    for (let k = 1; k < this.n; k++) {
-      const j = (this.head - k + BUF_SIZE) % BUF_SIZE;
-      if (this.t[j] <= t) return !!blendRecords(out, this.recs[j], this.recs[i], (t - this.t[j]) / (this.t[i] - this.t[j]));
-      i = j;
-    }
-    out.set(this.recs[i]);
+    if (this.t === -Infinity) return false;
+    out.set(this.rec); this._predict(out, Math.min(t - this.t, PREDICT) / 1000);
     return true;
   }
   _predict(out, dt) {
     if (dt <= 0) return;
     let ax = 0, ay = 0, az = 0;
-    if (this.n > 1) {
-      const p = (this.head - 1 + BUF_SIZE) % BUF_SIZE, span = (this.t[this.head] - this.t[p]) / 1000, prev = this.recs[p];
-      if (span > 0.004 && span < 0.15) {
-        ax = (out[VEL] - prev[VEL]) / span; ay = (out[VEL + 1] - prev[VEL + 1]) / span; az = (out[VEL + 2] - prev[VEL + 2]) / span;
-        const m = Math.hypot(ax, ay, az);
-        if (m > MAX_ACCEL) { const k = MAX_ACCEL / m; ax *= k; ay *= k; az *= k; }
-      }
+    const span = this.span, prev = this.prev;
+    if (span > 0.004 && span < 0.15) {
+      ax = (out[VEL] - prev[VEL]) / span; ay = (out[VEL + 1] - prev[VEL + 1]) / span; az = (out[VEL + 2] - prev[VEL + 2]) / span;
+      const m = Math.hypot(ax, ay, az);
+      if (m > MAX_ACCEL) { const k = MAX_ACCEL / m; ax *= k; ay *= k; az *= k; }
     }
     const dt2 = 0.5 * dt * dt;
     out[POS] += out[VEL] * dt + ax * dt2; out[VEL] += ax * dt;
@@ -105,10 +91,9 @@ class NetClient {
     this.rec = makeRecord(); this.sendAcc = 0; this.pingAt = this.clock.now(); this.silent = 0;
     this.isAway = false; this.reclaim = false;          // told the server the driver is away · to ask for the car again
     this._timers = [];
-    // extrapolatedMs: how far the newest states are behind the present (how far they are predicted) · relaysPerSecond:
-    // the human car states passed on as they arrive, besides the regular snapshots
-    this.stats = { rtt: 0, jitter: 0, snapshotsPerSecond: 0, relaysPerSecond: 0, inKBps: 0, outKBps: 0, extrapolatedMs: 0 };
-    this._count = { snaps: 0, relays: 0, inBytes: 0, outBytes: 0, t: this.clock.now() };
+    // extrapolatedMs: how far the newest states are behind the present (how far they are predicted)
+    this.stats = { rtt: 0, jitter: 0, inKBps: 0, outKBps: 0, extrapolatedMs: 0 };
+    this._count = { inBytes: 0, outBytes: 0, t: this.clock.now() };
     const ws = this.ws = connect(url);
     ws.binaryType = 'arraybuffer';
     // (__BUILD: the page's version, written by tools/build.mjs; Node tools have none)
@@ -176,7 +161,6 @@ class NetClient {
 
   _snapshot(s) {
     if (!this.race) return;
-    if (s.relay) this._count.relays++; else this._count.snaps++;
     this.snap = s;
     // each car at its own moment (a human car's state is older than the race state: it came from its driver first)
     for (const c of s.cars) this.buffers[c.slot]?.push(s.clock - c.age, c.rec);
@@ -192,7 +176,11 @@ class NetClient {
     const race = this.race, car = race.cars[msg.slot];
     if (!car || car !== race.player) return;
     this.reclaim = msg.to === 'host' && !this.isAway && !car.finished;
-    if (msg.to === 'host') { race.setRemote(car); this.buffers[car.index].clear(); this.handlers.handover?.(msg.to); return; }
+    if (msg.to === 'host') {
+      // (what was drawn before this machine drove the car says nothing of where it is now)
+      const sm = this.smooth[car.index]; sm.version = -1; sm.off.fill(0);
+      race.setRemote(car); this.buffers[car.index].clear(); this.handlers.handover?.(msg.to); return;
+    }
     // The host's state is msg.t old by now: the car's own AI drives it on to the present, then the driver has it.
     writeCar(car, Float64Array.from(msg.rec));
     car.savePrev();
@@ -239,7 +227,7 @@ class NetClient {
     this._place(at, dt);
     this._order();
     let reach = 0, k = 0;
-    for (const car of race.cars) if (car.remote && this.buffers[car.index].n) { reach += at - this.buffers[car.index].newest; k++; }
+    for (const car of race.cars) if (car.remote && this.buffers[car.index].t > -Infinity) { reach += at - this.buffers[car.index].t; k++; }
     const st = this.stats;
     st.extrapolatedMs += ((k ? reach / k : 0) - st.extrapolatedMs) * Math.min(1, dt * 4);
     this.sendAcc += dt;
@@ -250,7 +238,7 @@ class NetClient {
   afterStep() {
     const race = this.race, pl = race?.player;
     if (!pl || pl.remote || this.sendAcc < 1 / SEND_HZ) return;
-    this.sendAcc = 0;
+    this.sendAcc %= 1 / SEND_HZ;
     this._out(encodeCarMsg(race.time - race.acc, readCar(pl, this.rec)));
   }
 
@@ -261,6 +249,8 @@ class NetClient {
       const buf = this.buffers[car.index];
       if (!car.remote || !buf.sample(t, rec)) continue;
       const sm = this.smooth[car.index], off = sm.off;
+      // (a car put back, or moved by metres: its last pose is no motion, so it raises the event a local put-back does)
+      let cut = rec[RESPAWNS] !== Math.min(car.respawns || 0, 255);
       if (rec[RESPAWNS] !== sm.respawns) off.fill(0);
       else if (sm.version >= 0 && buf.version !== sm.version) {
         // a newer state moved the prediction: go on from where the car was drawn and fade the difference out (a jump
@@ -268,13 +258,14 @@ class NetClient {
         const h = (t - sm.t) / 1000;
         let jump = 0;
         for (let i = 0; i < 3; i++) { off[i] = sm.pos[i] + sm.vel[i] * h + off[i] - rec[POS + i]; jump += off[i] * off[i]; }
-        if (jump > SNAP_M * SNAP_M) off.fill(0);
+        if (jump > SNAP_M * SNAP_M) { off.fill(0); cut = true; }
       }
       for (let i = 0; i < 3; i++) { off[i] *= fade; sm.pos[i] = rec[POS + i]; sm.vel[i] = rec[VEL + i]; rec[POS + i] += off[i]; }
       sm.version = buf.version; sm.t = t; sm.respawns = rec[RESPAWNS];
       rec[S] = ((rec[S] % L) + L) % L;
       writeCar(car, rec, dt);
       car.savePrev();
+      if (cut) this.race.events.push({ type: 'respawn', car: car.index, limits: false });
     }
   }
 
@@ -294,10 +285,9 @@ class NetClient {
   _updateStats(now) {
     const c = this._count, st = this.stats, s = (now - c.t) / 1000;
     if (s < 1) return;
-    st.snapshotsPerSecond = Math.round(c.snaps / s); st.relaysPerSecond = Math.round(c.relays / s);
     st.inKBps = +(c.inBytes / s / 1024).toFixed(1); st.outKBps = +(c.outBytes / s / 1024).toFixed(1);
     st.rtt = +this.clock.rtt.toFixed(1); st.jitter = +this.clock.jitter.toFixed(1);
-    c.snaps = c.relays = c.inBytes = c.outBytes = 0; c.t = now;
+    c.inBytes = c.outBytes = 0; c.t = now;
   }
 }
 

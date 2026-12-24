@@ -110,8 +110,9 @@ class Input {
     this._kk = { left: false, right: false, up: false, down: false };
     this.padPrev = [];
     this.usingPad = false;
+    this.device = null;                // the connected gamepad, as of the last poll
     this.touch = null;                 // optional { active, steer, throttle, brake, boost } supplied by the UI
-    this.mouseCapture = false;         // true during active HUD gameplay: mouse movement pans the camera
+    this.mouseCapture = false;         // true on foot at a Le Mans start: the mouse turns the camera
     this._mdx = 0; this._mdy = 0;
     this.state = { steer: 0, throttle: 0, brake: 0, handbrake: 0, shiftUp: false, shiftDown: false, boost: false, boostHit: false, interact: false, lookX: 0, lookY: 0 };
     this.actions = { camera: false, respawn: false, skip: false, netStats: false };      // edge events from keyboard or gamepad
@@ -163,7 +164,7 @@ class Input {
     const pd = this.pad;
     pd.up = pd.down = pd.left = pd.right = pd.accept = pd.back = pd.pause = false;
     // ---- gamepad
-    const p = this._pad();
+    const p = this.device = this._pad();
     if (p) {
       const b = (i) => (p.buttons[i] ? p.buttons[i].value : 0);
       const edge = (i, v = b(i) > 0.5) => { const was = this.padPrev[i]; this.padPrev[i] = v; return v && !was; };
@@ -171,7 +172,8 @@ class Input {
       const dz = 0.07;
       x = Math.abs(x) < dz ? 0 : (x - Math.sign(x) * dz) / (1 - dz);
       const sx = Math.sign(x) * Math.pow(Math.abs(x), 1.6);
-      const gt = b(7), gb = b(6);
+      // (a worn trigger rests a few hundredths in: that must not drag the brakes)
+      const pedal = (v) => Math.max(0, v - 0.04) / 0.96, gt = pedal(b(7)), gb = pedal(b(6));
       if (Math.abs(sx) > 0.02 || gt > 0.02 || gb > 0.02 || b(0) > 0.5) this.usingPad = true;
       else if (want !== 0 || kt || kb) this.usingPad = false;
       if (this.usingPad) { steer = sx; throttle = gt; brake = gb; this.shaper.sync(sx, gt, gb); }

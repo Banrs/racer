@@ -1,13 +1,11 @@
 // The race's start types (src/sim/race.js `start`): each reaches the green and gets the whole field away.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { circuitById, DEFAULT_CIRCUIT } from '../src/world/circuits/index.js';
-import { prepareCircuit } from '../src/world/track/surveyedroad.js';
-import { getTrack } from '../src/world/track/track.js';
+import { DEFAULT_CIRCUIT } from '../src/world/circuits/index.js';
 import { Race } from '../src/sim/race.js';
+import { course } from './helpers.mjs';
 
-await prepareCircuit(circuitById(DEFAULT_CIRCUIT));
-const track = getTrack(DEFAULT_CIRCUIT);
+const track = await course(DEFAULT_CIRCUIT);
 const CARS = 12;
 const field = (cls, opts) => new Race({ track, carCount: CARS, playerSlot: -1, models: Array(CARS).fill({ class: cls }), ...opts });
 const run = (race, seconds) => { for (let f = 0; f < seconds * 60; f++) { race.step(1 / 60, null); race.clearEvents(); } };
@@ -19,9 +17,11 @@ test('the default start follows the class; an F1 field never takes a Le Mans sta
   assert.equal(field('lmh', { start: 'bogus' }).start, 'rolling');
   assert.equal(field('f1', { start: 'lemans' }).start, 'standing');
   assert.equal(field('lmh', { start: 'lemans' }).start, 'lemans');
+  assert.equal(field('gt3').start, 'rolling');
+  assert.equal(field('gt3', { start: 'lemans' }).start, 'rolling', 'a GT3 car has no doors to climb in by');
 });
 
-for (const cls of ['f1', 'lmh']) {
+for (const cls of ['f1', 'lmh', 'gt3']) {
   for (const start of ['standing', 'rolling', 'formation']) {
     test(`${cls}: ${start} start reaches the green and the field races away`, () => {
       const race = field(cls, { start });
@@ -36,6 +36,15 @@ for (const cls of ['f1', 'lmh']) {
     });
   }
 }
+
+test('a skipped run-up is its last stretch only, so the page does not stop for it', () => {
+  for (const start of ['rolling', 'formation']) {
+    const race = field('lmh', { start });
+    race.skipFormation();
+    assert.equal(race.phase, 'racing');
+    assert.ok(race.tick < 2000, `${start}: ${race.tick} steps`);
+  }
+});
 
 test('lmh: a formation lap ahead of a rolling start sets off just past the line and is a whole lap long', () => {
   const race = field('lmh', { start: 'formation' });

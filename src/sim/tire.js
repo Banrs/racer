@@ -6,43 +6,84 @@
 // Asphalt slick peak mu ~1.9, rr ~0.011; firm mown grass mu ~0.45, rr ~0.04; shallow gravel mu ~0.55, rr ~0.18 + skim plough 0.18*exp(-v/12).
 // The multipliers are relative to that real slick (REF_MU), not to the game's tyres (params tire.mu 2.32): grass gives
 // ~0.30 and gravel ~0.37 of the tyre's asphalt mu.
-import { PI } from '../core/math.js';
+import { PI, saturate } from '../core/math.js';
+import { gripOf } from './weather.js';
 
 const REF_MU = 1.88;                      // real-world slick on dry asphalt, the reference the multipliers use
-const REAL_GRASS = { mu: 0.45, rr: 0.04, sink: 0, sinkV: 1, skim: false };
-const REAL_GRAVEL = { mu: 0.55, rr: 0.18, sink: 0.18, sinkV: 12, skim: true };
+const REAL_GRASS = { mu: 0.45, rr: 0.04, sink: 0 };
+const REAL_GRAVEL = { mu: 0.55, rr: 0.18, sink: 0.18 };
 // THE simcade easing factors (global constants).
 const EASE = 1.25;
 const CORNER_EASE = 1.4;
 
 const eased = (name, real, ease, slip, rumble) => ({
-  name, mu: real.mu * ease / REF_MU, slip, rr: real.rr / ease, sink: real.sink / ease, sinkV: real.sinkV, skim: real.skim,
-  cornerEase: CORNER_EASE, rumble,
+  name, mu: real.mu * ease / REF_MU, slip, rr: real.rr / ease, sink: real.sink / ease, cornerEase: CORNER_EASE, rumble,
 });
 
 // Per-surface behaviour, indexed by the SURF code from world/track/track.js.
 //  mu: grip multiplier on the tyre's asphalt friction, slip: peak-slip multiplier (loose surfaces peak later),
-//  rr: rolling resistance coefficient, sink / sinkV / skim: speed-dependent plough resistance (coefficient, m/s; skim:
-//  fades with speed instead of building up), cornerEase: lateral grip multiplier on top of mu, rumble: vibration (audio).
+//  rr: rolling resistance coefficient, sink: plough resistance coefficient (fades with speed, surfaceSink), cornerEase:
+//  lateral grip multiplier on top of mu, rumble: vibration (audio).
 const SURFACE = [
-  { name: 'asphalt', mu: 1.00, slip: 1.00, rr: 0.011, sink: 0, sinkV: 1, rumble: 0.0 },
-  { name: 'kerb', mu: 0.95, slip: 1.05, rr: 0.014, sink: 0, sinkV: 1, rumble: 1.0 },
+  { name: 'asphalt', mu: 1.00, slip: 1.00, rr: 0.011, sink: 0, cornerEase: 1, rumble: 0.0 },
+  { name: 'kerb', mu: 0.95, slip: 1.05, rr: 0.014, sink: 0, cornerEase: 1, rumble: 1.0 },
   eased('grass', REAL_GRASS, EASE, 1.9, 0.3),
   eased('gravel', REAL_GRAVEL, EASE, 2.3, 0.45),
-  { name: 'runoff', mu: 0.97, slip: 1.00, rr: 0.012, sink: 0, sinkV: 1, rumble: 0.04 },
+  { name: 'runoff', mu: 0.97, slip: 1.00, rr: 0.012, sink: 0, cornerEase: 1, rumble: 0.04 },
 ];
 
-// Plough part of the resistance coefficient at contact speed v (m/s).
-function surfaceSink(sp, v) {
-  const x = Math.exp(-Math.abs(v) / sp.sinkV);
-  return sp.sink * (sp.skim ? x : 1 - x);
+// Mixed ground is explicitly encoded at the few worn margins of a
+// gravel bed. Precompute pressure-weighted responses for the fixed-step
+// solver and its assists. Only gravel ploughs, so its speed law stays
+// unchanged and its contribution scales with the share under the tyre.
+const margin = Array.from({ length: 257 }, (_, i) => {
+  const grass = SURFACE[2], stone = SURFACE[3], f = i / 256;
+  const mix = key => grass[key] + (stone[key] - grass[key]) * f;
+  return { ...stone, mu: mix('mu'), slip: mix('slip'), rr: mix('rr'),
+    sink: stone.sink * f, rumble: mix('rumble') };
+});
+
+function wheelSurface(w) {
+  return w.gravelFraction >= 0 && (w.surface === 2 || w.surface === 3)
+    ? margin[Math.round(256 * w.gravelFraction)] : SURFACE[w.surface || 0];
 }
 
-function makeTire(t) {
+// Plough part of the resistance coefficient at contact speed v (m/s): a wheel skims over the stones at speed.
+const surfaceSink = (sp, v) => sp.sink * Math.exp(-Math.abs(v) / 12);
+
+// The grip of a wheel on a wet road over what the whole track's water already takes (gripOf in makeTire's wet, and the
+// compound's own share in w.gripScale). water: the track's, here: the wheel's own (weather.js waterAt), set: car.tyres
+// (none: a treaded tyre), i: the wheel, surface: SURF code, v: speed (m/s).
+//  - its own water, for the rubber (at most 3 % more: the rivals keep the track's one grip) and for the compound: a
+//    slick comes back to life on a dry line;
+//  - wet paint: a kerb keeps about 0.7 of the wet asphalt's grip;
+//  - aquaplaning where the water is deeper than the track's (whose wet grip has its own share of it): from ~200 km/h,
+//    earlier the deeper it is, and on slick or worn tyres.
+const WATER_W = [0, 0.15, 0.3, 0.55, 0.85, 1];      // the water at each entry of a compound's wet[] (compound.js)
+function compoundWet(c, w) {
+  let i = 1;
+  while (i < WATER_W.length - 1 && w > WATER_W[i]) i++;
+  return c.wet[i - 1] + (c.wet[i] - c.wet[i - 1]) * (w - WATER_W[i - 1]) / (WATER_W[i] - WATER_W[i - 1]);
+}
+function wetRoadGrip(water, here, set, i, surface, v) {
+  if (surface === 2 || surface === 3) return 1;
+  let k = Math.min(1.03, gripOf(here) / gripOf(water));
+  if (set) k *= compoundWet(set.compound, here) / compoundWet(set.compound, water);
+  if (surface === 1) k *= 1 - 0.28 * saturate(here / 0.3);
+  const film = saturate((here - Math.max(0.3, water)) / 0.7);
+  if (film > 0) {
+    const from = 60 - 18 * film - (set ? (set.compound.squirm ? 0 : 8) + 6 * set.wear[i] : 0);
+    k *= 1 - 0.35 * film * saturate((v - from) / 40);
+  }
+  return k;
+}
+
+// wet: the grip now as a share of the dry tyre's (mu is that share of t.mu; Race moves both with the weather).
+function makeTire(t, wet = 1) {
   const C = t.shapeC, B = Math.tan(PI / (2 * C));   // peak of sin(C atan(B x)) sits at x = 1
   return {
     C, B, CB: C * B,
-    mu: t.mu, muLongRatio: t.muLongRatio, muDriveRatio: t.muDriveRatio, driveLoad: t.driveLoad, refLoad: t.refLoad,
+    wet, mu: t.mu * wet, muLongRatio: t.muLongRatio, muDriveRatio: t.muDriveRatio, driveLoad: t.driveLoad, refLoad: t.refLoad,
     loadExp: t.loadExp, slipLoadExp: t.slipLoadExp,
     kPeak: t.peakSlipRatio, bPeak: Math.tan(t.peakSlipAngle),
   };
@@ -68,7 +109,7 @@ function driveRatio(T, Fz) {
 
 // Drive force a driven wheel w can transmit now (N): its longitudinal peak on its surface, at the axle's mean load
 // per tyre (Car._autoDeploy and traction control).
-const driveLimit = (T, w, mean) => tireMu(T, w.load) * SURFACE[w.surface].mu * w.gripScale * driveRatio(T, mean) * w.load;
+const driveLimit = (T, w, mean) => tireMu(T, w.load) * wheelSurface(w).mu * w.gripScale * (w.wetK ?? 1) * driveRatio(T, mean) * w.load;
 
 // Peak-slip scale at a vertical load: the carcass and the longer patch of a loaded tyre reach their peak at larger
 // slip (cornering stiffness grows less than load).
@@ -108,4 +149,4 @@ function tireForce(T, kappa, beta, Fz, muScale, slipScale, o, Fd = Fz) {
   return o;
 }
 
-export { SURFACE, surfaceSink, makeTire, tireMu, driveRatio, driveLimit, slipLoadScale, tireForce };
+export { SURFACE, wheelSurface, surfaceSink, wetRoadGrip, makeTire, tireMu, driveRatio, driveLimit, slipLoadScale, tireForce };

@@ -5,9 +5,10 @@
 //   FULL    yaw-rate command steering with sideslip envelope protection, friction-ellipse torque TC + launch control,
 //           trail-brake ABS, and firmer SC (idealised yaw torque off-track only).
 // Every intervention acts through steering, brakes, or drive torque with first-order filtering and slew limits.
-// AI cars pass through here with AI_ASSISTS (race.js), skipping hands rate limiting and using steerTauAI.
+// AI cars pass through here with AI_ASSISTS (race.js): with steerHelp 0 and no hands on the wheel they skip the hands
+// rate limit and use steerTauAI.
 import { clamp, saturate, lerp } from '../core/math.js';
-import { SURFACE, tireMu, driveLimit, slipLoadScale } from './tire.js';
+import { wheelSurface, tireMu, driveRatio, driveLimit, slipLoadScale } from './tire.js';
 
 const AID_PRESETS = {
   off: { abs: 0, tc: 0, sc: 0, steerHelp: 0 },
@@ -60,8 +61,8 @@ function aidSteerLimit(car, u) {
 const MEDIUM_CATCH = { rearPk: 0.85, rearSpan: 0.6, yawPk: 1.3, yawSpan: 0.5, counter: 0.3, catchRate: 4 };
 function mediumLock(car, u) {
   const p = car.p, W = car.wheels;
-  const f0 = SURFACE[W[0].surface || 0], f1 = SURFACE[W[1].surface || 0];
-  const mu = Math.min(f0.mu * (f0.cornerEase || 1), f1.mu * (f1.cornerEase || 1)), slip = Math.min(f0.slip, f1.slip);
+  const f0 = wheelSurface(W[0]), f1 = wheelSurface(W[1]);
+  const mu = Math.min(f0.mu * f0.cornerEase, f1.mu * f1.cornerEase), slip = Math.min(f0.slip, f1.slip);
   const need = Math.atan(p.wheelbase * car._latGrip(u) * mu / (u * u)) + p.tire.peakSlipAngle * (slip * p.steerSlipGain + (slip - 1) * 0.5);
   return Math.min(crawlLock(p, u), need);
 }
@@ -70,7 +71,7 @@ function mediumLock(car, u) {
 // (lock limit, slip band, catch thresholds) use the peak the tyre actually has, not the one at the reference load.
 const peakLoadScale = (T, a, b) => slipLoadScale(T, 0.5 * (Math.max(a.load, 0) + Math.max(b.load, 0)));
 
-const looseRear = (W) => SURFACE[W[2].surface || 0].mu < 0.8 || SURFACE[W[3].surface || 0].mu < 0.8;
+const looseRear = (W) => wheelSurface(W[2]).mu < 0.8 || wheelSurface(W[3]).mu < 0.8;
 
 // Traction control is torque-based, as an engine ECU's torque structure is: the slip controller and the feed-forward
 // each set a limit on the drive force at the rear contact patches, in units of what the rear tyres can transmit now
@@ -124,8 +125,8 @@ function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
   const aAvail = availGrip(car, au, dt);
   const thF = Math.atan2(vbx - p.a * wy, uu);                                   // front axle's travel (+ right)
   const aRear = Math.atan2(vbx + p.b * wy, uu);                                 // rear axle's slip angle (+ right)
-  const aPkF = p.tire.peakSlipAngle * Math.min(W[0].slipScale || 1, W[1].slipScale || 1) * peakLoadScale(car.tire, W[0], W[1]);
-  const aPkR = p.tire.peakSlipAngle * Math.min(W[2].slipScale || 1, W[3].slipScale || 1) * peakLoadScale(car.tire, W[2], W[3]);
+  const aPkF = p.tire.peakSlipAngle * Math.min(W[0].slipScale, W[1].slipScale) * peakLoadScale(car.tire, W[0], W[1]);
+  const aPkR = p.tire.peakSlipAngle * Math.min(W[2].slipScale, W[3].slipScale) * peakLoadScale(car.tire, W[2], W[3]);
   const fwd = u > 0.5 && dir > 0;
 
   // ---------------------------------------------------------------- steering
@@ -184,9 +185,9 @@ function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
     if (au > 40 && st !== 0 && blend > 0) {
       let capacity = 0;
       for (let i = 0; i < 2; i++) {
-        const wheel = W[i], surface = SURFACE[wheel.surface];
+        const wheel = W[i], surface = wheelSurface(wheel);
         capacity += Math.max(0, wheel.load) * tireMu(car.tire, wheel.load) * surface.mu
-          * (surface.cornerEase || 1) * wheel.gripScale;
+          * surface.cornerEase * wheel.gripScale * (wheel.wetK ?? 1);
       }
       // (filtered over ~0.1 s: a kerb or a bump moving the load between the fronts must not shake the steering)
       capacity = car._fcap = car._fcap > 0 ? car._fcap + (capacity - car._fcap) * (E.fcap ??= 1 - Math.exp(-dt / 0.1)) : capacity;
@@ -277,7 +278,7 @@ function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
     for (let i = 2; i < 4; i++) {
       const w = W[i]; if (!(w.load > 0)) continue;
       const lim = driveLimit(car.tire, w, mean);
-      if (T.ellipse) { const ce = SURFACE[w.surface].cornerEase || 1, fs = (w.Fs || 0) / ce; cap += Math.sqrt(Math.max(lim * lim * 0.04, lim * lim - fs * fs)); }
+      if (T.ellipse) { const ce = wheelSurface(w).cornerEase, fs = (w.Fs || 0) * driveRatio(car.tire, mean) / ce; cap += Math.sqrt(Math.max(lim * lim * 0.04, lim * lim - fs * fs)); }
       else cap += lim;
     }
     // (it falls at up to 6 /s (7 on a loose surface) and rises at up to 4 /s of itself: a wheel dropping onto the grass
@@ -290,7 +291,7 @@ function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
   if (A.tc > 0 && thr > 0.02 && car.gear !== 0 && shifting) applyTc(car, dt, thr, demand, car._tcB, car._tcFF, Math.max(1, full));
   else if (A.tc > 0 && thr > 0.02 && car.gear !== 0 && cap > 0) {
     const T = AIDS.tc[A.tc];
-    const kt = p.tire.peakSlipRatio * Math.max(W[2].slipScale || 1, W[3].slipScale || 1) * peakLoadScale(car.tire, W[2], W[3]) * T.slip;
+    const kt = p.tire.peakSlipRatio * Math.max(W[2].slipScale, W[3].slipScale) * peakLoadScale(car.tire, W[2], W[3]) * T.slip;
     const sv = Math.max((W[2].omega * p.wheelRadiusR - W[2].vl) * dir, (W[3].omega * p.wheelRadiusR - W[3].vl) * dir), svT = kt * Math.max(au, 4);
     let e = (svT - sv) / svT;
     if (au > 6 && Math.abs(W[2].slipAngle) + Math.abs(W[3].slipAngle) > 0.03) {

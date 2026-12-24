@@ -6,7 +6,7 @@ class PausedFrames {
   invalidate() { this.remaining = 8; }
   reuse(app, size, dpr) {
     if (app.ui.screen !== 'pause' || !app.game.paused || app.ui.online || app.online.active ||
-        app.freeCam || app.game.race.planning) {
+        app.freeCam) {
       this.active = false;
       this.remaining = 0;
       return false;

@@ -6,6 +6,12 @@ function teamLivery(primary, accent) {
   return [base, trim, base.map((c) => lerp(c, 0.016, 0.86)), trim.map((c, i) => lerp(c, base[i] * 0.55 + 0.45, 0.50))];
 }
 
+// The same for a livery laid out in regions (render/carlivery.js): the dark parts, the body, a second dark, the band.
+function regionLivery(primary, accent) {
+  const [base, trim, dark] = teamLivery(primary, accent);
+  return [dark.map((c) => c * 0.6), base, dark, trim];
+}
+
 const TYRE_COLORS = {
   soft: srgbHex('#fa202a'), medium: srgbHex('#ffcf24'),
   hard: srgbHex('#f3f5fc'), inter: srgbHex('#24c254'), wet: srgbHex('#2a7df0'),
@@ -39,4 +45,4 @@ const DRIVERS = [
   ['FER', 'J. Ferreira'], ['CAS', 'G. Castellanos'],
 ];
 
-export { teamLivery, tyreColor, TEAMS, DRIVERS };
+export { teamLivery, regionLivery, tyreColor, TEAMS, DRIVERS };

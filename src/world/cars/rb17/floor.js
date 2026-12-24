@@ -1,406 +1,314 @@
-// Carbon floor and the short blades carried above the diffuser outlets.
+// The carbon floor: the panels of the two tunnels with the slots between them, the shelf outside them, and the blades and
+// webs that stand on them. Car frame [s aft, w right, h up].
 import { ZONE } from '../../carslot.js';
-import { BicubicSurface, vDot, clamp, cubicPts, lerp, linspace, pchipPts, sstep5, vAdd, vCross, vLen, vLerp, vNorm, vScale, vSub, bisector, chordLengths } from './cad.js';
-import { cheekFoot, sillFoot, sillStations } from './sidepod.js';
-import { carbonPlate, vaneWidth } from './sideCarbon.js';
-import { FLOOR_BREAKS, FLOOR_CAGE, FLOOR_BLEEDS, UPPER_BLADE } from './floorSections.js';
+import { bezier, bisector, clamp, emitLattice, lerp, linspace, pchipPts, sstep, sstep5, vAdd, vCross, vLen, vLerp, vNorm, vScale, vSub } from './cad.js';
+import { FRONT, FRONT_SLOT, PANELS, REAR_SLOT, RIM, SLOT_END, TOE, edges, halfGauge, lift, rise, section } from './floorMould.js';
+import { addMouthLip, addTray, onLip } from './floorMouth.js';
+import { CREASE, bar, border, foil, loft, plate, screw, sheet, spaced } from './rearShapes.js';
+import { vaneWidth } from './sideCarbon.js';
+import { VANE_END, cheekFoot, sillFoot, sillStations } from './sidepod.js';
 
-// Parameterise the transverse curves by physical distance. The centre plank,
-// the top of each tunnel and its curling toe have very different rail spacings.
-function sectionCurve(points, symmetric = false) {
-  const arc = chordLengths(points);
-  const distance = pchipPts(arc.map((length, i) => [i, length]));
-  const xyz = points[0].map((_, k) => cubicPts(points.map((p, i) => [arc[i], p[k]]),
-    symmetric ? (k === 1 ? 1 : 0) : null));
-  return t => xyz.map(q => q.eval(distance.eval(t)));
+// ---- Tunnels ----------------------------------------------------------------------------------------------------------
+// Point of a panel at column q and the fraction t of the way back. The columns are the rails of the mould, drawn together
+// below rail 11 so that the last one lies on the panel's own lower edge.
+function panelPoint({ from, to, toe }, q, t) {
+  const rail = q > 11 ? lerp(11, toe(t), q - 11) : q, s = lerp(edges(from, rail)[1], edges(to, rail)[0], t);
+  const { p, n } = section(s)(rail), [height, slope] = lift(from, rail, s);
+  return { p: vAdd(p, vScale(n, height)), n: vNorm(vSub(n, [slope, 0, 0])) };
 }
 
-// A tensor product surface lets the width, crown and fall change continuously
-// together. Keep the first derivative square to the centreline. Extrapolate
-// one control at the free edge so both the point and tangent are specified.
-const breaks = FLOOR_BREAKS.map(s => s / 1000);
-const ku = [...Array(3).fill(breaks[0]), ...breaks, ...Array(3).fill(breaks.at(-1))];
-const rows = FLOOR_CAGE.map(([row, sweep], i) => {
-  const s = (ku[i + 1] + ku[i + 2] + ku[i + 3]) / 3;
-  const pts = Array.from({ length: 16 }, (_, j) =>
-    [s + (sweep?.[j] || 0) / 1000, row[j * 2] / 1000, row[j * 2 + 1] / 1000]);
-  const [x, w, h] = pts[1];
-  return [[x, -w, h], ...pts, vLerp(pts[14], pts[15], 2)];
-});
-const die = new BicubicSurface({ ku, kv: linspace(-3, 18, 22), points: new Float64Array(rows.flat(2)) });
+// The front panel's outer wall is bent at its front corner, up to CORNER_END. Behind that, up to DARK, the panel lies in the dark and may
+// stray further from the mould between its rows.
+const CORNER_END = -.420, DARK = 1.050;
 
-// The fin, beam, rear brace and floor all read the same mould.
-function floorRail(q) {
-  return [0, 1, 2].map(k => ({
-    eval: s => die.frame(s, q).p[k],
-    deriv: s => die.frame(s, q).su[k],
-  }));
+// Columns from rail `first` on, close enough together for the shape of all the given panels. The two behind the front slot share
+// theirs, since they meet behind the end of the rear one. The crash structure covers the keel there, and they start inside it.
+const KEEL_RAIL = 1.7;
+// The front one's follow the tunnel's mouth as well (`stations`).
+const panelColumns = (panels, first, stations = []) => spaced(q => [
+  ...stations.map(s => section(s)(q).p), ...panels.flatMap(panel => [0, .25, .5, .75, 1].map(t => panelPoint(panel, q, t).p)),
+], first, TOE, .0003, .08);
+const FRONT_COLUMNS = panelColumns(PANELS.slice(0, 1), 0, [-.77, -.65, 0, 1, 1.5, 1.8]);
+const REAR_COLUMNS = [...panelColumns(PANELS.slice(1), KEEL_RAIL), ...SLOT_END].sort((a, b) => a - b);
+
+// Rows of a panel, as fractions of the way back.
+function panelRows(panel) {
+  const curves = t => [0, 2, 4, 6, 7.5, 9, 10.5, 11.5, TOE].map(q => panelPoint(panel, q, t).p), rows = (a, b, sag) => spaced(curves, a, b, sag, .25);
+  if (panel !== PANELS[0]) return rows(0, 1, .0003);
+  const [from, to] = [edges(panel.from, TOE)[1], edges(panel.to, TOE)[0]], [corner, dark] = [CORNER_END, DARK].map(s => (s - from) / (to - from));
+  return [...rows(0, corner, .0004), ...rows(corner, dark, .0012).slice(1), ...rows(dark, 1, .0008).slice(1)];
 }
 
-const frontGauge = .003264; // Thickness of the front floor in metres.
-const halfGauge = s => lerp(frontGauge, .00155, sstep5(1.35, 2.32, s));
-// On the rising inboard ramp a vertical gauge would place the tub through
-// the tunnel. Intersect the actual offset skin, also solving for the sweep
-// of the diffuser. The inboard width increases monotonically to the crown.
-function floorHeight(s, w, side = 1) {
-  const x = clamp(s, breaks[0], breaks.at(-1)), y = Math.abs(w);
-  let u = x, v = 5 * y / die.frame(u, 5).p[1], h;
-  for (let i = 0; i < 8; i++) {
-    const { p, n, su, sv } = die.frame(u, v);
-    const g = side * halfGauge(u);
-    h = p[2] + g * n[2];
-    const a = x - p[0] - g * n[0], b = y - p[1] - g * n[1];
-    if (Math.abs(a) + Math.abs(b) < 1e-7) break;
-    const det = su[0] * sv[1] - su[1] * sv[0];
-    u = clamp(u + (a * sv[1] - b * sv[0]) / det, breaks[0], breaks.at(-1));
-    v = clamp(v + (b * su[0] - a * su[1]) / det, 0, 7.2);
+function addPanel(mesh, panel) {
+  const front = panel === PANELS[0], columns = front ? FRONT_COLUMNS : REAR_COLUMNS, last = columns.length - 1;
+  const net = panelRows(panel).map(t => columns.map(q => panelPoint(panel, q, t)));
+  // Behind the end of the rear slot two panels meet without a gap, but below rail 11 their lower edges part.
+  const apart = (cut, a, b) => !cut.gap || b > 11 || cut.gap.eval(a) + cut.gap.eval(b) > 0;
+  sheet(mesh, net, {
+    half: p => halfGauge(p[0]),
+    open(i, j, k, l) {
+      if (j === l) return j === last; // along the flow only the toe is free
+      return apart(i ? panel.to : panel.from, columns[Math.min(j, l)], columns[Math.max(j, l)]);
+    },
+    // The diffuser's outer skin lies over the crown of both rear panels.
+    hidden: (i, j, upper) => upper && !front && columns[j - 1] > 5.6 && columns[j] < 8.2,
+  });
+}
+
+// Webs across the slots, along the flow, as [slot, rail, half thickness]. 009 shows them against the light.
+const WEBS = [[FRONT_SLOT, 4.62, .0012], [FRONT_SLOT, 6, .0012], [FRONT_SLOT, 6.76, .0006], [FRONT_SLOT, 7.5, .0006], [FRONT_SLOT, 9.43, .0033],
+  [FRONT_SLOT, 10.64, .0045], [FRONT_SLOT, 11.25, .0075], [REAR_SLOT, 5.06, .007]];
+
+// It stands on the mould and ends inside the panel behind the slot.
+function addWeb(mesh, slot, q, half) {
+  const start = slot.at.eval(q), stations = [-.008, .004, .016].map(d => {
+    const s = start + d, rail = straightOn(q, start, s), { p, n } = section(s)(rail);
+    return { low: vAdd(p, vScale(n, .0006)), high: vAdd(p, vScale(n, lift(slot, rail, s)[0] - .0006)), side: vScale(vNorm(vCross(n, [1, 0, 0])), half) };
+  });
+  const outline = [...stations.map(({ low, side }) => [low, side]), ...stations.map(({ high, side }) => [high, side]).reverse()];
+  loft(mesh, [vSub, vAdd].map(move => [...outline, outline[0]].map(([p, side]) => move(p, side))), { ao: .85, crease: CREASE });
+}
+
+// Rail at station s of the point that lies straight behind or ahead of rail q at station `from`.
+function straightOn(q, from, s) {
+  const [, w, h] = section(from)(q).p, at = section(s), away = x => Math.hypot(at(x).p[1] - w, at(x).p[2] - h);
+  let low = Math.max(0, q - 1), high = Math.min(TOE, q + 1);
+  for (let i = 0; i < 24; i++) {
+    const [a, b] = [lerp(low, high, .4), lerp(low, high, .6)];
+    if (away(a) < away(b)) high = b; else low = a;
   }
-  return h;
+  return low;
 }
 
-// The transverse panel ends at the back of the sill. Its inboard corner
-// sweeps into the outside wall of the diffuser, leaving a real cutout ahead
-// of the tyre. The sill stations constrain only the last edge of this panel.
-const sillA = sillStations[0], sillB = sillStations.at(-1);
-const corner = 1.228;
-const frontLip = cubicPts([[-1.336, .593], [-1.20, .608], [-1.11, .620], [-1.045, .635]]);
-const ledgeHeight = cubicPts([[-1.336, .002], [-1.10, .0026], [-.965, .007], [-.825, .012],
-  [-.710, .014], [-.585, .024], [-.455, .043], [sillA, sillFoot(sillA)[2] - frontGauge - die.frame(sillA, 15).p[2]]]);
-function ledge(s, t) {
-  const end = sillFoot(clamp(s, sillA, sillB));
-  const shift = sstep5(.92, sillB, s) * (corner - sillB);
-  const u = s + shift * (1 - Math.sqrt(1 - Math.max(0, 1 - t / .24) ** 2));
-  const { p, sv } = die.frame(u, 15);
-  const h = s < sillA ? p[2] + ledgeHeight.eval(s) : end[2] - frontGauge;
-  // Follow the inside skin of the vane, then roll onto the sill shoe.
-  const join = vaneWidth(s, h) - lerp(.0059, .00425, sstep5(-.83, -.592, s));
-  const rail = lerp(frontLip.eval(s), join, sstep5(-1.33, -1.289, s));
-  const w = s < sillA ? rail - (vaneWidth(sillA, sillFoot(sillA)[2] - frontGauge) - .00425
-    - sillFoot(sillA)[1]) * Math.max(0, 1 + (s - sillA) / .063) ** 2 : end[1];
-  // The ledge narrows where the wheelhouse turns into the vane.
-  // Carry the crossfall to the landing as the available run contracts,
-  // so the offset underside cannot curl back underneath itself.
-  const slope = sv[2] / sv[1] * (w - p[1]);
-  const lift = s < sillA ? sstep5(.004, .023, w - p[1]) : 1;
-  const rise = lerp(slope, h - p[2], lift);
-  return [u, lerp(p[1], w, t), p[2] + rise * t * t * (3 - 2 * t)
-    + slope * t * (1 - t) * (1 - t - t * (1 - lift))];
+function addTunnels(mesh) {
+  for (const panel of PANELS) addPanel(mesh, panel);
+  for (const web of WEBS) addWeb(mesh, ...web);
+  // A domed screw on the lip of the front slot.
+  const { p, n } = tunnelSkin(1.958, .314);
+  bar(mesh, p, vAdd(p, n), [[0, .0092], [.0050, .0092], [.0076, .0070], [.0088, .0035]], 16, { zone: ZONE.METAL, ends: [false, true] });
 }
 
-function slotCut(q, gap) {
-  const t = clamp((q - gap.inner) / (gap.outer - gap.inner), 0, 1);
-  const end = Math.max(0, 1 - Math.min(t, 1 - t) / .225);
-  return gap.halfLength * Math.sqrt(1 - end * end);
+// Rail of the mould at (s, w), between the keel's flank and the widest point, and the mould there.
+function railAt(s, w) {
+  const at = section(s);
+  return border(q => at(q).p[1] < w, 4.5, 10);
 }
+const tunnelSkin = (s, w) => section(s)(railAt(s, w));
 
-// Distribute sections by distance and actual turning of the surface across
-// the car. A thin, straight strip does not need the fan of a tight radius.
-function sections(s, gap) {
-  const steps = 150, density = [0];
-  let a = die.frame(s, 0);
-  for (let i = 1; i <= steps; i++) {
-    const b = die.frame(s, i / 10);
-    const chord = vSub(b.p, a.p), turn = vSub(b.n, a.n);
-    const need = Math.max(vLen(chord) / .054, vLen(turn) / .165,
-      Math.sqrt(Math.abs(vDot(turn, chord)) / (8 * .00021)));
-    density.push(density[i - 1] + need);
-    a = b;
+// ---- Shelf ------------------------------------------------------------------------------------------------------------
+// The shelf runs from the tunnel's outer wall to the vane and the sill. It starts below the front edge of the side floor, where the
+// return lands on it; ahead of that the studio's floor shows between the wall and the vane (006, 007, 011). Station of this edge by the
+// width, in mm.
+const START = -.393, CORNER = 1.228; // its front end and its rear one on the wall, ahead of the rear wheel
+const shelfEdge = pchipPts([[660, -393], [680, -391.5], [705, -388], [735, -383], [757, -381], [804, -386.5], [849, -396], [901, -409.5], [928, -417], [958, -425]].map(row => row.map(x => x / 1000)));
+// Outer edge of the shelf: just inside the vane, and behind the vane's rear edge the foot of the side pod's sill.
+const SILL_END = sillStations.at(-1), GAUGE = halfGauge(FRONT);
+const besideVane = pchipPts([[-.455, .1063], [-.340, .1135], [VANE_END, sillFoot(VANE_END)[2] - GAUGE]]);
+function landing(s) {
+  if (s > VANE_END) {
+    const [, w, h] = sillFoot(Math.min(s, SILL_END));
+    return [w, h - GAUGE];
   }
-  const at = x => {
-    let i = 0;
-    while (i + 2 < density.length && density[i + 1] < x) i++;
-    return (i + (x - density[i]) / (density[i + 1] - density[i])) / 10;
+  const h = besideVane.eval(s);
+  return [vaneWidth(s, h) - .0045, h];
+}
+
+// Where it leaves the wall: height by the station. 003 and 004 show the wall below it up to the vane and the sill.
+const rootHeight = pchipPts([[START, .084], [-.250, .074], [-.100, .062], [0, .053], [.100, .045], [.250, .039], [CORNER, .037]]);
+function shelfRoot(s) {
+  const at = section(s), h = rootHeight.eval(s);
+  return at(border(q => at(q).p[2] > h, 10, TOE)).p;
+}
+
+// Middle of the shelf at the fraction t of the way out from the wall at station u.
+function shelf(u) {
+  // Towards the rear the outer edge falls back and leaves a round corner beside the tunnel.
+  const s = u - (CORNER - SILL_END) * sstep5(.92, CORNER, u), [w, h] = landing(s), root = shelfRoot(u), [, w0, h0] = root;
+  return t => {
+    const [y, z] = bezier([w0, h0], [lerp(w0, w, .3), h0], [lerp(w, w0, .4), h], [w, h], t);
+    return t ? [lerp(s, u, 1 - Math.sqrt(1 - Math.max(0, 1 - t / .3) ** 2)), y, z] : root;
   };
-  const knots = gap ? [0, gap.inner, gap.outer, 15] : [0, 15];
-  const out = [0];
-  for (let i = 1; i < knots.length; i++) {
-    const u = density[Math.round(knots[i - 1] * 10)], v = density[Math.round(knots[i] * 10)];
-    const n = Math.ceil(v - u);
-    for (let j = 1; j < n; j++) out.push(at(lerp(u, v, j / n)));
-    out.push(knots[i]);
+}
+
+// Row of the shelf from the wall out to its outer edge. The first rows follow the shelf's front edge.
+function shelfRow(u) {
+  const level = shelf(u), along = 1 - sstep(START, START + .12, u);
+  return [0, .08, .18, .32, .50, .70, .88, 1].map(t => {
+    if (!t || !along) return level(t);
+    return shelf(u + (shelfEdge.eval(clamp(level(t)[1], .660, .958)) - START) * along)(t);
+  });
+}
+
+function addShelf(mesh) {
+  const stations = spaced(s => [shelfRoot(s), [s, ...landing(s)]], START, CORNER, .0004, .2);
+  sheet(mesh, stations.map(shelfRow), { half: GAUGE, open: (i, j, k, l) => j !== l || j > 0 });
+}
+
+// The floor's upper side at (s, w), outward of the crown.
+function onFloor(s, w) {
+  if (w < section(s)(10).p[1]) return onLip(s, railAt(s, w));
+  const out = shelf(s);
+  return out(border(t => out(t)[1] < w, .001, 1));
+}
+
+// ---- Skids and centre strake ------------------------------------------------------------------------------------------
+// Domed skids under the lower edge of each tunnel's outer wall, flush with its inner face (003, 004; 009 does not show them), three
+// screws on its outer face (003), and four flat studs under the outer edge of the shelf (003, 004).
+function addSkids(mesh) {
+  for (const s of [-.316, .012, .345, .677]) {
+    const { p: [, w, h] } = section(s)(TOE);
+    bar(mesh, [s, w + .0087, h - .0025], [s, w + .0087, 0], [[0, .0120], [.0020, .0117], [.0046, .0089], [.0068, .0035]], 12, { zone: ZONE.TRIM, ends: [true, true] });
   }
-  return out;
+  for (const s of [-.182, -.080, .026]) {
+    const at = section(s), { p, n } = at(border(q => at(q).p[2] > .0385, 11, TOE));
+    screw(mesh, vAdd(p, vScale(n, halfGauge(s))), n, .0038);
+  }
+  for (const s of [.341, .667, .835, 1.043]) {
+    const [w, h] = landing(s), stud = [s, w - .006, h - GAUGE + .0005];
+    bar(mesh, stud, [s, w - .006, 0], [[0, .0115], [.0018, .0112], [.0032, .0060]], 10, { zone: ZONE.TRIM, ends: [false, true] });
+  }
+}
+
+// The strake on the centre line, a flat plate that ends ahead of the crash structure.
+function addCentreStrake(mesh) {
+  const low = [[1.565, .0920], [1.640, .0872], [1.700, .0860], [1.780, .0880], [1.887, .0925], [1.960, .0955], [1.981, .0968], [2.022, .2150]];
+  const top = linspace(2.022, 1.565, 7).map(s => [s, section(s)(0).p[2] - .0005]);
+  plate(mesh, [...low, ...top, low[0]], 0, .0025, { mirror: false });
+}
+
+// ---- Foils ------------------------------------------------------------------------------------------------------------
+// The blade carried above the diffuser's edge. Inboard it turns up into a web that runs forward under the deck and ends there in
+// a flat rear face, 4.5 mm across. Trailing edge solved from 006, 007, 008 and 009, nose and inner end from 006, 007 and 009.
+const BLADE = [
+  [2062, 203, 647, 2142, 202.5, 633, 1, 2.7], [2086, 197, 593, 2180, 196, 598, 1, 2.7], [2150, 187, 550, 2237, 184, 573, 1, 2.7],
+  [2228, 175, 501, 2316, 172, 538, 1, 2.7], [2296, 166, 467, 2371.5, 164.5, 513, 1, 2.7],
+  [2340, 160.5, 450.5, 2395, 162.5, 502.5], [2358, 163, 447.8, 2405, 165, 499.5], [2361.5, 184, 456.2, 2409, 188, 507], [2362, 240, 476.6, 2412.5, 246, 523.5],
+  [2360, 330, 490, 2411.5, 341, 535], [2357, 424, 485, 2407, 446, 526], [2353, 511, 462, 2398, 537.5, 498.5], [2340, 590, 425, 2382, 621, 455.5],
+  [2329, 641, 393, 2370, 669, 423],
+];
+const BLADE_SECTION = { chord: 72, r: .9, blunt: true, at: [0, .005, .02, .09, .25, .5, .8, 1], wing: { top: [12, 5, 6, 6, 6], bottom: [12, 5, 6, 6, 6] } };
+const TIP = .008; // radius of the two corners of its tip
+
+function addBlade(mesh) {
+  const blade = foil(BLADE, BLADE_SECTION);
+  const tip = [TIP, .004, .0014, 0].map(d => {
+    const drawnIn = (TIP - Math.sqrt(TIP * TIP - (TIP - d) ** 2)) / .072, ring = blade.ring(blade.end - d), last = ring.length - 1;
+    const middle = vLerp(ring[last / 2].p, ring[0].p, .5);
+    return ring.map(({ p, n }, j) => ({ p: vLerp(p, middle, 2 * drawnIn), n: j % last ? null : n }));
+  });
+  loft(mesh, [...blade.stations(0, blade.end - TIP).slice(0, -1).map(blade.ring), ...tip]);
+  addBladePlates(mesh, blade);
+}
+
+// Upright plates that carry the blade, as [w, from s, to s]. They stand on the diffuser's outer skin and reach back to the blade.
+const PLATES = [[.1632, 2.318, 2.328], [.283, 2.329, 2.344], [.602, 2.298, 2.318]];
+function addBladePlates(mesh, blade) {
+  // Outward of its inner end the blade passes each width once.
+  const inBlade = (t, x) => blade.at(t).place([x, 0]), widthAt = t => inBlade(t, .1)[1];
+  const corner = linspace(0, blade.end, 200).reduce((a, b) => widthAt(b) < widthAt(a) ? b : a);
+  for (const [w, ...ends] of PLATES) {
+    const foot = ends.map(s => {
+      const at = section(s), skin = q => vAdd(at(q).p, vScale(at(q).n, skinDepth(q, s) - .001));
+      return skin(border(q => skin(q)[1] < w, 4.5, 10));
+    });
+    const top = [.32, .08].map(x => inBlade(border(t => inBlade(t, x)[1] < w, corner, blade.end), x));
+    const knee = foot.map((p, k) => vAdd(p, [0, 0, .42 * (top[k][2] - p[2])]));
+    sheet(mesh, [foot, knee, top], { half: .0011, ao: .5, open: (i, j, k, l) => j === l });
+  }
+}
+
+// ---- Outer skin of the diffuser ---------------------------------------------------------------------------------------
+// A second skin closes the diffuser on the outside, and the tail's tray runs into it. It leaves the rim and stands off the mould
+// by DEPTH, which grows with the distance ahead of the rim, times SHARE of the rail. A wall closes it at the rail INNER;
+// outboard it turns down at the width WALL and lands on the panels. NOSE is its rolled front edge. Solved from its outline in
+// 006 and 007.
+const INNER = 5.3;
+const DEPTH = pchipPts([[0, .0006], [.012, .0045], [.045, .0125], [.100, .0225], [.160, .0272], [.220, .0290], [.420, .0300]]);
+const SHARE = pchipPts([[INNER, .62], [7.2, 1.12], [8.1, 1], [8.8, 1.18], [10, 1.2]]);
+const NOSE = pchipPts([[INNER, 1.950], [8.1, 1.952], [8.5, 2.005], [8.8, 2.022], [10, 2.030]]), NOSE_ROLL = .009;
+const WALL = pchipPts([[1.950, .565], [2.020, .585], [2.125, .610], [2.200, .624], [2.250, .638], [2.340, .656]]);
+const SKIN_HALF = .0008;
+const skinDepth = (q, s) => Math.max(rise(q, s), DEPTH.eval(RIM.at.eval(q) - s) * SHARE.eval(q));
+
+// Just inside the outer face of the panel at (q, s), square to the mould at that station.
+function onPanel(q, s) {
+  const { p, n: [, w, h] } = section(s)(q), depth = Math.min(skinDepth(q, s), rise(q, s) + halfGauge(s) - .0005);
+  return vAdd(p, vScale([0, w, h], depth / (w * w + h * h)));
+}
+
+// The skin's middle between INNER and the round corner above the wall: rows of { p, n, depth } outwards, each from the rim forward.
+function skinRows() {
+  const along = [0, .025, .08, .16, .26, .38, .54, .76, 1], at = (q, t) => {
+    const s = lerp(RIM.at.eval(q) - .001, NOSE.eval(q), t), { p, n } = section(s)(q), depth = skinDepth(q, s);
+    return { p: vAdd(p, vScale(n, depth)), n, depth };
+  };
+  const corner = along.map(t => border(q => {
+    const { p, depth } = at(q, t);
+    return p[1] + .1 * depth < WALL.eval(p[0]);
+  }, 8, 10));
+  const row = u => along.map((t, j) => at(lerp(INNER, corner[j], u), t));
+  return spaced(u => row(u).map(q => q.p), 0, 1, .0003, .05).map(row);
+}
+
+function addDiffuserSkin(mesh) {
+  const rows = skinRows(), wall = [.35, .7, 1].map(x => rows.at(-1).map(({ p, n, depth }) => {
+    const r = .25 * depth, start = Math.atan2(n[1], n[2]), a = lerp(start, Math.PI / 2, x);
+    return vAdd(p, [0, r * (Math.sin(a) - Math.sin(start)), r * (Math.cos(a) - Math.cos(start))]);
+  }));
+  const net = [...rows.map(row => row.map(q => q.p)), ...wall].map(row => {
+    const [before, end] = row.slice(-2), ahead = vNorm(vSub(end, before)), up = vNorm([-ahead[2] * ahead[0], -ahead[2] * ahead[1], 1 - ahead[2] * ahead[2]]);
+    const roll = a => vAdd(vScale(ahead, NOSE_ROLL * Math.sin(a)), vScale(up, -NOSE_ROLL * (1 - Math.cos(a))));
+    return [...row, ...[.7, 1.35].map(a => vAdd(end, roll(a)))];
+  });
+  net.push(net.at(-1).map(([s, w]) => onPanel(railAt(s, w), s)));
+  const last = net[0].length - 1;
+  // Behind the rear slot nothing looks into the space below it: the first half of each row has no underside.
+  const hidden = (i, j, upper) => !upper && j <= 5;
+  sheet(mesh, net, { half: SKIN_HALF, ao: 1, hidden, open: (i, j, k, l) => i + k === 0 || (j === last && l === last) });
+  addSkinEnd(mesh, net[0]);
+}
+
+// The wall at INNER from the skin's edge down to the panels. It steps over the lips of both slots.
+function addSkinEnd(mesh, edge) {
+  const last = edge.length - 1, edgeAt = s => {
+    const i = clamp(edge.findIndex(p => p[0] <= s), 1, last), [a, b] = [edge[i - 1], edge[i]];
+    return vLerp(a, b, (a[0] - s) / (a[0] - b[0]));
+  };
+  const lips = [FRONT_SLOT, REAR_SLOT].flatMap(slot => [...edges(slot, INNER), ...[-1e-4, 1e-4].map(d => slot.at.eval(INNER) + d)]);
+  const rungs = [...edge.map(([s]) => s), ...lips].sort((a, b) => b - a).map(s => {
+    const top = edgeAt(s), foot = onPanel(INNER, s), n = vCross([1, 0, 0], vSub(foot, top));
+    return [top, foot].map(p => ({ p, n }));
+  });
+  sheet(mesh, [0, 1].map(k => rungs.map(rung => rung[k])), { half: SKIN_HALF, open: (i, j, k, l) => j === rungs.length - 1 && l === j });
+}
+
+// ---- Return behind the side intake ------------------------------------------------------------------------------------
+// The dark wall in the side intake: from the free edge of the forward carbon panel to the tunnel's outer skin, at the front to the crest
+// of the lip over its mouth, and further out to the shelf. Beside the wall it rolls over the crown of the tunnel; under the floor the
+// edge is crisp (011) and the return falls away below.
+function addTunnelReturn(mesh) {
+  const edge = cheekFoot.map(f => f.p), last = edge.length - 1;
+  const rows = cheekFoot.map((start, i) => {
+    const p = edge[i], around = vNorm(vCross(start.n, bisector(edge[Math.max(i - 1, 0)], p, edge[Math.min(i + 1, last)])));
+    const out = sstep(.66, .76, p[1]), w = p[1] - lerp(.036, .012, out);
+    const s = p[0] + .006 * out + .031 * (1 - sstep(-.800, -.600, p[0]));
+    const end = onFloor(s, w), d = vLen(vSub(p, end));
+    const from = vAdd(p, vScale(around, lerp(.47 * d, .006, out))), to = vAdd(end, vScale([0, lerp(.36, .012, out), .33], d));
+    return [start, ...[.09, .22, .45, .72, 1].map(t => bezier(p, from, to, end, t))];
+  });
+  emitLattice(mesh, rows, { zone: ZONE.CARBON, ao: (_, i, k) => lerp(1, .64, k / 5) });
 }
 
 function addFloor(mesh) {
-  const startV = mesh.vertexCount, startI = mesh.i.length;
-  const point = (p, n, g) => ({
-    p, n, g,
-    a: mesh.v(vAdd(p, g), n, ZONE.CARBON, .85),
-    b: mesh.v(vSub(p, g), vScale(n, -1), ZONE.CARBON, .76),
-  });
-  function bridge(left, right) {
-    let i = 0, j = 0;
-    const tri = (a, b, c) => {
-      mesh.tri(a.a, b.a, c.a);
-      mesh.tri(c.b, b.b, a.b);
-    };
-    while (i + 1 < left.length || j + 1 < right.length) {
-      const a = left[i], b = right[j], c = left[i + 1], d = right[j + 1];
-      if (!d || (c && vLen(vSub(c.p, b.p)) < vLen(vSub(a.p, d.p)))) {
-        tri(a, b, c);
-        i++;
-      } else {
-        tri(a, b, d);
-        j++;
-      }
-    }
-  }
-
-  const apertures = [];
-  const stations = [breaks[0]];
-  const run = (s, count) => stations.push(...linspace(stations.at(-1), s, count + 1).slice(1));
-  run(-1.20, 6);
-  run(-1.045, 5);
-  run(-.745, 12);
-  run(-.445, 8);
-  run(.92, 25);
-  run(1.15, 6);
-  run(corner, 4);
-  run(1.355, 12);
-  run(1.46, 7);
-  run(1.95, 20);
-  run(2.051, 3);
-  run(FLOOR_BLEEDS[0].station, 1);
-  run(2.117, 1);
-  run(2.202, 3);
-  run(FLOOR_BLEEDS[1].station, 1);
-  run(2.257, 1);
-  run(breaks.at(-1), 5);
-  const core = [];
-  let prev, first;
-  for (const s of stations) {
-    const gap = FLOOR_BLEEDS.find(g => Math.abs(g.station - s) < 1e-6);
-    const qs = sections(s, gap);
-    const sample = (q, sign) => {
-      const station = gap ? s + sign * slotCut(q, gap) : s;
-      const { p, n } = die.frame(station, q);
-      return point(p, n, vScale(n, halfGauge(station)));
-    };
-    const row = qs.map(q => sample(q, -1));
-    if (prev) bridge(prev, row); else first = row;
-    core.push(row.at(-1));
-    if (gap) {
-      const lo = qs.indexOf(gap.inner), hi = qs.indexOf(gap.outer);
-      const other = row.map((p, j) => j > lo && j < hi ? sample(qs[j], 1) : p);
-      apertures.push([...row.slice(lo, hi + 1), ...other.slice(lo + 1, hi).reverse()]);
-      prev = other;
-    } else prev = row;
-  }
-
-  const edge = stations.indexOf(corner);
-  const shelf = [core.slice(0, edge + 1)];
-  const inner = stations.slice(0, edge + 1).map(s => s - (corner - sillB) * sstep5(.92, corner, s));
-  const outer = [...linspace(breaks[0], -1.045, 12), ...linspace(-1.045, sillA, 30).slice(1, -1), ...sillStations];
-  for (const t of [.017, .064, .138, .23, .36, .5, .64, .77, .89, 1]) {
-    const along = t === 1 ? outer : inner;
-    const strip = along.map(s => {
-      const p = ledge(s, t);
-      const ds = vSub(ledge(Math.min(s + .0001, sillB), t), ledge(Math.max(s - .0001, breaks[0]), t));
-      const dt = vSub(ledge(s, Math.min(1, t + .0001)), ledge(s, t - .0001));
-      const n = vNorm(vCross(ds, dt));
-      const g = vScale(vLerp(n, [0, 0, 1], sstep5(-.85, -.54, s) * sstep5(.5, 1, t)), frontGauge);
-      return point(p, n, g);
-    });
-    bridge(strip, shelf.at(-1));
-    shelf.push(strip);
-  }
-
-  function lip(boundary, closed = false) {
-    const count = boundary.length;
-    const along = k => boundary[closed ? (k + count) % count : clamp(k, 0, count - 1)].p;
-    let first, previous;
-    const link = (a, b) => {
-      for (let j = 0; j < 4; j++) mesh.quad(a[j], a[j + 1], b[j + 1], b[j]);
-    };
-    for (let k = 0; k < count; k++) {
-      const { p, n, g, a, b } = boundary[k];
-      const tangent = bisector(along(k - 1), p, along(k + 1));
-      const outward = vCross(tangent, n);
-      if (!closed && (k === 0 || k === count - 1)) outward[1] = 0;
-      const out = vNorm(outward), arc = [a];
-      const radius = .75 * vLen(g);
-      for (let j = 1; j < 4; j++) {
-        const angle = j * Math.PI / 4, c = Math.cos(angle), d = Math.sin(angle);
-        arc.push(mesh.v(vAdd(vAdd(p, vScale(g, c)), vScale(out, radius * d)),
-          vNorm(vAdd(vScale(n, .75 * c), vScale(out, d))), ZONE.CARBON, .84));
-      }
-      arc.push(b);
-      if (previous) link(previous, arc); else first = arc;
-      previous = arc;
-    }
-    if (closed) link(previous, first);
-  }
-  lip([...prev.slice(0, -1), ...core.slice(edge).reverse(), ...shelf.slice(1, -1).map(a => a.at(-1)),
-    ...shelf.at(-1).slice().reverse(), ...shelf.slice(1, -1).map(a => a[0]).reverse(), ...first.slice().reverse()]);
-  for (const loop of apertures) lip(loop, true);
-  mesh.mirrorRange(startV, startI);
-  // Narrow webs across the openings, seated inside the die at either end.
-  // Their height and skew both follow the local rise of the diffuser.
-  for (const gap of FLOOR_BLEEDS) for (const q of gap.ribs) {
-    const left = floorRail(q - .1), right = floorRail(q + .1);
-    const delta = right.map((r, k) => r.eval(gap.station) - left[k].eval(gap.station));
-    const half = .1 * .007 / vLen(delta), run = slotCut(q, gap) + .006;
-    const web = linspace(-half, half, 4).map(d => {
-      const rail = floorRail(q + d);
-      return linspace(-run, run, 7).map(x => rail.map(r => r.eval(gap.station + x)));
-    });
-    carbonPlate(mesh, web, { half: .0014 });
-  }
-  mesh.label('upperBlade');
-  addUpperBlade(mesh);
-  mesh.label('tunnelFence');
-  addTunnelFence(mesh);
-  mesh.label('tunnelReturn');
+  addTunnels(mesh);
+  addMouthLip(mesh);
+  addShelf(mesh);
+  addSkids(mesh);
+  addCentreStrake(mesh);
+  addTray(mesh);
+  addBlade(mesh);
+  addDiffuserSkin(mesh);
   addTunnelReturn(mesh);
 }
 
-// The dark wall visible through the side intake is the return of the
-// forward carbon panel. It rounds over the crown of the tunnel below it.
-function addTunnelReturn(mesh) {
-  const v0 = mesh.vertexCount, i0 = mesh.i.length;
-  // Walk the top edge of the tunnel. The line turns nearly ninety
-  // degrees into the sill, so carry the local tangent frame with it.
-  const row = cheekFoot.map(({ p, n }, i) => {
-    const a = cheekFoot[Math.max(i - 1, 0)].p;
-    const b = cheekFoot[Math.min(i + 1, cheekFoot.length - 1)].p;
-    const along = vAdd(vNorm(vSub(p, a)), vNorm(vSub(b, p)));
-    const around = vNorm(vCross(n, along));
-    const w = p[1], t = sstep5(.545, .933, w);
-    const s = p[0] - t * .017;
-    // Land inside the laminate on the changing section of the tunnel.
-    const course = w - lerp(.036, .012, t);
-    let l = 3, r = 16;
-    const seat = q => q > 15 ? ledge(s, q - 15) : die.frame(s, q).p;
-    for (let k = 0; k < 19; k++) {
-      const q = (l + r) / 2;
-      if (seat(q)[1] < course) l = q; else r = q;
-    }
-    const end = seat((l + r) / 2);
-    const d = vLen(vSub(p, end));
-    const h = vAdd(p, vScale(around, d * lerp(.47, .31, t)));
-    const j = vAdd(end, vScale([-.028 * t, lerp(.36, .012, t), .33], d));
-    return linspace(0, 1, 9).map(t => {
-      const q = 1 - t;
-      return p.map((x, k) => q ** 3 * x + 3 * t * q * (q * h[k] + t * j[k]) + t ** 3 * end[k]);
-    });
-  });
-  let prev;
-  for (let i = 0; i < row.length; i++) {
-    const a = row[Math.max(i - 1, 0)], b = row[Math.min(i + 1, row.length - 1)];
-    const ids = row[i].map((p, k, r) => {
-      const along = vAdd(vNorm(vSub(p, a[k])), vNorm(vSub(b[k], p)));
-      const cross = vSub(r[Math.min(k + 1, r.length - 1)], r[Math.max(0, k - 1)]);
-      const n = k ? vNorm(vCross(along, cross)) : cheekFoot[i].n;
-      return mesh.v(p, n, ZONE.CARBON, lerp(1, .64, k / (r.length - 1)));
-    });
-    if (prev) for (let j = 1; j < ids.length; j++) mesh.quad(prev[j - 1], ids[j - 1], ids[j], prev[j]);
-    prev = ids;
-  }
-  mesh.mirrorRange(v0, i0);
-}
-
-// The fence that splits each tunnel entrance and the low dished foil between it and the centre body. 009 sees both through
-// the tunnel, 001 their front, 003 their feet under the plate.
-function addTunnelFence(mesh) {
-  const lanes = linspace(2, 11, 46).map(floorRail);
-  const roof = (s, w) => {
-    let a;
-    for (const r of lanes) {
-      const b = [r[1].eval(s), r[2].eval(s)];
-      if (a && a[0] <= w && w <= b[0]) return lerp(a[1], b[1], (w - a[0]) / (b[0] - a[0]));
-      a = b;
-    }
-    return a[1];
-  };
-  const plan = pchipPts([[-.745, .6265], [-.665, .6130], [-.600, .5925], [-.520, .5650], [-.420, .5400], [-.300, .5240], [-.200, .5180], [-.120, .5180]]);
-  const foot = pchipPts([[-.745, .0640], [-.735, .0430], [-.690, .0330], [-.640, .0255], [-.610, .0205], [-.560, .0200], [-.40, .0200], [-.120, .0300]]);
-  const width = (s, h) => {
-    const w = plan.eval(s), low = foot.eval(s);
-    const t = clamp((h - low) / (roof(s, w) - low), 0, 1);
-    return w + .006 * Math.sin(Math.PI * t);
-  };
-  const ss = [-.745, -.742, -.737, -.730, ...linspace(-.722, -.570, 9), ...linspace(-.544, -.136, 13), -.128, -.123, -.120];
-  const fence = ss.map(s => {
-    const top = roof(s, plan.eval(s)), low = foot.eval(s) + .009 * sstep5(-.136, -.120, s);
-    return linspace(low, top, 7).map(h => [s, width(s, h), h]);
-  });
-  carbonPlate(mesh, fence, { half: .0025, ao: .65 });
-
-  // The little dished plane sits between the inner ramp and the splitter.
-  // The camber fades into the ramp and the other tip follows the actual
-  // bulge of the wall. Carry both skins round its swept, free leading edge.
-  const lead = pchipPts([[0, -.780], [.5, -.725], [1, -.640]]), trail = pchipPts([[0, -.400], [.5, -.345], [1, -.300]]);
-  const leadH = pchipPts([[0, .0900], [.14, .0710], [.4, .0625], [1, .0530]]), trailH = pchipPts([[0, .0900], [.14, .0680], [.32, .0520], [.6, .0400], [1, .0340]]);
-  const foil = linspace(0, 1, 13).map(t => {
-    const a = lead.eval(t), b = trail.eval(t);
-    return linspace(0, 1, 11).map(x => {
-      const s = lerp(a, b, x), r = sstep5(0, .23, t);
-      const camber = lerp(leadH.eval(t), trailH.eval(t), x) - .016 * (4 * x * (1 - x)) * lerp(.7, 1, t);
-      const h = lerp(roof(s, .330) - .0014, camber, r);
-      const w = lerp(.330, width(clamp(s, -.745, -.120), h), t);
-      return [s, w, h];
-    });
-  });
-  carbonPlate(mesh, foil, { half: (_, _i, j) => .00215 + .0008 * Math.sin(Math.PI * j / 10), ao: .68 });
-}
-
-function addUpperBlade(mesh) {
-  const startV = mesh.vertexCount, startI = mesh.i.length;
-  // The two edge rails turn continuously up the inboard mounting web. Out
-  // at the wheel, the last few millimetres round over in plan and in section.
-  const rows = UPPER_BLADE.map(row => row.map(q => q / 1000));
-  const le = sectionCurve(rows.map(r => r.slice(0, 3))), te = sectionCurve(rows.map(r => r.slice(3)));
-  const width = rows.length - 1;
-  const at = (span, chord, half) => {
-    const r = .13, edge = Math.max(0, 1 - Math.min(chord, 1 - chord) / r);
-    const round = .12 * (1 - Math.sqrt(Math.max(0, 1 - edge * edge)));
-    const t = clamp(span, 0, 1) * (width - round);
-    const a = le(t), b = te(t);
-    const x = clamp(chord, 0, 1);
-    const spanT = vAdd(vSub(le(Math.min(width, t + .003)), le(Math.max(0, t - .003))),
-      vSub(te(Math.min(width, t + .003)), te(Math.max(0, t - .003))));
-    const n = vNorm(vCross(vSub(b, a), spanT));
-    const nose = Math.sqrt(Math.max(0, x)) * (1 - x);
-    const camber = .0027 * 4 * x * (1 - x);
-    return vAdd(vLerp(a, b, x), vScale(n, camber + half * (.0062 * nose + .001 * x)));
-  };
-  const span = linspace(0, 1, 48), chord = linspace(0, Math.PI, 12).map(x => .5 * (1 - Math.cos(x)));
-  // TE upper -> rolled LE -> TE lower. Keep the fine trailing edge and tip
-  // separate from the face normals.
-  const shell = span.map(t => [...chord.slice().reverse().map(c => at(t, c, 1)), ...chord.slice(1).map(c => at(t, c, -1))]);
-  const nr = shell[0].length;
-  for (let i = 0; i < span.length; i++) for (let j = 0; j < nr; j++) {
-    const ds = vSub(shell[Math.min(span.length - 1, i + 1)][j], shell[Math.max(0, i - 1)][j]);
-    const dc = vSub(shell[i][Math.min(nr - 1, j + 1)], shell[i][Math.max(0, j - 1)]);
-    mesh.v(shell[i][j], vNorm(vCross(ds, dc)), ZONE.CARBON, .89);
-  }
-  for (let i = 0; i < span.length - 1; i++) for (let j = 0; j < nr - 1; j++) {
-    const a = startV + i * nr + j;
-    mesh.quad(a, a + nr, a + nr + 1, a + 1);
-  }
-  for (let i = 0; i < span.length - 1; i++) {
-    const a = shell[i], b = shell[i + 1], n = vNorm(vCross(vSub(b[0], a[0]), vSub(a[0], a[nr - 1])));
-    mesh.quad(...[a[0], a[nr - 1], b[nr - 1], b[0]].map(p => mesh.v(p, n, ZONE.CARBON, .82)));
-  }
-  for (const i of [0, span.length - 1]) {
-    const row = shell[i], sign = i ? 1 : -1, neighbour = shell[i - sign];
-    for (let j = 0; j < chord.length - 1; j++) {
-      const n = vNorm(vSub(row[j], neighbour[j]));
-      const ids = [row[j], row[j + 1], row[nr - 2 - j], row[nr - 1 - j]].map(p => mesh.v(p, n, ZONE.CARBON, .82));
-      mesh.quad(...(i ? ids : ids.reverse()));
-    }
-  }
-  mesh.mirrorRange(startV, startI);
-
-  // Short brace just inside the outer tip, visible from low behind.
-  const seat = floorRail(6.89);
-  const web = linspace(0, 1, 7).map(t => {
-    const base = seat.map(r => r.eval(lerp(2.343, 2.358, t)));
-    const top = at(.928, lerp(.05, .355, t), -.42);
-    return linspace(0, 1, 5).map(a => vLerp(base, top, a));
-  });
-  carbonPlate(mesh, web, { half: .0019 });
-}
-
-export { addFloor, floorRail, floorHeight };
+export { addFloor };

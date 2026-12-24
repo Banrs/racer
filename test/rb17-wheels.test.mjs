@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Cars } from '../src/render/cars.js';
+import { makeCarParams } from '../src/sim/params.js';
 import { makeRenderState } from '../src/sim/vehicle.js';
 import { buildRB17Car } from '../src/world/cars/rb17.js';
 import { PKG, SUSP_PTS } from '../src/world/cars/rb17/package.js';
@@ -63,7 +64,10 @@ test('the fixed caliper straddles the tilted brake disc at each wheel', () => {
 });
 
 test('all front suspension pickups follow the steering upright through lock', () => {
-  const P = PKG.PART, f = SUSP_PTS.front;
+  const P = PKG.PART, f = SUSP_PTS.front, { steerLock, crawlLock, droop, bumpF } = makeCarParams('rb17');
+  // The slides follow the turning joint to the second order. The wider lock is for parking speed only.
+  const poses = [];
+  for (const comp of [-droop, .008, bumpF]) for (const [lock, reach] of [[steerLock, .001], [crawlLock, .004]]) poses.push([-lock, comp, reach], [lock, comp, reach]);
   for (const side of [-1, 1]) {
     const left = side < 0, x0 = side * PKG.halfTrackF;
     const links = [
@@ -74,8 +78,8 @@ test('all front suspension pickups follow the steering upright through lock', ()
     ];
     for (const [part, [z, w, y]] of links) {
       assert.ok(rb17.body.parts.includes(part));
-      for (const angle of [-18, 18]) {
-        const steer = angle * Math.PI / 180, comp = .008, p = [side * w, y, z];
+      for (const [steer, comp, reach] of poses) {
+        const p = [side * w, y, z];
         for (const a of rb17.articulations.filter(a => a.part === part)) {
           const x = (p[0] - a.from[0]) / (a.to[0] - a.from[0]);
           const t = Math.max(0, Math.min(x, 1)) * (a.channel === 'steer' ? steer : comp) ** (a.power ?? 1);
@@ -84,7 +88,7 @@ test('all front suspension pickups follow the steering upright through lock', ()
         const dx = side * w - x0, dz = z - PKG.sFront;
         const x1 = x0 + Math.cos(steer) * dx - Math.sin(steer) * dz;
         const z1 = PKG.sFront + Math.sin(steer) * dx + Math.cos(steer) * dz;
-        assert.ok(Math.hypot(p[0] - x1, p[2] - z1) < .001);
+        assert.ok(Math.hypot(p[0] - x1, p[2] - z1) < reach);
         close(p[1], y + comp);
       }
     }
@@ -124,4 +128,47 @@ test('steering and spin preserve the inclined axle and the ground plane, includi
     }
     lastSteer = steer;
   }
+});
+
+test('dust follows distance and excursions, survives cabin motion and washes off in rain', () => {
+  const cars = new Cars(rb17, 2);
+  const dust = (i) => cars.liveries[i * (cars.liveries.length / 2) + 27]; // CarData.grime, beside prevCabin
+  assert.equal(dust(0), 0);
+  cars.advanceGrime(0, 4000, 0, 0);
+  for (let n = 0; n < 400; n++) cars.advanceGrime(1, 10, 0, 0);
+  close(dust(0), dust(1));
+  assert.ok(dust(0) > 0.2 && dust(0) < 0.25);
+  cars.advanceGrime(0, 60, 4, 0);
+  const dirty = dust(0);
+  assert.ok(dirty > 2 * dust(1) && dirty < 1);
+  cars.setCabin(0, 0.1, 0.2, 0.3);
+  cars.advanceGrime(0, 0, 0, 1);
+  assert.equal(dust(0), dirty);
+  cars.advanceGrime(0, 4500, 0, 1);
+  assert.ok(dust(0) < dust(1) && dust(0) > 0);
+  cars.setLivery(0, [0.9, 0.8, 0.1], [0, 0, 0], 1);
+  assert.equal(dust(0), 0);
+  assert.ok(dust(1) > 0.2);
+});
+
+test('wheel instances keep the fitted compound and the wear and dirt of their own corner', () => {
+  const cars = new Cars(rb17, 2), state = makeRenderState();
+  state.quat.set([0, 0, 0, 1]);
+  const ty = { compound: { id: 'wet' }, wear: [0.32, 0.15, 0.5, 0], dirt: [0, 1, 0.25, 0.75] };
+  const data = (car, k) => cars.wheels[((k >> 1) * 4 + car * 2 + (k & 1)) * 48 + 28];
+  for (const [id, expected] of [['wet', 3], ['inter', 2], ['medium', 1]]) {
+    ty.compound.id = id;
+    cars.set(1, state, 0, 0, null, ty, 'rain');
+    for (let k = 0; k < 4; k++) {
+      const bits = Math.abs(data(1, k));
+      assert.equal(Math.sign(data(1, k)), k % 2 ? 1 : -1);
+      assert.equal(bits >>> 16, expected);
+      close(((bits >>> 8) & 255) / 255, ty.wear[k], 0.002);
+      close((bits & 255) / 255, ty.dirt[k], 0.002);
+    }
+  }
+  cars.set(0, state, 0, 0, null, null, 'storm');
+  assert.equal(data(0, 3), 2 * 65536);
+  cars.set(0, state, 0, 0, null);
+  assert.equal(data(0, 3), 65536);
 });

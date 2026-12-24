@@ -4,31 +4,23 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { circuitById } from '../src/world/circuits/index.js';
-import { prepareCircuit } from '../src/world/track/surveyedroad.js';
-import { getTrack } from '../src/world/track/track.js';
+import { course, gamesOn } from './helpers.mjs';
 
 const store = new Map();
-globalThis.window ??= { innerHeight: 900 };
-globalThis.window.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) };
-const { Game } = await import('../src/game/game.js');
+globalThis.window = { localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) } };
 const { SessionRecord } = await import('../src/game/record.js');
 const { CALENDAR, POINTS, newSeason, saveSeason, loadSeason, nextRound, roundPoints } = await import('../src/game/season.js');
 const { loadProfile } = await import('../src/game/profile.js');
 
-await prepareCircuit(circuitById('arvenne'));
-const track = getTrack('arvenne'), L = track.length;
-const model = (id, cls) => ({ id, class: cls, anchors: {}, dims: { wheelbase: 3.4, height: 1.05, width: 1.9, length: 5.2 }, body: null });
-const models = [model('ferrari_499p', 'lmh'), model('redbull_rb17', 'f1')];
-const noop = () => {};
-const cars = new Proxy({}, { get: (t, k) => (k in t ? t[k] : noop), set: (t, k, v) => { t[k] = v; return true; } });
+const track = await course('arvenne'), L = track.length;
+const game = await gamesOn(track);
 
 // The next round of a new season of eight, started as the season page starts it, and its session's record.
 function round(seed) {
   store.clear();
   const s = newSeason({ car: 'ferrari_499p', cars: 8, seed });
   saveSeason(s);
-  const nr = nextRound(s), g = new Game({ track, cars, models, sampler: { height: () => 0 }, input: null, setEvening: null });
+  const nr = nextRound(s), g = game();
   const opts = { season: { index: nr.index, name: nr.name, rounds: CALENDAR.length }, car: s.car, cars: s.cars, playerSlot: nr.playerSlot, order: nr.order, seed: nr.seed };
   g.start({ ...opts, laps: 2, difficulty: s.difficulty });
   const race = g.race, me = race.player, others = race.cars.filter((c) => c !== me);
@@ -107,7 +99,7 @@ test('qualifying is final at its flag: the grid it earned goes to the round at o
   store.clear();
   const s = newSeason({ car: 'redbull_rb17', cars: 8, seed: 6 });
   saveSeason(s);
-  const nr = nextRound(s), g = new Game({ track, cars, models, sampler: { height: () => 0 }, input: null, setEvening: null });
+  const nr = nextRound(s), g = game();
   const opts = { season: { index: nr.index, name: nr.name, rounds: CALENDAR.length }, hotlap: true, qualify: { rivals: nr.rivals }, car: s.car, difficulty: s.difficulty, seed: nr.seed, weather: 'clear' };
   g.start({ ...opts, laps: 1 });
   const race = g.race, pl = race.player;
@@ -135,12 +127,28 @@ test('a network race is never entered, and its results follow the race to the en
   assert.notEqual(rec.results(), r, 'not kept: each call reads the race again');
 });
 
-test('main.js enters the session from its results, and settles them on the way out', () => {
+test('the results page follows the classification twice a second until it is final', () => {
+  const { race, me, others, rec, home } = round(9), shown = [];
+  const ui = { showResults: (r) => shown.push(['show', r]), updateResults: (r) => shown.push(['update', r]) };
+  const pages = () => shown.splice(0).map(([page, r]) => [page, r.final, r.classification.filter((e) => e.finished).length]);
+  home(others[0], 180); home(me, 185);
+  rec.show(ui);
+  assert.deepEqual(pages(), [['show', false, 2]]);
+  home(others[1], 190);
+  for (let i = 0; i < 7; i++) rec.update(1 / 16, ui);
+  assert.deepEqual(pages(), [], 'not yet half a second');
+  rec.update(1 / 16, ui);
+  assert.deepEqual(pages(), [['update', false, 3]]);
+  others.slice(2).forEach((c, i) => home(c, 192 + i));
+  race.complete = true;
+  for (let i = 0; i < 32; i++) rec.update(1 / 16, ui);
+  assert.deepEqual(pages(), [['update', true, 8]], 'the final results once, and the page is left alone');
+  assert.deepEqual(entered(), [1, 1]);
+});
+
+test('main.js settles the session on every way out of its results', () => {
   // (main.js needs a browser, so read it)
   const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
-  assert.match(main, /app\.session = sessionRecord\(\);\n\s*const r = app\.session\.results\(\);\n\s*ui\.showResults\(r\);/);
-  assert.match(main, /ui\.updateResults\(r\)/);
-  assert.equal(main.match(/const r = app\.session\.results\(\);/g).length, 2, 'the page and its refreshes read the record, not the game');
   for (const h of ['onStart(o) {', 'onRestart() {', 'onQuit() {']) assert.match(main.slice(main.indexOf(h), main.indexOf('\n  },', main.indexOf(h)) + 1), /settleSession\(\)/, h);
   assert.match(main, /addEventListener\('pagehide', settleSession\)/);
 });

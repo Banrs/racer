@@ -1,4 +1,5 @@
-// Car parameter set: a track-only hybrid hypercar on its qualifying slick (the only tyre).
+// Car parameter set: a track-only hybrid hypercar on its qualifying slick (a race's other sets of
+// tyres scale it: compound.js).
 // 875 kg vehicle before driver and fuel (960 kg running), naturally aspirated 4.5 l V10 (756 kW, ~1,014 hp,
 // 15,000 rpm) plus a 151 kW (~203 hp) electric motor inside the gearbox, rear-wheel drive through a six-speed
 // sequential box, 907 kW (~1,217 hp) combined; ground-effect aero with active trim: 2,000 kg of downforce at 241 km/h
@@ -12,9 +13,6 @@ import { lerp, saturate, PI, DEG } from '../core/math.js';
 const G = 9.81;
 const AIR_DENSITY = 1.2;
 const SIM_HZ = 360;          // fixed physics rate
-// Tyre friction on the track as a share of the dry, per Weather setting (Race's grip option; wet tyres in the rain)
-// (storm: standing water everywhere; changeable: the Race moves it with the showers, sim/weather.js)
-const WEATHER_GRIP = { clear: 1, drying: 0.93, rain: 0.78, storm: 0.725, changeable: 1 };
 const RAD_TO_RPM = 30 / PI;
 
 // Estimated full-throttle curve [rpm, N m] for the 4.5 l naturally aspirated V10.
@@ -33,6 +31,7 @@ const TORQUE_CURVE = [
 //        the 2026 active-aero principles. Simcade-optimistic: 850 hp ICE, a 200 kW MGU-K (100 kW always, +100 kW
 //        push-to-pass), under 700 kg, near 2025 downforce; it laps Spa ~0.4 s quicker than the RB17 (~1:34), lighter
 //        but with less downforce below ~240 km/h.
+//   gt3: a GT3 car at its homologated power and weight, no balance of performance. Values in GT3.
 const F1_FLOW_KNEE_RPM = 10500;
 // Automatic deployment threshold (Car._autoDeploy): the lap time (s/MJ) a spot must buy to get energy with the store half
 // full. The charge settles where deployment matches harvesting whatever this is (the steady lap time barely changes);
@@ -119,7 +118,65 @@ const F1_2030 = {
   coastFrictionCircle: true,          // engine braking and coast regen yield to the rear tyres' cornering load
   steerLock: 16 * DEG, crawlLock: 0.42, steerRate: 1,
 };
-const CLASS_PARAMS = { lmh: { carClass: 'lmh' }, f1: F1_2030 };
+// A GT3 car as homologated, before any balance of performance: the Ferrari 296 GT3 with no ballast, power cut or
+// ride-height limit. Where each value comes from:
+//   Published (Ferrari): 1,250 kg dry; 2,992 cc 120-degree twin-turbo V6, no hybrid; 600 CV at 7,250 rpm, 710 N m at
+//     5,500 rpm; six-speed transverse sequential, rear-wheel drive; 2,660 mm wheelbase; 400 / 332 mm discs; 30/68-18, 31/71-18 tyres.
+//   Rules (FIA Group GT3): a mechanical limited-slip differential only; fixed wings.
+//   Aero (CFD of a 3D-scanned 296 GT3: Uderzo and Ugolini, Politecnico di Milano, 2025, figures 8, 12 and 13, half the
+//     car, doubled here): SCz 3.1 to 3.2 m2 and SCx 1.15 to 1.2 m2 at 65 mm ride height front and rear, and about 6 % more
+//     downforce per 10 mm lower. The authors put the uncertainty at ~10 % on lift and warn against real-world prediction.
+//   Tyre: no measured data for a GT3 slick is public, so its grip is worked out from real laps. This car in balance-of-
+//     performance trim (1,345 to 1,360 kg, 540 to 600 CV) matches the real 296 GT3's best laps with mu 1.77 to 1.88 at Spa
+//     (2:15.8, 2025 24 Hours) and 1.66 to 1.75 on the 24-hour Nuerburgring (8:10.3, 2026 qualifiers). mu 1.76 is where the
+//     two meet, inside the 1.4 to 1.8 usually given for racing slicks.
+//   Estimates: gear ratios, spring and damper rates, weight split, centre of gravity, inertias, aero balance, brakes.
+const GT3 = {
+  carClass: 'gt3',
+  vehicleMass: 1275, driverMass: 75, fuelMass: 20,      // (dry plus oil and water) 1,370 kg running
+  inertia: [1750, 1900, 480], wheelInertia: 1.6,
+  width: 2.05, halfExtents: [1.025, 0.575, 2.36],
+  wheelbase: 2.66, trackF: 1.68, trackR: 1.67, wheelRadius: 0.340, wheelRadiusR: 0.3515,
+  frontWeight: 0.425, cgHeight: 0.40,
+  // Passive springs and dampers: ~4 Hz on the wheel rates, ~0.4 of critical in heave on the tyres.
+  springF: 185e3, springR: 195e3, damperF: 12500, damperR: 13500, damperHigh: 0.38,
+  arbF: 66e3, arbR: 42e3, activeSuspension: null,
+  bumpF: 0.040, bumpR: 0.050, bumpStopK: 450e3, droop: 0.075,
+  rideF: 0.065, rideR: 0.065, tyreRate: 330e3, tyreDamp: 2600,
+  unsprungF: 50, unsprungR: 55,
+  tire: {
+    treadF: 0.30, treadR: 0.31,
+    mu: 1.76, muLongRatio: 1.00, rearGrip: 1.02, loadExp: 0.12, slipLoadExp: 0.15, refLoad: 3400,
+    muDriveRatio: 0.88, driveLoad: [5200, 6000],
+    peakSlipRatio: 0.10, peakSlipAngle: 0.105, shapeC: 1.30, relaxLat: 0.42,
+  },
+  // ~920 kg of downforce at 250 km/h, about 290 km/h flat out on the level.
+  aero: { ClA: 3.1, CdA: 1.2, balance: 0.415, rideSens: 6, pitchSens: 0.8, dragHeight: 0.10, sideHeight: 0.10 },
+  activeAero: { holdKg: null, ClALow: 3.1, CdALow: 1.2, lowDragTrim: 0, lowDragLatG: 0, airBrake: false, airBrakeCdA: 0, airBrakeBalance: 0 },
+  // Steel discs and ABS. The downforce is a smaller share of the grip than a prototype's, so less pressure comes off.
+  brakeTorqueF: 4300, brakeTorqueR: 2950, brakeLowPressure: 0.58, brakeFullSpeed: 280 / 3.6,
+  handbrakeTorque: 2400,
+  aiLimit: { brake: 0.90, trafficLockTaper: 0.4, grip: 1.0 },
+  cylinders: 6,
+  turbo: { timeConstant: 0.18, minTorqueFraction: 0.55 },
+  // 710 N m at 5,500 rpm and 600 CV (441 kW) at 7,250 rpm; the points between are estimates.
+  torqueCurve: [
+    [0, 150], [2000, 330], [3000, 490], [4000, 630], [4750, 695], [5500, 710], [6000, 680], [6500, 640], [7000, 601],
+    [7250, 581.3], [7500, 555], [8000, 490],
+  ],
+  idleRpm: 1700, launchRpm: 5000, clutchLockRpm: 2400, redline: 7900, limiterRpm: 8000,
+  engineInertia: 0.13, engineBrake: [35, 0.010],
+  // First to ~105 km/h, sixth to ~300: room above the still-air top speed for a tow.
+  gears: [2.50, 1.85, 1.47, 1.21, 1.03, 0.895], finalDrive: 3.9, efficiency: 0.92,
+  shiftUpTime: 0.05, shiftDownTime: 0.085, shiftCooldown: 0.11,
+  shiftUpRpm: 7650, shiftDownBrakeRpm: 7300, shiftDownCoastRpm: 6000, shiftDownPowerRpm: 5200, gearHoldRpm: 7000,
+  // A ramp-and-plate limited-slip differential: preload and torque sensing, nothing electronic.
+  activeDiff: { preload: 80, brakeLock: 150, driveRamp: 0.35, slipLock: 0, responseTime: 0.02 }, diffViscous: 100,
+  // No hybrid: no motor, nothing harvested, and the store is never used (boostCapacity only keeps its share a number).
+  boostPower: 0, motorTorque: 0, regenPower: 0, liftRegen: 0, liftRegenTorque: 0, boostCapacity: 1,
+  steerLock: 22 * DEG, crawlLock: 0.5,
+};
+const CLASS_PARAMS = { lmh: { carClass: 'lmh' }, f1: F1_2030, gt3: GT3 };
 const classParams = (cls) => CLASS_PARAMS[cls] || CLASS_PARAMS.lmh;
 
 function makeCarParams(...settings) {
@@ -156,7 +213,8 @@ function makeCarParams(...settings) {
     rideF: 0.045, rideR: 0.055,         // static floor clearance (m)
     tyreRate: 500e3,                    // slick radial stiffness (N/m): low-profile racing slicks ~400-550 kN/m
     tyreDamp: 3000,                     // carcass radial damping (N s/m)
-    // ---- tyres: the qualifying slick (Michelin's supervised fastest compound, the one the car is tuned around)
+    // ---- tyres: the qualifying slick (Michelin's supervised fastest compound, the one the car is tuned around: the
+    // Soft of compound.js)
     tire: {
       // A qualifying-only compound (2.07 at 7.6 kN, Pouhon's tyre load) with a racing slick's load sensitivity. Physics
       // stays honest: the car carries less load per kilogram than an F1 car, so it brakes a touch longer (see
@@ -182,7 +240,7 @@ function makeCarParams(...settings) {
     aero: {
       CdA: 1.44, ClA: 7.36,
       balance: 0.425,                   // estimated front share, calibrated for the solo running mass
-      CsA: 3.0,                         // side-force area
+      CsA: 3.0,                         // side-force area (m^2: per radian of sideslip, and flat sideways)
       rideSens: 1.2,                    // downforce gain per metre of mean compression
       pitchSens: 0.6,                   // balance shift per metre of front-minus-rear compression
       dragHeight: 0.06,                 // centre of drag above the CG
@@ -271,7 +329,6 @@ function makeCarParams(...settings) {
   p.tire.patchHalf ??= 0.09;                        // half the contact-patch length (m): the tyre envelopes over it
   p.tire.treadF ??= 0.31; p.tire.treadR ??= 0.36;   // tread widths (m) for the envelope across the patch
   // ---- derived
-  p.dryTireMu = p.tire.mu;                         // Race scales the live tyre coefficient for weather
   p.mass ??= p.vehicleMass + p.driverMass + p.fuelMass;
   p.unsprungF ??= 0.045 * p.mass; p.unsprungR ??= 0.05 * p.mass;   // kg per corner (~32-48 kg for these cars)
   p.a = p.wheelbase * (1 - p.frontWeight);          // CG to front axle
@@ -282,6 +339,7 @@ function makeCarParams(...settings) {
     [-p.trackF / 2, p.wheelRadius, -p.wheelbase / 2], [p.trackF / 2, p.wheelRadius, -p.wheelbase / 2],
     [-p.trackR / 2, p.wheelRadiusR, p.wheelbase / 2], [p.trackR / 2, p.wheelRadiusR, p.wheelbase / 2],
   ];
+  p.reach = Math.hypot(p.halfExtents[0], p.halfExtents[2]);   // of its box in plan
   p.staticLoadF = p.mass * G * p.frontWeight / 2;
   p.staticLoadR = p.mass * G * (1 - p.frontWeight) / 2;
   p.ratios = p.gears.map((g) => g * p.finalDrive);
@@ -346,9 +404,10 @@ function aeroHoldTrim(p, v, rideK = 1.012) {
 const aeroClA = (p, trim) => p.activeAero.ClALow + (1 - trim) * (p.aero.ClA - p.activeAero.ClALow);
 // Profile drag changes with actuator angle; induced drag falls with the square of load.
 const aeroCdA = (p, trim) => p.activeAero.CdALow + (p.aero.CdA - p.activeAero.CdALow) * (1 - trim) * (1 - 0.6 * trim);
-// Steady-state downforce (N) and drag (N) at speed v with the hold trim. Used by speed profiles and assists.
-function aeroDownforce(p, v) { return 0.5 * AIR_DENSITY * v * v * aeroClA(p, aeroHoldTrim(p, v, 1)); }
-function aeroDrag(p, v) { return 0.5 * AIR_DENSITY * v * v * aeroCdA(p, aeroHoldTrim(p, v, 1)); }
+// Steady-state downforce (N) and drag (N) at speed v at a wing trim (0: the hold trim). Used by speed profiles and
+// assists.
+function aeroDownforce(p, v, trim = 0) { return 0.5 * AIR_DENSITY * v * v * aeroClA(p, trim || aeroHoldTrim(p, v, 1)); }
+function aeroDrag(p, v, trim = 0) { return 0.5 * AIR_DENSITY * v * v * aeroCdA(p, trim || aeroHoldTrim(p, v, 1)); }
 
 // Lowest gear (1-based) that keeps the engine below p.gearHoldRpm at a road speed.
 function gearForSpeed(p, v) {
@@ -360,4 +419,4 @@ function gearForSpeed(p, v) {
   return p.ratios.length;
 }
 
-export { G, AIR_DENSITY, SIM_HZ, WEATHER_GRIP, RAD_TO_RPM, F1_2030, classParams, makeCarParams, engineTorque, motorAxleTorque, brakePressureAt, brakePedalDemand, driveForceAt, aeroHoldTrim, aeroClA, aeroCdA, aeroDownforce, aeroDrag, gearForSpeed };
+export { G, AIR_DENSITY, SIM_HZ, RAD_TO_RPM, classParams, makeCarParams, engineTorque, motorAxleTorque, brakePressureAt, brakePedalDemand, driveForceAt, aeroHoldTrim, aeroClA, aeroCdA, aeroDownforce, aeroDrag, gearForSpeed };

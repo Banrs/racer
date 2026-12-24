@@ -6,12 +6,12 @@
 // an octave approximation of multiple scattering and a mixed Henyey-Greenstein phase. Ambient comes from the sky's
 // irradiance probe, aerial perspective from the sky-view LUT.
 //
-// Screen clouds are traced at quarter resolution (one pixel of every 2x2 block of a half-resolution buffer per frame)
-// and resolved into the half-resolution buffer with reprojected history. A cheap panorama of the same layer feeds the
+// Screen clouds resolve into a half-resolution buffer with reprojected history. High marches a checkerboard of
+// samples, Medium one pixel of each 2x2 block, Ultra every sample. A cheap panorama of the same layer feeds the
 // environment probe and the lake's reflection, and is the whole sky on Low. A projected transmittance map gives
 // cloud shadows on the ground.
 import { gpu, texture, uniformBuffer, bindGroup, sampler, computePassPipeline, dispatch2D, fullscreenPipeline, drawFullscreen } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY, WGSL_BLUE_NOISE, blueNoiseView } from './common.js';
+import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY, wgslCatmull5, WGSL_BLUE_NOISE, blueNoiseView } from './common.js';
 import { WGSL_ATMO, WGSL_DOME_UV, WGSL_SUN_AT, WGSL_SKY_RAD } from './atmosphere.js';
 import { saturate } from '../core/math.js';
 import { isSpot, lampOuter, lampAim } from './lights.js';
@@ -24,27 +24,26 @@ const SHAPE_RES = 128, DETAIL_RES = 128, WEATHER_RES = 1024, SHADOW_RES = 256, N
 // deep ones, the light diffused through a thick cloud, are nearly isotropic), and MS_GAIN, the energy of the orders
 // beyond the last (the tail of the series a^o: 1 + a^5 / (1 - a) / (a + a^2 + a^3 + a^4)). The octaves fall off
 // exponentially with depth, but light diffusing through a thick cloud falls off as 1 / depth: DIFFUSE_K = 3/4 (1 - g)
-// of the two-stream (Eddington) diffuse transmission 1 / (1 + 3/4 (1 - g) tau), with g = 0.88 the mean cosine of
+// of the two-stream (Eddington) diffuse transmission 1 / (1 + 3/4 (1 - g) tau), 0.09 with g = 0.88 the mean cosine of
 // the droplet phase below. It keeps the deep body and the base of a cumulus lit by the light that crossed it, and a
-// sunlit face about as bright as a white card (a thick cloud's albedo is near 1).
-const OCTAVES = 5, OCT_A = '0.7', OCT_B = '0.5', OCT_K = '1.0, 0.75, 0.4, 0.18, 0.06', MS_GAIN = '1.3', DIFFUSE_K = '0.09';
+// sunlit face about as bright as a white card (a thick cloud's albedo is near 1). It is set above that value, by eye:
+// at 0.09 the base of a deep cumulus was as white as its top, where a real one is grey.
+const OCTAVES = 5, OCT_A = '0.7', OCT_B = '0.5', OCT_K = '1.0, 0.75, 0.4, 0.18, 0.06', MS_GAIN = '1.3', DIFFUSE_K = '0.16';
 const STORE = () => GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING;
 
 // Uniforms shared by every cloud shader and by the lighting pass.
 const WGSL_CLOUD_U = /* wgsl */`
 struct CloudU {
   layer: vec4f,     // x base altitude (m, world y), y top, z extinction per unit density (1/m), w coverage
-  march: vec4f,     // x primary steps, y light steps, z max path through the layer (m), w mode (0 panorama only, 1 traced)
+  march: vec4f,     // x primary steps, y light steps, z unused, w mode (0 panorama only, 1 traced)
   frame: vec4f,     // xy pixel of each 2x2 block traced this frame, z history weight of a fresh sample, w reset
   dims: vec4f,      // half-resolution buffer size, trace buffer size
   shadow: vec4f,    // xy centre of the cloud-shadow map (world xz at the cloud base), z its size (m), w strength (0 = off)
-  wind: vec4f,      // xy drift of the layer (m), z time (s), w detail drift
+  wind: vec4f,      // xy drift of the layer (m), z unused, w detail drift
   cam: vec4f,       // camera position, w = jitter
-  misc: vec4f,      // x aerial-perspective distance (m), y detail erosion, z ambient scale, w cirrus amount
-  extra: vec4f,     // x trace step (1: every half-resolution pixel each frame, 2: one of each 2x2 block),
-                    // y screen-space contact shadows in the lighting pass (tier flag carried here),
+  misc: vec4f,      // xyz unused, w cirrus amount
+  extra: vec4f,     // x half-res pixels per trace (1, 2 or 4),
                     // z overcast: 0 broken cloud lit by the sun, 1 a closed rain deck lit only from within,
-                    // w ray-traced diffuse light in the GI texture (another tier flag for the lighting pass)
   genus: vec4f,     // how much of each genus the weather holds: x stratocumulus share of the low layer,
                     // y altocumulus, z altostratus, w cirrostratus (cirrus and cirrocumulus: misc.w)
   alts: vec4f,      // world y of the mid sheet (x) and the high one (y)
@@ -236,10 +235,9 @@ const RP = 6360000.0;
 // kilometres: the shape noise is sampled at a scale set by it, and one that varied from cloud to cloud would shear the
 // noise into vertical streaks);
 var<private> gH: f32 = 1500.0;
-// gD: how far in from the edge of the cloud's footprint (m) the point lies, negative outside it; gX, gXb, gG: the
+// gX, gXb, gG: the
 // field's excess over the cut, its smooth part's, and their gradient (per km) there; gT: the height of the cloud's dome over this point (m); gA: the
 // amplitude of its billows (m);
-var<private> gD: f32 = 0.0;
 var<private> gX: f32 = 0.0;
 var<private> gG: f32 = 1.0;
 var<private> gXb: f32 = 0.0;
@@ -261,6 +259,8 @@ var<private> gScT: f32 = 300.0;
 var<private> gE: f32 = -1e4;
 var<private> gS: f32 = -1e4;
 var<private> gZ: f32 = 0.0;
+// gRe: how far (m) erode() moves the surface about its mean
+var<private> gRe: f32 = 120.0;
 // The land under the clouds: x its height, y the altitude below which it hides the sun (the shadow of the peaks at a
 // low sun), z how strongly the relief here lifts air into cloud (0 over the valley, 1 over the high ridges).
 fn terrAt(xz: vec2f) -> vec3f {
@@ -307,9 +307,9 @@ fn weather(xz: vec2f) -> vec2f {
   // field's fine octaves, the fractal outline of the footprint, are a property of the base, where the cloud condenses
   // out of the eddies of the boundary layer below it; raised with the dome they made every 150 m lobe a tower the full
   // depth of the cloud, and every edge a row of teeth. They fade over the lowest few hundred metres (domeDist).
-  let Hr = mix(500.0, 2400.0, smoothstep(0.35, 0.85, w.a));
+  let Hr = mix(420.0, 2180.0, smoothstep(0.33, 0.9, w.a));
   let q = sat(eb / CORE_E);
-  gH = Hr; gHr = Hr; gD = dIn; gX = e; gXb = eb; gG = g;
+  gH = Hr; gHr = Hr; gX = e; gXb = eb; gG = g;
   gT = Hr * q * (2.0 - q);
   gC = max(gT, 250.0);
   // The billows scale with the cloud (a cauliflower is lumps within lumps, the first about a third of the cloud
@@ -318,7 +318,7 @@ fn weather(xz: vec2f) -> vec2f {
   gA = clamp(0.3 * max(gT, 350.0), 40.0, 450.0);
   gSc = 0.0;
   let depth = max(cu.layer.y - cu.layer.x, 1.0);
-  var c = vec2f(smoothstep(0.0, 200.0, dIn), min((max(gT, 300.0) + gA) / depth, 1.0));
+  var c = vec2f(smoothstep(0.0, 200.0, dIn), min((max(gT, 300.0) + gA + 95.0) / depth, 1.0));   // (95: the most erode() grows it)
   // Stratocumulus: closed mesoscale cells (Wood & Hartmann 2006, J. Climate 19), each a lump of cloud thickest in its
   // middle and thinning toward the seams between cells, which open into gaps where the cover is low (from below:
   // darker centres, brighter seams). Cells of about 2 km with smaller ones among them (over land, where the
@@ -338,7 +338,7 @@ fn weather(xz: vec2f) -> vec2f {
     gA = mix(gA, 0.3 * gScT, sc);
     gC = mix(gC, gScT, sc);
     gH = mix(gH, 700.0, sc);
-    c = mix(c, vec2f(smoothstep(seam, seam + 0.06, cell), (gScT + gA) / depth), sc);
+    c = mix(c, vec2f(smoothstep(seam, seam + 0.06, cell), (gScT + gA + 95.0) / depth), sc);
   }
   return c;
 }
@@ -397,41 +397,47 @@ fn domeDist(z: f32) -> f32 {
 // from the ground reaches saturation (about 125 m per degree of dew-point depression, Espy), so their bases lie within
 // some tens of metres of one plane (Stull, Meteorology for Scientists and Engineers, ch. 5; Wallace & Hobbs 2006).
 // The density then rises over the outer ~100 m of the surface, which the detail erosion frays (erode()).
+fn deckSheet(s: vec4f, hf: f32) -> f32 {
+  let fbm = s.g * 0.45 + s.b * 0.35 + s.a * 0.2;
+  return heightProfile(hf - 0.11 * s.g, 0.86) * (0.035 + 0.5 * sat(fbm * 1.6 - 0.35));
+}
 fn baseDensity(xz: vec2f, h: f32, hf: f32, wx: vec2f) -> f32 {
   let over = cu.extra.z;
   if (over == 1.0) {
-    // exact closed deck: the cumulus heaps vanish and only the uneven sheet remains, whose density needs no
-    // weather field or dome; adiabatic() is identically 1 here.
+    // closed deck: the cumulus heaps vanish and only the uneven sheet remains, whose density needs no weather field
+    // or dome (its callers skip weather() and adiabatic() too)
     let q = vec3f(xz.x + cu.wind.x, h, xz.y + cu.wind.y) / SHAPE_TILE;
-    let s = textureSampleLevel(shapeTex, rep, q.xzy, 0.0);
-    let fbm = s.g * 0.45 + s.b * 0.35 + s.a * 0.2;
-    return heightProfile(hf - 0.11 * s.g, 0.86) * (0.035 + 0.5 * sat(fbm * 1.6 - 0.35));
+    return deckSheet(textureSampleLevel(shapeTex, rep, q.xzy, 0.0), hf);
   }
   let z = h - cu.layer.x;
   let dome = domeDist(z);
   gE = min(dome, z);
   gS = gE;
   gZ = sat(z / gC);
-  if (over <= 0.0 && (gE < -gA)) { return 0.0; }
+  gRe = clamp(gC * 0.34, 90.0, 210.0);
+  let grow = 0.45 * gRe;
+  if (over <= 0.0 && gE < -gA - grow) { return 0.0; }
   let fs = mix(clamp(1500.0 / max(gH, 150.0), 1.0, 4.0), 1.0, over);
   let q = vec3f(xz.x + cu.wind.x, h, xz.y + cu.wind.y) * fs / SHAPE_TILE;
   let s = textureSampleLevel(shapeTex, rep, q.xzy, 0.0);
   // billows of ~1 km, 500 m and 250 m (at fs = 1) on the large Perlin-Worley swell; little at the base
   let B = s.r * 0.15 + s.g * 0.3 + s.b * 0.35 + s.a * 0.2;
   let n = clamp(remap(B, 0.37, 0.61, -1.0, 1.0), -1.0, 1.0);
-  let amp = gA * mix(0.15, 1.0, smoothstep(0.0, 0.45, gZ));
-  // (the base: the condensation level, with only a little of the lumps reaching it, +-8 m)
-  gS = min(dome + amp * n, z + (s.g - 0.45) * 18.0);
-  let lumps = sat(gS / 40.0);
+  let amp = gA * mix(0.6, 1.0, smoothstep(0.0, 0.4, gZ));
+  // Pockets of drier air lift the condensation level. A gradual
+  // transition in density keeps a single long step through the fringe
+  // translucent, especially when looking almost along the cloud base.
+  let lift = (s.r - 0.38) * 135.0 + (s.a - 0.5) * 61.0;
+  gS = min(dome + amp * n + grow, z - lift);
+  let shell = sat(gS / clamp(gC * 0.36, 130.0, 300.0));
+  let lumps = shell * (0.4 + 0.6 * shell);
   if (over <= 0.0) { return lumps; }
   // A rain deck is not a slab. It is a continuous sheet of uneven thickness (thin, bright places and heavy, dark
   // ones) whose base rises and falls by a few hundred metres, with the heavier lumps hanging down from it.
-  let fbm = s.g * 0.45 + s.b * 0.35 + s.a * 0.2;
-  let sheet = heightProfile(hf - 0.11 * s.g, 0.86) * (0.035 + 0.5 * sat(fbm * 1.6 - 0.35));
   // Under a closed deck the fair-weather heaps are gone, not showing through it: rain cools the air below the cloud
   // to saturation and the ground no longer heats it, so the boundary layer is stable and no cumulus rise from it (the
   // deck is the stratiform cloud of a widespread, slow ascent, Houze, "Cloud Dynamics", 2014, ch. 6).
-  return max(lumps * (1.0 - over), over * sheet);
+  return max(lumps * (1.0 - over), over * deckSheet(s, hf));
 }`;
 // Needs: cu, noiseTex, rep. The mid sheet's optical depth (also shades the ground through the shadow map).
 const SHEET_TAU = /* wgsl */`
@@ -473,15 +479,30 @@ const DENSITY_DETAIL = /* wgsl */`
 fn erode(b: f32, xz: vec2f, h: f32, hf: f32, dist: f32) -> f32 {
   let q = vec3f(xz.x + cu.wind.x * 1.3, h - cu.wind.w, xz.y + cu.wind.y * 1.3) / DETAIL_TILE;
   let sw = textureSampleLevel(detailTex, rep, q.xzy * 0.37, 0.0).a;
-  let dn = textureSampleLevel(detailTex, rep, q.xzy + (sw - 0.5) * vec3f(0.11, 0.05, 0.11), 0.0).rgb;
-  let f = dn.r * 0.6 + dn.g * 0.25 + dn.b * 0.15;
+  let dn = textureSampleLevel(detailTex, rep, q.xzy + (sw - 0.5) * vec3f(0.17, -0.09, 0.12), 0.0).rgb;
+  var v = dn.r * 0.49 + dn.g * 0.36 + dn.b * 0.15 - 0.5;
+  // Close by, an octave finer still (lumps of 15 to 50 m, swirled by the same gradient): a cloud a kilometre overhead
+  // spans half the sky, and without it its edge is as smooth as a snow patch.
+  let close = 1.0 - smoothstep(3500.0, 9000.0, dist);
+  if (close > 0.0) {
+    let fine = textureSampleLevel(detailTex, rep, q.xzy * 3.7 + (sw - 0.5) * vec3f(0.5, 0.4, -0.3), 0.0).rg;
+    v += close * 0.6 * (fine.r * 0.6 + fine.g * 0.4 - 0.5);
+  }
+  let f = sat(0.5 + 2.35 * v);
   var zc = hf * 4.0;
   if (cu.extra.z != 1.0) { zc = mix(gZ, hf * 4.0, cu.extra.z); }
   let dm = mix(f, 1.0 - f, smoothstep(0.1, 0.5, zc));
   // (a closed rain deck is amorphous: its thin, even sheet would be eaten through to the sky by the erosion that
   // gives a cumulus its edges, so under it only the ragged base keeps a little)
-  let e = cu.misc.y * 1.3 * (1.0 + 0.3 * sat(1.0 - zc * 4.0)) * (1.0 - smoothstep(0.5, 0.95, b)) * dm * (1.0 - smoothstep(30000.0, 60000.0, dist)) * (1.0 - 0.85 * cu.extra.z * sat(1.0 - hf * 3.0) - 0.97 * cu.extra.z * sat(hf * 3.0));
-  return sat(remap(b, e, 1.0, 0.0, 1.0));
+  let e = 0.92 * (1.0 + 0.3 * sat(1.0 - zc * 4.0)) * (1.0 - smoothstep(0.5, 0.95, b)) * dm * (1.0 - smoothstep(30000.0, 60000.0, dist)) * (1.0 - 0.85 * cu.extra.z * sat(1.0 - hf * 3.0) - 0.97 * cu.extra.z * sat(hf * 3.0));
+  let deck = sat(remap(b, e, 1.0, 0.0, 1.0));
+  if (cu.extra.z >= 1.0) { return deck; }
+  // A heap's surface is displaced by the detail, in metres, over a reach that scales with the cloud (gRe; the dome was
+  // grown by its mean in baseDensity, so the cloud keeps its size), and is dense within tens of metres of that
+  // surface. Eaten out of a density that ramps over hundreds of metres, the same detail barely moved the outline.
+  let far = smoothstep(20000.0, 45000.0, dist);
+  let d1 = sat((gS - gRe * mix(dm, 0.45, far)) / (45.0 + 0.004 * dist));
+  return mix(d1 * (0.45 + 0.55 * b), deck, cu.extra.z);
 }`;
 
 // ---- marching ----------------------------------------------------------------------------------------------
@@ -501,22 +522,17 @@ fn shellT(h0: f32, mu: f32, hs: f32) -> f32 {
 // Water-droplet phase function: Jendersie & d'Eon's 2023 fit of Mie scattering for 20 um droplets, a Henyey-Greenstein
 // spike (the diffraction peak that makes the silver lining) blended with a Draine lobe (the broad body and the glory
 // toward the antisolar point). k < 1 flattens both lobes for the higher scattering orders (Wrenninge 2013).
-fn hgCloud(c: f32, g: f32) -> f32 {
-  let g2 = g * g;
-  let x = max(1.0 + g2 - 2.0 * g * c, 1e-4);
-  return (1.0 - g2) / (4.0 * PI * x * sqrt(x));
-}
 fn draine(c: f32, g: f32, a: f32) -> f32 {
   let g2 = g * g;
   let x = max(1.0 + g2 - 2.0 * g * c, 1e-4);
   return (1.0 - g2) * (1.0 + a * c * c) / (4.0 * PI * (1.0 + a * (1.0 + 2.0 * g2) / 3.0) * x * sqrt(x));
 }
-fn cloudPhase(c: f32, k: f32) -> f32 { return mix(hgCloud(c, 0.9946 * k), draine(c, 0.5938 * k, 27.11), 0.4982); }
+fn cloudPhase(c: f32, k: f32) -> f32 { return mix(hg(c, 0.9946 * k), draine(c, 0.5938 * k, 27.11), 0.4982); }
 ${WGSL_SUN_AT}
 ${WGSL_SKY_RAD}
 // Frame constants shared by every pixel in a workgroup: these depend only on the frame's sun, camera altitude,
 // probe and layer heights, never on the pixel's ray.
-var<workgroup> wFC: array<vec4f, 7>;
+var<workgroup> wFC: array<vec4f, 6>;
 fn initFrameConsts(lane: u32) {
   if (lane == 0u) {
     let Ls = au.sunDir.xyz;
@@ -530,8 +546,10 @@ fn initFrameConsts(lane: u32) {
     let topE = sunT * max(Ls.y, 0.0) + skyUp * PI;
     let glow = mix(vec3f(luma(topE)), topE, 0.12) * vec3f(0.86, 1.015, 1.105) / PI;
     wFC[0] = vec4f(ambUp, 0.0); wFC[1] = vec4f(side, 0.0); wFC[2] = vec4f(gnd, 0.0);
-    wFC[3] = vec4f(sunT, 0.0); wFC[4] = vec4f(sunB, 0.0); wFC[5] = vec4f(skyUp, 0.0);
-    wFC[6] = vec4f(glow, 0.0);
+    wFC[3] = vec4f(sunT, 0.0); wFC[4] = vec4f(sunB, 0.0);
+    // The low rain deck returns some of the upward spill beyond the immediate
+    // pool of floodlights. The varying depth of the deck still modulates it.
+    wFC[5] = vec4f(glow + vec3f(0.45, 0.615, 0.89) * au.sunDir.w, 0.0);
   }
   workgroupBarrier();
 }
@@ -549,24 +567,12 @@ fn initFrameConsts(lane: u32) {
 fn lightOD(p: vec3f, L: vec3f, n: i32, fine: bool, dist: f32, jit: f32) -> f32 {
   var od = 0.0; var t = 0.0; var seg = 18.0;
   let grow = pow(222.0, 1.0 / f32(n));          // (n steps reach about 4 km)
-  if (cu.extra.z == 1.0) {
-    // closed deck: the sheet's optical depth needs no weather field (the deck has no cumulus heaps or edges)
-    for (var i = 0; i < n; i++) {
-      let q = p + L * (t + seg * (0.15 + 0.7 * jit));
-      if (q.y > cu.layer.y || q.y < cu.layer.x) { break; }
-      let hf = (q.y - cu.layer.x) / (cu.layer.y - cu.layer.x);
-      var d = baseDensity(q.xz, q.y, hf, vec2f(0.0));
-      if (fine && d > 0.0 && t < 250.0) { d = erode(d, q.xz, q.y, hf, dist); }
-      od += d * seg;
-      t += seg; seg *= grow;
-    }
-    return od;
-  }
   for (var i = 0; i < n; i++) {
     let q = p + L * (t + seg * (0.15 + 0.7 * jit));
     if (q.y > cu.layer.y || q.y < cu.layer.x) { break; }
     let hf = (q.y - cu.layer.x) / (cu.layer.y - cu.layer.x);
-    let wq = weather(q.xz);
+    var wq = vec2f(0.0);
+    if (cu.extra.z < 1.0) { wq = weather(q.xz); }   // (a closed deck has no weather field)
     var d = 0.0;
     if (seg < 240.0 || cu.extra.z > 0.0) {
       d = baseDensity(q.xz, q.y, hf, wq);
@@ -576,7 +582,7 @@ fn lightOD(p: vec3f, L: vec3f, n: i32, fine: bool, dist: f32, jit: f32) -> f32 {
       let z = q.y - cu.layer.x;
       d = sat(0.5 + min(domeDist(z), z) / (0.7 * seg));
     }
-    d *= adiabatic(q.y, wq);
+    if (cu.extra.z < 1.0) { d *= adiabatic(q.y, wq); }
     od += d * seg;
     t += seg; seg *= grow;
   }
@@ -617,16 +623,16 @@ fn highSheet(rd: vec3f, ambUp: vec3f, ambX: vec3f) -> vec4f {
   // cirrus: the streaks run along a direction that wanders over the sky (Perlin fbm stretched across it, at a level
   // of the mip chain that matches the footprint of a pixel so the far sheet does not shimmer)
   var aci = 0.0;
-  let cover = smoothstep(0.45, 0.7, pm.r) * cu.misc.w;
+  let cover = smoothstep(0.385, 0.67, pm.r) * cu.misc.w;
   if (cover > 0.001) {
-    let ang = 0.6 + (pm.r - 0.5) * 2.0;
+    let ang = 0.6 + (pm.r - 0.5) * 0.52;
     let w = vec2f(cos(ang), sin(ang));
     let q = wp / 26000.0;
-    let p = vec2f(dot(q, w), dot(q, vec2f(-w.y, w.x)) * 4.0);
+    let p = vec2f(dot(q, w), dot(q, vec2f(-w.y, w.x)) * 3.6 + 0.084 * pm.a);
     let lv = log2(max(t * 0.0018 / 25.0, 1.0));
     let a = textureSampleLevel(noiseTex, rep, p, lv).r;
     let b = textureSampleLevel(noiseTex, rep, p * vec2f(2.3, 1.7) + vec2f(0.31, 0.77), lv + 0.5).r;
-    aci = smoothstep(0.56, 0.8, a * 0.65 + b * 0.35) * cover * 0.55;
+    aci = smoothstep(0.44, 0.73, a * 0.65 + b * 0.35) * cover * 0.49;
   }
   // cirrocumulus: rippled grains a few tens of metres across where the cirrus patches thin out (at a distance, where a
   // pixel covers many grains, their mean)
@@ -645,10 +651,10 @@ fn highSheet(rd: vec3f, ambUp: vec3f, ambX: vec3f) -> vec4f {
   let L = au.sunDir.xyz;
   let c = dot(rd, L);
   let sun = sunAtAlt(cu.alts.y);
-  var col = sun * (0.03 + 0.5 * hgCloud(c, 0.75)) * mix(1.0, 0.7, alpha) + ambUp * 0.6 + ambX;
+  var col = sun * (0.03 + 0.5 * hg(c, 0.75)) * mix(1.0, 0.7, alpha) + ambUp * 0.6 + ambX;
   // 22-degree halo: a sharp, faintly red inner edge and a diffuse outer skirt, in the veil only
   let th = acos(clamp(c, -1.0, 1.0));
-  let halo = exp(-pow((th - 0.384) / 0.007, 2.0)) * vec3f(1.0, 0.9, 0.8) + 0.35 * exp(-pow((th - 0.405) / 0.03, 2.0));
+  let halo = exp(-sq((th - 0.384) / 0.007)) * vec3f(1.0, 0.9, 0.8) + 0.35 * exp(-sq((th - 0.405) / 0.03));
   col += sun * 0.12 * halo * (acs / alpha);
   alpha *= exp(-t / 160000.0) * smoothstep(0.0, 0.05, rd.y);
   return vec4f(col * alpha, alpha);
@@ -674,13 +680,36 @@ fn lampE(p: vec3f) -> vec3f {
   let q = dot(d, d) + cu.lamp.w * cu.lamp.w;
   return cu.lampF.rgb * (max(d.y, 0.0) / (PI * q * sqrt(q)));
 }
+// The mean of exp(-h / H) along a straight path between the heights a and b (km).
+fn expMean(a: f32, b: f32, H: f32) -> f32 {
+  let k = (b - a) / H;
+  let e = exp(-a / H);
+  if (abs(k) < 1e-2) { return e * (1.0 - 0.5 * k); }
+  return e * (1.0 - exp(-k)) / k;
+}
+// Transmittance of the air between the camera and a cloud t metres along rd: the sky model's own medium (mediumAt), so
+// a far cloud loses its blue before its red and melts into the sky drawn behind it. Two chords follow the curved
+// planet, which keeps a ray near the horizon longer in the low haze than one chord would.
+fn airTrans(rd: vec3f, t: f32) -> vec3f {
+  let bR = exp(-au.p0.w / 8.0); let bM = exp(-au.p0.w / 1.2);
+  var od = vec3f(0.0);
+  var a = max(cu.cam.y * 0.001, 0.0);
+  for (var i = 1; i <= 2; i++) {
+    let s = t * 0.5 * f32(i);
+    let b = max((cu.cam.y + rd.y * s + s * s / (2.0 * RP)) * 0.001, 0.0);
+    let dM = bM * expMean(a, b, 1.2) + au.p0.y * expMean(a, b, au.p0.z);
+    od += RAY_S * (bR * expMean(a, b, 8.0)) + vec3f((MIE_S + MIE_A) * dM);
+    a = b;
+  }
+  return exp(-od * (t * 0.0005));
+}
 // col: premultiplied radiance and transmittance; front: where the cloud starts; ap: the sky's light added in front
 // of the cloud by the air (aerial perspective), which a cloud's shadow on that air can take away
 struct CloudHit { col: vec4f, front: f32, ap: vec3f }
 // rd: unit view ray; n: primary steps; ls: light steps; jit: 0..1 start offset; ljit: 0..1 offset of the light
-// march's samples within their steps (a sequence of its own: see trace); full: use detail erosion
+// march's samples within their steps (a sequence of its own: see trace)
 // tMax: where the ray meets the land (a mountain reaching into the layer hides what lies behind it)
-fn marchClouds(rd: vec3f, n: i32, ls: i32, jit: f32, ljit: f32, full: bool, tMax: f32) -> CloudHit {
+fn marchClouds(rd: vec3f, n: i32, ls: i32, jit: f32, ljit: f32, tMax: f32) -> CloudHit {
   var hit: CloudHit; hit.col = vec4f(0.0, 0.0, 0.0, 1.0); hit.front = 1e9; hit.ap = vec3f(0.0);
   let h0 = cu.cam.y; let mu = rd.y;
   let hb = cu.layer.x; let ht = cu.layer.y;
@@ -714,7 +743,7 @@ fn marchClouds(rd: vec3f, n: i32, ls: i32, jit: f32, ljit: f32, full: bool, tMax
   // the top comes out underneath. No beam of the sun survives, so the sun term loses its colour and its lobe too.
   var glow = vec3f(0.0); var deckAir = vec3f(0.0);
   if (over > 0.0) {
-    glow = wFC[6].xyz;              // (water cloud is faintly blue-grey from below)
+    glow = wFC[5].xyz;              // (water cloud is faintly blue-grey from below)
     // The air under the deck is lit by the deck alone, so the sky toward the horizon is that air and not the clear
     // sky: under a uniform overcast the horizon has about a third of the zenith's luminance (the CIE standard
     // overcast sky, L = Lz (1 + 2 sin(elevation)) / 3; Moon & Spencer 1942). Lz from the irradiance probe, which holds
@@ -732,7 +761,7 @@ fn marchClouds(rd: vec3f, n: i32, ls: i32, jit: f32, ljit: f32, full: bool, tMax
   if (h0 < hb) { t0 = shellT(h0, mu, hb); }
   var t1 = shellT(h0, mu, ht);
   if (t0 < 0.0 || t1 < 0.0 || t0 > 150000.0) { hit.col = select(vec4f(ci.rgb, 1.0 - ci.a), miss, tMax > 1e8); return hit; }
-  t1 = min(min(t1, t0 + cu.march.z), tMax);
+  t1 = min(min(t1, t0 + 60000.0), tMax);
   if (t1 <= t0) { hit.col = vec4f(ci.rgb, 1.0 - ci.a); return hit; }
   let cosT = dot(rd, L);
   // scattering orders as octaves (Wrenninge 2013): each keeps a share of the energy (a), sees a thinner cloud toward
@@ -745,10 +774,10 @@ fn marchClouds(rd: vec3f, n: i32, ls: i32, jit: f32, ljit: f32, full: bool, tMax
   // Ambient: in-scattered light of the sky above (isotropic: half the radiance of the hemisphere it fills) toward the
   // tops, and of the sunlit land below toward the base.
   // (the land's light: the sun's part, shaded under the cloud, gndSun below, and the sky's)
-  let gndS = vec3f(0.11) * sunB * max(Ls.y, 0.0) / PI * 0.5 * cu.misc.z;
+  let gndS = vec3f(0.11) * sunB * max(Ls.y, 0.0) / PI * 0.5;
   var gshade = -1.0;
-  var ambT = ambUp * 0.5 * cu.misc.z; var ambB = vec3f(0.11) * ambUp * 0.5 * cu.misc.z;
-  var ambS = side * cu.misc.z;
+  var ambT = ambUp * 0.5; var ambB = vec3f(0.11) * ambUp * 0.5;
+  var ambS = side;
   let keep = 1.0 - over;
   ambB *= keep; ambT *= keep; ambS *= keep;
   // the dark, sugar-like edges of a cloud seen with the sun behind the viewer (in-scatter probability, below)
@@ -781,28 +810,23 @@ fn marchClouds(rd: vec3f, n: i32, ls: i32, jit: f32, ljit: f32, full: bool, tMax
     // (what baseDensity found here, before lightOD's own calls overwrite it)
     var sIn = 0.0; var zIn = 0.0; var topIn = 0.0; var hIn = 0.0;
     gE = -1e4;
-    if (over == 1.0) {
-      // exact closed deck: sheet density only, no weather field, base warp or dome
-      if (hf > 0.0 && hf < 1.0) {
-        lod = baseDensity(xz, h, hf, vec2f(0.0));
-        dens = lod;
-        if (full && dens > 0.0) { dens = erode(dens, xz, h, hf, ts); }
-      }
-    } else {
+    // (a closed deck: sheet density only, no weather field, base warp or dome)
+    var wx = vec2f(0.0);
+    if (over < 1.0) {
       var wxz = xz;
       if (h > hb && h < hb + 600.0) {
         let wq = (xz + cu.wind.xy * 1.15) / 12000.0;
         let wn = vec2f(textureSampleLevel(noiseTex, rep, wq + vec2f(0.31, 0.47), 3.0).r, textureSampleLevel(noiseTex, rep, wq.yx + vec2f(0.73, 0.19), 3.0).r) - 0.5;
         wxz += wn * 300.0 * (1.0 - (h - hb) / 600.0);
       }
-      let wx = weather(wxz);
-      if (hf > 0.0 && hf < 1.0 && (hf <= wx.y || over > 0.0)) {
-        lod = baseDensity(xz, h, hf, wx);
-        dens = lod;
-        sIn = gS; zIn = gZ; topIn = mix(gTz, gScT, gSc); hIn = gAh;
-        if (full && dens > 0.0) { dens = erode(dens, xz, h, hf, ts); }
-        dens *= adiabatic(h, wx);
-      }
+      wx = weather(wxz);
+    }
+    if (hf > 0.0 && hf < 1.0 && (hf <= wx.y || over > 0.0)) {
+      lod = baseDensity(xz, h, hf, wx);
+      dens = lod;
+      sIn = gS; zIn = gZ; topIn = mix(gTz, gScT, gSc); hIn = gAh;
+      if (dens > 0.0) { dens = erode(dens, xz, h, hf, ts); }
+      if (over < 1.0) { dens *= adiabatic(h, wx); }
     }
     if (dens > 0.0) {
       let sig = dens * cu.layer.z;
@@ -811,21 +835,21 @@ fn marchClouds(rd: vec3f, n: i32, ls: i32, jit: f32, ljit: f32, full: bool, tMax
       // in the comparison above (Apple, SwiftShader), and the NaN then lived on through the sky probe.
       var S = vec3f(0.0);
       if (over < 0.999) {
-        let od = lightOD(vec3f(xz.x, h, xz.y), L, ls, full, ts, ljit) * cu.layer.z;
+        let od = lightOD(vec3f(xz.x, h, xz.y), L, ls, true, ts, ljit) * cu.layer.z;
         // Light energy = direct (the transmitted single scattering, plus the multiple scattering) + ambient (Nubis
         // 2022). Light scattered more than once needs a cloud around the point to have scattered in, so those orders
         // are weighted by the dimensional profile, how far into a cloud the point lies (0 on its outskirts): a thin
         // edge keeps only its single scattering, bright with the sun behind it (the silver lining) and dim beside it,
         // instead of every cloud wearing a glowing outline.
-        let msV = sat(0.35 + sIn / 150.0);
+        let msV = sat(0.12 + sIn / 200.0);
         var msHi = 0.0;
         for (var o = 1; o < ${OCTAVES}; o++) { msHi += ph[o] * exp(-pow(${OCT_B}, f32(o)) * od); }
         let diffuse = 1.0 / (PI * (1.0 + ${DIFFUSE_K} * od));
-        let direct = ph[0] * exp(-od) + msV * max(msHi * ${MS_GAIN}, diffuse);
+        let direct = ph[0] * exp(-od) + msV * max(msHi * ${MS_GAIN}, diffuse * 0.85);
         // in-scatter probability (Schneider 2017): light scattered toward the eye needs cloud around the point to
         // come from, so the thin edges and the very base are darker than the body (seen from the sunny side)
         let depthP = 0.05 + pow(lod, remap(zIn, 0.3, 0.85, 0.5, 2.0));
-        let vertP = pow(remap(zIn, 0.07, 0.14, 0.1, 1.0), 0.8);
+        let vertP = 0.26 + 0.74 * smoothstep(0.0, 0.34, zIn);
         let inP = mix(1.0, sat(depthP * vertP * 1.6), powderK);
         let sunC = mix(sunB, sunT, hf) * (1.0 - over);
         // Ambient: the sky's and the land's light, multiply scattered. A cloud scatters without absorbing, so in a
@@ -879,7 +903,7 @@ fn marchClouds(rd: vec3f, n: i32, ls: i32, jit: f32, ljit: f32, full: bool, tMax
       // (the last few per cent: the cloud beyond is taken as bright as here and closes the pixel, rather than marched
       // on through a thin rain deck for a light it can barely change)
       if (T < 0.03) { acc += T * S; apSum += ts * T; apW += T; T = 0.0; break; }
-    } else if (gE < -gA - 2.0 * dt || over > 0.0) {
+    } else if (gE < -gA - 0.45 * gRe - 2.0 * dt || over > 0.0) {
       // (the next step is doubled over clear air, well outside every cloud's envelope and its billows, or in a closed
       // deck, which has no edges; its sample is jittered over its whole length like any other's)
       stretch = 2.0;
@@ -887,11 +911,20 @@ fn marchClouds(rd: vec3f, n: i32, ls: i32, jit: f32, ljit: f32, full: bool, tMax
     t += dt;
   }
   if (apW > 0.0) {
-    let fade = exp(-(apSum / apW) / cu.misc.x);
-    if (over == 1.0) {
-      hit.ap = deckAir * (1.0 - T) * (1.0 - fade);
-    } else {
-      hit.ap = mix(skyRad(rd), deckAir, over) * (1.0 - T) * (1.0 - fade);
+    let dist = apSum / apW;
+    let grey = exp(-dist / 19900.0);              // (the thick air under a closed deck)
+    var fade = vec3f(grey);
+    hit.ap = deckAir * ((1.0 - T) * (1.0 - grey));
+    if (over < 1.0) {
+      let air = airTrans(rd, dist);
+      // The sky's radiance is the light of all the air along the ray, so the air in front of the cloud gives its share
+      // of the whole path's scattering. With the sun at the horizon that air stands in the dusk while the air above
+      // still glows, and only its own opacity counts.
+      let whole = vec3f(1.0) - transLut(transTex, lin, RG + au.p0.x, mu);
+      let part = (vec3f(1.0) - air) / max(whole, vec3f(1e-3));
+      let share = mix(vec3f(1.0) - air, min(part, vec3f(1.0)), smoothstep(0.0, 0.15, Ls.y));
+      fade = mix(air, fade, over);
+      hit.ap = mix(skyRad(rd) * share * (1.0 - T), hit.ap, over);
     }
     acc = acc * fade + hit.ap;
   }
@@ -913,6 +946,21 @@ const BINDS_MARCH = (first) => /* wgsl */`
 @group(0) @binding(${first + 9}) var rep: sampler;
 `;
 
+// One coordinate mapping for the trace and its temporal reconstruction.
+// On High, adjacent rows use opposite phases to put a fresh sample above,
+// below and to either side of a skipped pixel. Replicate the last sample
+// when the half-resolution target has an odd width or height.
+const CLOUD_PATTERN = /* wgsl */`
+fn traceStep() -> vec2u {
+  let d = u32(cu.extra.x);
+  return vec2u(min(d, 2u), max(1u, d / 2u));
+}
+fn tracePixel(tile: vec2u) -> vec2u {
+  var phase = vec2u(cu.frame.xy);
+  if (cu.extra.x == 2.0) { phase.x ^= tile.y & 1u; }
+  return min(tile * traceStep() + phase, vec2u(cu.dims.xy) - 1u);
+}`;
+
 const TRACE_CS = /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COMMON}
@@ -932,6 +980,7 @@ ${DENSITY_BASE}
 ${SHEET_TAU}
 ${DENSITY_DETAIL}
 ${WGSL_VIEW_RAY}
+${CLOUD_PATTERN}
 ${WGSL_CLOUD_SHADOW}
 ${WGSL_HAZE_SIGMA}
 ${MARCH}
@@ -940,42 +989,46 @@ ${MARCH}
 // pass takes the sun's share of the aerial perspective (and of the sky's light from below the clouds) down by it,
 // so beams of light and shadow fan out from the gaps in the layer, as in a unified participating-media model
 // (Bauer 2019): the same cloud field lights the clouds, shades the ground and shades the air.
+// The ridges shade the air as well: with a low sun the valley's haze lies in their shadow while the haze above still
+// glows. The froxel grid takes that shade back over its own depth, 600 m (volumetrics.js, shade), and this the rest.
+// The term fades out while a deck closes, whose own light then fills the air.
+const SHAFT_DECK = 0.3;
 fn shaftVis(rd: vec3f, tEnd: f32, jit: f32) -> f32 {
-  if (cu.shadow.w <= 0.0 || cu.extra.z > 0.0 || tEnd <= 1.0) { return 1.0; }
+  if (cu.shadow.w <= 0.0 || cu.extra.z >= SHAFT_DECK || tEnd <= 1.0) { return 1.0; }
+  let low = sat((view.sunDir.y + 0.01) * 25.0);     // (as the clouds' own shadow comes on: Clouds.prepare)
+  let vz = dot(rd, view.camFwd.xyz);
   var sv = 0.0; var sw = 0.0; var tp = 0.0;
   for (var i = 0; i < 20; i++) {
     let f = (f32(i) + jit) / 20.0;
     let t = tEnd * f * f;
     let p = cu.cam.xyz + rd * t;
     let w = exp(-max(p.y - view.fog.z, 0.0) / ${HAZE2_H}) * (t - tp);
-    sv += cloudShadow(p) * w; sw += w; tp = t;
+    var lit = cloudShadow(p);
+    if (vz * t > 600.0) {
+      let line = terrAt(p.xz).y;                    // (a little under it still counts as lit: the map is coarse)
+      lit *= mix(1.0, smoothstep(line - 90.0, line - 10.0, p.y), low);
+    }
+    sv += lit * w; sw += w; tp = t;
   }
-  return sv / max(sw, 1e-6);
+  let open = 1.0 - cu.extra.z;                      // (cloudShadow() dims all of it by this)
+  return mix(min(sv / max(sw * open, 1e-6), 1.0), 1.0, smoothstep(0.0, SHAFT_DECK, cu.extra.z));
 }
 // The haze over a floodlit venue at night: the light the venue sends up, scattered toward the eye by the same mist
 // the lighting pass fogs the land with (applyFog's medium), with the haze's own phase function, out to 6 km.
 fn lampHaze(rd: vec3f, tEnd: f32, jit: f32) -> vec3f {
   if (cu.lampF.w <= 0.0 || tEnd <= 1.0) { return vec3f(0.0); }
-  let g = au.p1.y; let g2 = g * g;
-  let hgK = (1.0 - g2) / (4.0 * PI);
   let ld = cu.lamp.w * cu.lamp.w;
-  let invFogY = 1.0 / view.fog.y;
-  let invHazeH = 1.0 / ${HAZE2_H};
   var L = vec3f(0.0); var tp = 0.0;
   for (var i = 0; i < 8; i++) {
     let f = (f32(i) + jit) / 8.0;
     let t = tEnd * f * f;
     let p = cu.cam.xyz + rd * t;
-    let y0 = max(p.y - view.fog.z, -200.0);
-    let sig = view.fog.x * (exp(-y0 * invFogY) + ${HAZE2_K} * exp(-y0 * invHazeH));
     let dv = cu.lamp.xyz - p;
-    let c = dot(dv * inverseSqrt(dot(dv, dv)), rd);
-    let x = max(1.0 + g2 - 2.0 * g * c, 1e-4);
-    let ph = hgK / (x * sqrt(x));
+    let ph = hg(dot(dv * inverseSqrt(dot(dv, dv)), rd), au.p1.y);
     let dl = p - cu.lamp.xyz;
     let q = dot(dl, dl) + ld;
     let le = max(dl.y, 0.0) / (PI * q * sqrt(q));
-    L += cu.lampF.rgb * (sig * ph * le * (t - tp));
+    L += cu.lampF.rgb * (hazeSigma(p.y) * ph * le * (t - tp));
     tp = t;
   }
   return L;
@@ -986,7 +1039,7 @@ fn lampHaze(rd: vec3f, tEnd: f32, jit: f32) -> vec3f {
   // each frame a different point of the half-resolution pixel (R2 sequence), so the resolve's history integrates the
   // pixel's footprint: anti-aliased cloud edges, where a fixed centre ray left stair-steps after the upsample
   let sub = fract(vec2f(0.7548777, 0.5698403) * (view.camUp.w % 4096.0)) - 0.5;
-  let hp = vec2f(id.xy) * cu.extra.x + cu.frame.xy;
+  let hp = vec2f(tracePixel(id.xy));
   let uv = (hp + 0.5 + sub) / cu.dims.xy;
   let rd = normalize(viewRayUV(uv, vec2f(0.0)));
   // At quarter resolution an interleaved gradient's lattice is visible in
@@ -1012,7 +1065,7 @@ fn lampHaze(rd: vec3f, tEnd: f32, jit: f32) -> vec3f {
   // for distant ridges), so skip marchClouds & lampHaze completely, and skip shaftVis too within 250 m.
   if (kind < 0.25) {
     var vis0 = 1.0;
-    if (cu.extra.z <= 0.0 && cu.shadow.w > 0.0 && tSurf >= 250.0) {
+    if (cu.extra.z < SHAFT_DECK && cu.shadow.w > 0.0 && tSurf >= 250.0) {
       var tEnd0 = min(tSurf, 40000.0);
       if (cu.cam.y < cu.layer.x && rd.y > 0.0) { tEnd0 = min(tEnd0, max(shellT(cu.cam.y, rd.y, cu.layer.x), 0.0)); }
       vis0 = shaftVis(rd, tEnd0, fract(jit + 0.5));
@@ -1021,16 +1074,16 @@ fn lampHaze(rd: vec3f, tEnd: f32, jit: f32) -> vec3f {
     textureStore(outDepth, id.xy, vec4f(60000.0, vis0, 0.0, 1.0));
     return;
   }
-  let h = marchClouds(rd, i32(cu.march.x), i32(cu.march.y), jit, ljit, true, tSurf);
+  let h = marchClouds(rd, i32(cu.march.x), i32(cu.march.y), jit, ljit, tSurf);
   // the air the ray crosses below the layer: to the surface it meets, else to the cloud base (or the horizon)
   var tEnd = min(tSurf, 40000.0);
   if (cu.cam.y < cu.layer.x && rd.y > 0.0) { tEnd = min(tEnd, max(shellT(cu.cam.y, rd.y, cu.layer.x), 0.0)); }
   var vis = 1.0;
-  if (cu.extra.z <= 0.0 && cu.shadow.w > 0.0) { vis = shaftVis(rd, min(tEnd, 40000.0), fract(jit + 0.5)); }
+  if (cu.extra.z < SHAFT_DECK && cu.shadow.w > 0.0) { vis = shaftVis(rd, min(tEnd, 40000.0), fract(jit + 0.5)); }
   // the air between the eye and a cloud stands in that cloud's shadow when the sun is behind it: no glow of the
   // sun's forward lobe over the dark side of a cloud
   let col = vec4f(h.col.rgb - h.ap * (1.0 - vis) * shaftShare(rd, au.sunDir.xyz) + lampHaze(rd, min(tEnd, 6000.0), jit), h.col.a);
-  textureStore(outColor, id.xy, finite4(col, vec4f(0.0, 0.0, 0.0, 1.0)));
+  textureStore(outColor, id.xy, half4(col, vec4f(0.0, 0.0, 0.0, 1.0)));
   textureStore(outDepth, id.xy, vec4f(min(h.front * 0.001, 60000.0), vis, kind, 1.0));
 }`;
 
@@ -1048,34 +1101,17 @@ ${WGSL_CLOUD_U}
 @group(0) @binding(7) var outColor: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(8) var outDepth: texture_storage_2d<rgba16float, write>;
 ${WGSL_VIEW_RAY}
-// The history at uv, Catmull-Rom filtered in five bilinear taps (Jimenez 2016, Filmic SMAA): resampled bilinearly
-// every frame of a moving camera, the history blurred a little more each time, and the clouds went soft and smeared.
-fn histCR(uv: vec2f) -> vec4f {
-  let sz = vec2f(textureDimensions(histColor));
-  let sp = uv * sz; let tc = floor(sp - 0.5) + 0.5; let f = sp - tc;
-  let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
-  let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
-  let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
-  let w3 = f * f * (-0.5 + 0.5 * f);
-  let w12 = w1 + w2;
-  let t0 = (tc - 1.0) / sz; let t3 = (tc + 2.0) / sz; let t12 = (tc + w2 / w12) / sz;
-  let c = textureSampleLevel(histColor, lin, vec2f(t12.x, t0.y), 0.0) * (w12.x * w0.y)
-    + textureSampleLevel(histColor, lin, vec2f(t0.x, t12.y), 0.0) * (w0.x * w12.y)
-    + textureSampleLevel(histColor, lin, t12, 0.0) * (w12.x * w12.y)
-    + textureSampleLevel(histColor, lin, vec2f(t3.x, t12.y), 0.0) * (w3.x * w12.y)
-    + textureSampleLevel(histColor, lin, vec2f(t12.x, t3.y), 0.0) * (w12.x * w3.y);
-  let ws = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
-  return max(c / ws, vec4f(0.0));
-}
+${CLOUD_PATTERN}
+${wgslCatmull5('histCR', 'vec4f', (uv) => `textureSampleLevel(histColor, lin, ${uv}, 0.0)`)}
 @compute @workgroup_size(8, 8) fn resolve(@builtin(global_invocation_id) id: vec3u) {
   let dims = cu.dims.xy;
   if (f32(id.x) >= dims.x || f32(id.y) >= dims.y) { return; }
   let uv = (vec2f(id.xy) + 0.5) / dims;
   let dir = viewRayUV(uv, vec2f(0.0));
   let tmax = vec2i(cu.dims.zw) - 1;
-  let step = u32(cu.extra.x);
-  let tp = min(vec2i(id.xy / step), tmax);
-  let isNew = all(vec2f(id.xy % step) == cu.frame.xy);
+  let tile = id.xy / traceStep();
+  let tp = vec2i(tile);
+  let isNew = all(tracePixel(tile) == id.xy);
   // The traced neighbourhood: every sample (the box the history is clamped to), the sky's samples alone, and the
   // range of the shaft term (captures center cd/cur once without redundant textureLoads).
   var mn = vec4f(1e9); var mx = vec4f(-1e9);
@@ -1092,6 +1128,13 @@ fn histCR(uv: vec2f) -> vec4f {
     vmn = min(vmn, k.g); vmx = max(vmx, k.g);
     if (k.b > 0.75) { let w = 1.0 / f32(1 + i * i + j * j); smn = min(smn, c); smx = max(smx, c); ssum += c * w; sw += w; s1 += c; s2 += c * c; sn += 1.0; }
   } }
+  // A 3x3 footprint containing only solid ground, without any shaft
+  // shadow, never reads sky colour. Leave no stale history for disocclusion.
+  if (cd.b == 0.0 && sn == 0.0 && vmn == 1.0 && mx.a == mn.a && all(mx.rgb == vec3f(0.0))) {
+    textureStore(outColor, id.xy, vec4f(0.0, 0.0, 0.0, 1.0));
+    textureStore(outDepth, id.xy, vec4f(60000.0, 1.0, 0.0, 1.0));
+    return;
+  }
   // Reprojection: a cloud from where it stands (its front, traced: km), the sky beyond it from infinity.
   let fr = cd.r;
   var pc = view.prevViewProjNJ * vec4f(dir, 0.0);
@@ -1109,7 +1152,7 @@ fn histCR(uv: vec2f) -> vec4f {
     let sigma = select(2.2, 1.25, isNew);
     let lo = max(mn, mu - sigma * sd); let hi = min(mx, mu + sigma * sd);
     let pad = (hi - lo) * 0.1 + vec4f(vec3f(0.01), 0.005) * vec4f(vec3f(max(hi.r + hi.g + hi.b, 1.0)), 1.0);
-    let raw = histCR(puv);
+    let raw = histCR(puv, vec2f(textureDimensions(histColor)));
     let hist = clamp(raw, lo - pad, hi + pad);
     let hN = textureLoad(histDepth, clamp(vec2i(puv * dims), vec2i(0), vec2i(dims) - 1), 0);
     let hd = hN.r;
@@ -1143,7 +1186,7 @@ fn histCR(uv: vec2f) -> vec4f {
     oc = select(textureSampleLevel(traceColor, lin, suv, 0.0), cur, skyLike);
     od = cd.r; ov = cd.g;
   }
-  textureStore(outColor, id.xy, finite4(oc, vec4f(0.0, 0.0, 0.0, 1.0)));
+  textureStore(outColor, id.xy, half4(oc, vec4f(0.0, 0.0, 0.0, 1.0)));
   // (b: 1 where this holds the sky's clouds; a: the draws in its history)
   textureStore(outDepth, id.xy, finite4(vec4f(od, ov, select(0.0, 1.0, skyLike), on), vec4f(60.0, 1.0, 0.0, 1.0)));
 }`;
@@ -1176,10 +1219,10 @@ ${MARCH}
   let uv = (vec2f(id.xy) + 0.5) / vec2f(size);
   let rd = domeDir(uv);
   let jit = fract(ign(vec2f(id.xy), cu.cam.w * 64.0) + 0.5);
-  let h = marchClouds(rd, 26, 3, jit, fract(jit * 0.7548777 + 0.37), true, 1e9);
+  let h = marchClouds(rd, 26, 3, jit, fract(jit * 0.7548777 + 0.37), 1e9);
   var c = h.col;
   if (cu.frame.w < 0.5) { c = mix(textureLoad(domeHist, id.xy, 0), c, select(0.5, 0.25, full)); }
-  textureStore(domeOut, id.xy, finite4(c, vec4f(0.0, 0.0, 0.0, 1.0)));
+  textureStore(domeOut, id.xy, half4(c, vec4f(0.0, 0.0, 0.0, 1.0)));
 }`;
 
 const SHADOW_CS = /* wgsl */`
@@ -1209,21 +1252,15 @@ ${SHEET_TAU}
   let N = 10;
   let ds = len / f32(N);
   var od = 0.0;
-  if (cu.extra.z == 1.0) {
-    for (var i = 0; i < N; i++) {
-      let s = (f32(i) + 0.5) * ds;
-      let h = cu.layer.x + Ly * s;
-      let xz = q + L.xz / max(length(L.xz), 1e-4) * sqrt(max(1.0 - Ly * Ly, 0.0)) * s;
-      od += baseDensity(xz, h, (h - cu.layer.x) / (cu.layer.y - cu.layer.x), vec2f(0.0)) * ds;
-    }
-  } else {
-    for (var i = 0; i < N; i++) {
-      let s = (f32(i) + 0.5) * ds;
-      let h = cu.layer.x + Ly * s;
-      let xz = q + L.xz / max(length(L.xz), 1e-4) * sqrt(max(1.0 - Ly * Ly, 0.0)) * s;
-      let wq = weather(xz);
-      od += baseDensity(xz, h, (h - cu.layer.x) / (cu.layer.y - cu.layer.x), wq) * adiabatic(h, wq) * ds;
-    }
+  for (var i = 0; i < N; i++) {
+    let s = (f32(i) + 0.5) * ds;
+    let h = cu.layer.x + Ly * s;
+    let xz = q + L.xz / max(length(L.xz), 1e-4) * sqrt(max(1.0 - Ly * Ly, 0.0)) * s;
+    var wq = vec2f(0.0);
+    if (cu.extra.z < 1.0) { wq = weather(xz); }
+    var d = baseDensity(xz, h, (h - cu.layer.x) / (cu.layer.y - cu.layer.x), wq);
+    if (cu.extra.z < 1.0) { d *= adiabatic(h, wq); }
+    od += d * ds;
   }
   // and the mid sheet, where the sun's ray from this point crosses it (most of its light scattered out of the beam)
   let tm = midTau(q + L.xz / Ly * (cu.alts.x - cu.layer.x), 0.0);
@@ -1260,9 +1297,9 @@ fn hAt(uv: vec2f, lv: f32) -> f32 { return textureSampleLevel(farPyr, lin, uv, l
 }`;
 
 const QUALITY = {
-  // steps, light steps, history weight of a fresh sample, trace step (2: a quarter of the pixels per frame)
-  medium: [40, 4, 0.4, 2],
-  high: [64, 6, 0.2, 1],
+  // steps, light steps, history weight of a fresh sample, half-res pixels per trace
+  medium: [40, 4, 0.4, 4],
+  high: [64, 6, 0.24, 2],
   ultra: [80, 6, 0.14, 1],
 };
 const BAYER2 = [[0, 0], [1, 1], [1, 0], [0, 1]];
@@ -1271,19 +1308,12 @@ const BAYER1 = [0, 0];
 class Clouds {
   constructor() {
     this.base = 1950; this.top = 4550; this.mid = 4250; this.high = 9050;   // (world y; main.js sets them per circuit)
-    this.extinction = 0.08;
     this.coverage = 0.55;
-    this.apDistance = 30000;
-    this.detail = 0.6;
-    this.ambient = 1.0;
     this.cirrus = 0.55;
     this.genus = [0.35, 0.5, 0.15, 0.2];   // stratocumulus share, altocumulus, altostratus, cirrostratus (see CloudU.genus)
-    this.windSpeed = 7;            // m/s drift of the layer
     this.mode = 'high';            // 'low' (panorama only), 'medium', 'high', 'ultra'
-    this.shadows = true;
     this.shadowStrength = 0.82;
     this.overcast = 0;             // 0 broken cloud lit by the sun .. 1 a closed rain deck (see CloudU.extra.z)
-    this.contactShadows = true;    // lighting-pass screen-space contact shadows (off on Low)
     this.wind = [0, 0];
     this.frame = 0;
     this.quarter = 0;
@@ -1381,7 +1411,6 @@ class Clouds {
   }
 
   setMode(mode) {
-    mode = mode === 'auto' ? 'high' : mode;
     const wasTraced = this.traced;
     this.mode = mode;
     this.reset = true;
@@ -1417,29 +1446,30 @@ class Clouds {
   get traced() { return this.mode !== 'low'; }
 
   // Per frame, before the atmosphere update: uniforms. camPos: world camera position, sunDir, dt (s), reset: drop history.
-  prepare(camPos, sunDir, dt, time, reset) {
+  prepare(camPos, sunDir, dt, time, reset, refreshDome = reset) {
     this.frame++;
     const q = QUALITY[this.mode] || QUALITY.high;
-    this.wind[0] += 0.82 * this.windSpeed * dt; this.wind[1] += 0.57 * this.windSpeed * dt;
-    const u = this.data, st = q[3], bayer = st === 2 ? BAYER2[this.frame & 3] : BAYER1;
+    this.wind[0] += 0.82 * 7 * dt; this.wind[1] += 0.57 * 7 * dt;   // (7 m/s)
+    // A cut has no history. Fill every High sample on the first frame.
+    const u = this.data, st = q[3] === 2 && (reset || this.reset) ? 1 : q[3];
+    const bayer = st === 4 ? BAYER2[this.frame & 3] : BAYER1;
     const cw = this.size ? this.size[0] : 1, ch = this.size ? this.size[1] : 1;
     const dims = this.dims;
-    dims[0] = cw; dims[1] = ch; dims[2] = Math.ceil(cw / st); dims[3] = Math.ceil(ch / st);
-    u[0] = this.base; u[1] = this.top; u[2] = this.extinction; u[3] = this.coverage;
-    u[4] = q[0]; u[5] = q[1]; u[6] = 60000; u[7] = this.traced ? 1 : 0;
-    u[8] = bayer[0]; u[9] = bayer[1]; u[10] = q[2]; u[11] = reset || this.reset ? 1 : 0;
+    dims[0] = cw; dims[1] = ch; dims[2] = st >= 2 ? Math.ceil(cw / 2) : cw; dims[3] = st === 4 ? Math.ceil(ch / 2) : ch;
+    u[0] = this.base; u[1] = this.top; u[2] = 0.08 * (0.33 + 0.67 * this.overcast); u[3] = this.coverage;
+    u[4] = q[0]; u[5] = q[1]; u[7] = this.traced ? 1 : 0;
+    u[8] = st === 2 ? this.frame & 1 : bayer[0]; u[9] = bayer[1]; u[10] = q[2]; u[11] = reset || this.reset ? 1 : 0;
     u[12] = dims[0]; u[13] = dims[1]; u[14] = dims[2]; u[15] = dims[3];
     // shadow map: centred where the sun ray from the camera crosses the cloud base, snapped to its texels
     const size = 26000, Ly = Math.max(sunDir[1], 0.035), off = (this.base - camPos[1]) / Ly, texel = size / SHADOW_RES;
     const sx = Math.round((camPos[0] + sunDir[0] * off) / texel) * texel, sz = Math.round((camPos[2] + sunDir[2] * off) / texel) * texel;
     // (a closed deck leaves no direct beam below it and cloudShadow() returns 0 before reading the map; the map
-    // is not needed at all at overcast == 1)
-    const strength = this.shadows && this.traced && this.overcast !== 1 ? this.shadowStrength * saturate((sunDir[1] + 0.01) / 0.04) : 0;
+    // is not needed at all at overcast == 1. Low keeps the map: its panorama shows the same clouds over the ground)
+    const strength = this.overcast !== 1 ? this.shadowStrength * saturate((sunDir[1] + 0.01) / 0.04) : 0;
     u[18] = size; u[19] = strength;
-    u[20] = this.wind[0]; u[21] = this.wind[1]; u[22] = time; u[23] = time * 2.2;
+    u[20] = this.wind[0]; u[21] = this.wind[1]; u[23] = time * 2.2;
     u[24] = camPos[0]; u[25] = camPos[1]; u[26] = camPos[2]; u[27] = (this.frame * 0.618034) % 1;
-    u[28] = this.apDistance; u[29] = this.detail; u[30] = this.ambient; u[31] = this.cirrus;
-    u[32] = st; u[33] = this.traced && this.contactShadows ? 1 : 0; u[34] = this.overcast; u[35] = this.rtgi ? 1 : 0;
+    u[31] = this.cirrus; u[32] = st; u[34] = this.overcast;
     const g = this.genus;
     u[36] = g[0]; u[37] = g[1]; u[38] = g[2]; u[39] = g[3];
     u[40] = this.mid; u[41] = this.high; u[42] = 0; u[43] = 0;
@@ -1450,7 +1480,7 @@ class Clouds {
     // the four frames, and copied over the one in use on the last of them, so the lighting always samples a whole map
     // around the centre it was built for.
     const ps = this._fullSun, shadowOn = strength > 0;
-    const full = reset || this.reset || !this._hasFullSun || ps[0] * sunDir[0] + ps[1] * sunDir[1] + ps[2] * sunDir[2] < 0.99998 || (shadowOn && !this.shadowOn);
+    const full = refreshDome || !this._hasFullSun || ps[0] * sunDir[0] + ps[1] * sunDir[1] + ps[2] * sunDir[2] < 0.99998 || (shadowOn && !this.shadowOn);
     if (full) { ps[0] = sunDir[0]; ps[1] = sunDir[1]; ps[2] = sunDir[2]; this._hasFullSun = true; }
     this.quarter = full ? 3 : (this.quarter + 1) & 3;
     this.fullRefresh = full;
@@ -1498,16 +1528,18 @@ class Clouds {
   // Encoded between the sky-view LUT and the environment probe (the probe composites the panorama).
   encodeDome(enc) {
     if (this._sunDir) this._updateTerrain(enc, this._sunDir);
-    const c = enc.beginComputePass({ label: 'cloud-dome' });
     const k = this.fullRefresh ? 1 : 2;
-    dispatch2D(c, this.pDome, this.gDome, DOME_SIZE[0] / k, DOME_SIZE[1] / k);
-    if (this.shadowOn) dispatch2D(c, this.pShadow, this.gShadow, SHADOW_RES, SHADOW_RES / (k * k));
-    c.end();
+    if (this.shadowOn) {   // (first: the dome's ground shade reads the map around this frame's centre)
+      const s = enc.beginComputePass({ label: 'cloud-shadow' });
+      dispatch2D(s, this.pShadow, this.gShadow, SHADOW_RES, SHADOW_RES / (k * k)); s.end();
+      if (this.quarter === 3) enc.copyTextureToTexture({ texture: this.shadowWork }, { texture: this.shadowTex }, [SHADOW_RES, SHADOW_RES]);
+    }
+    const c = enc.beginComputePass({ label: 'cloud-dome' });
+    dispatch2D(c, this.pDome, this.gDome, DOME_SIZE[0] / k, DOME_SIZE[1] / k); c.end();
     enc.copyTextureToTexture({ texture: this.domeA }, { texture: this.domeB }, DOME_SIZE);
-    if (this.shadowOn && this.quarter === 3) enc.copyTextureToTexture({ texture: this.shadowWork }, { texture: this.shadowTex }, [SHADOW_RES, SHADOW_RES]);
   }
 
-  // Screen clouds: quarter-resolution trace, then the half-resolution temporal resolve (ping-ponged, zero copies).
+  // Screen clouds: trace, then the half-resolution temporal resolve (ping-ponged, zero copies).
   run(enc) {
     if (!this.traced || !this.out) return;
     const dims = this.dims, cw = dims[0], ch = dims[1], tw = dims[2], th = dims[3];

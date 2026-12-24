@@ -35,10 +35,10 @@ const MIE_S = 3.996e-3;
 const MIE_A = 0.444e-3;
 const OZO_A = vec3f(0.65e-3, 1.881e-3, 0.085e-3);
 struct AtmoU {
-  sunDir: vec4f,     // world-space unit vector to the sun
+  sunDir: vec4f,     // xyz light direction, w night skyglow
   p0: vec4f,         // x = camera altitude (km above sea level), y = haze amount, z = haze scale height (km), w = haze base altitude (km)
   p1: vec4f,         // x = ground albedo, y = mie anisotropy, z = cube face, w = roughness
-  sunE: vec4f,       // rgb = sun illuminance above the atmosphere, w = 1 for sky-only probe / irradiance passes
+  sunE: vec4f,       // rgb = sun illuminance above the atmosphere, w = 1 for the sky-only probe seed
   skyA: vec4f,       // x = horizon dip beta (rad), yz = normalized sun azimuth on xz, w = prefilter mip slot
 }
 struct PreU { pre: array<vec4f, ${PROBE_MIPS * PRE_COUNT}>, irr: array<vec4f, ${IRR_SQ * IRR_SQ}> }
@@ -246,6 +246,15 @@ ${WGSL_ATMO}
     L += T * S * (vec3f(1.0) - stepT) / max(m.ext, vec3f(1e-7));
     T *= stepT;
   }
+  // Broad spill from the race grounds and surrounding towns, strongest on
+  // long paths through the lower atmosphere. Put it in the radiance LUT so
+  // paint, wet tarmac, fog and sky all see the same low, cool horizon.
+  if (au.sunDir.w > 0.0) {
+    let low = exp(-max(0.0, dir.y) * 4.6);
+    let glow = mix(vec3f(0.042, 0.075, 0.126), vec3f(0.243, 0.315, 0.418), low);
+    let halo = vec3f(0.14, 0.17, 0.225) * pow(sat(cosT), 24.0);
+    L += (glow + halo) * au.sunDir.w / max(au.sunE.rgb, vec3f(0.01));
+  }
   return vec4f(L, luma(T));
 }`;
 
@@ -262,6 +271,7 @@ fn cubeDir(face: i32, uv: vec2f) -> vec3f {
     default { return normalize(vec3f(-a, b, -1.0)); }
   }
 }`;
+const ROAD_BELOW = '0.8';      // metres from the probe down to the road, as from the middle of a car's side
 const PROBE_FACE_FS = /* wgsl */`
 ${WGSL_COMMON}
 ${WGSL_ATMO}
@@ -281,7 +291,12 @@ ${WGSL_DOME_UV}
 @group(1) @binding(3) var forestMask: texture_2d<f32>;
 @group(1) @binding(4) var horizonTex: texture_2d<f32>;
 @group(1) @binding(5) var lin: sampler;
-@group(1) @binding(6) var<uniform> probeCam: vec4f;       // xyz = probe position (world, m), w = 1 to trace the land
+struct ProbeAt {
+  cam: vec4f,        // xyz = probe position (world, m), w = 1 to trace the land
+  road: vec4f,       // the track beside it: xy = direction to its left (world xz), z = the probe's distance left of the centre line, w = half its width (0: none)
+  beam: vec4f,       // x = the share of the sun's beam that the clouds let through (0 under a closed rain deck)
+}
+@group(1) @binding(6) var<uniform> probe: ProbeAt;
 ${WGSL_FARFIELD}
 @fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
   let dir = cubeDir(i32(au.p1.z + 0.5), in.uv);
@@ -292,33 +307,50 @@ ${WGSL_FARFIELD}
     let cl = mix(vec4f(0.0, 0.0, 0.0, 1.0), textureSampleLevel(domeTex, domeSamp, domeUV(dir), 0.0), smoothstep(-0.01, 0.01, dir.y));
     sky = sky * cl.a + cl.rgb;
   }
-  let landTrace = probeCam.w > 0.5 && dir.y < 0.4;
+  let landTrace = probe.cam.w > 0.5 && dir.y < 0.4;
+  var E = vec3f(0.0);
   var up = vec3f(0.0); var hz = vec3f(0.0);
   if (dir.y < 0.0 || landTrace) {
     up = textureSampleLevel(skyTex, samp, skyViewUVParams(vec3f(0.0, 1.0, 0.0), au.skyA.x, au.skyA.yz), 0.0).rgb * au.sunE.rgb;
     hz = textureSampleLevel(skyTex, samp, skyViewUVParams(normalize(vec3f(dir.x, max(dir.y, 0.0) * 0.5 + 0.02, dir.z)), au.skyA.x, au.skyA.yz), 0.0).rgb * au.sunE.rgb;
+    // (under a closed deck the light on the ground, and the haze over it, are the clouds')
+    if (au.sunE.w < 0.5 && probe.beam.x < 1.0) {
+      let over = textureSampleLevel(domeTex, domeSamp, domeUV(vec3f(0.0, 1.0, 0.0)), 0.0);
+      let rim = textureSampleLevel(domeTex, domeSamp, domeUV(normalize(vec3f(dir.x, 0.05, dir.z))), 0.0);
+      up = mix(up * over.a + over.rgb, up, probe.beam.x); hz = mix(hz * rim.a + rim.rgb, hz, probe.beam.x);
+    }
   }
   if (dir.y < 0.0) {
     // ground stand-in: lit by sun and sky, fading into the horizon haze
     let r = RG + au.p0.x;
     let Ts = transLut(transTex, samp, r, sun.y) * step(-0.02, sun.y);
-    let E = au.sunE.rgb * Ts * max(sun.y, 0.0) + up * PI * 0.8;
+    E = au.sunE.rgb * Ts * max(sun.y, 0.0) * probe.beam.x + up * PI * 0.8;
     let ground = vec3f(0.055, 0.075, 0.04) * E / PI;
     sky = mix(ground, hz, exp(dir.y * 9.0));
   }
   if (landTrace) {
-    let ro = probeCam.xyz + vec3f(0.0, 1.5, 0.0);
-    let t = traceFar(ro, dir, 30.0, 40);
+    let ro = probe.cam.xyz + vec3f(0.0, 1.5, 0.0);
+    let t = traceFar(ro, dir, 30.0, 40, 4200.0);
     if (t > 0.0) {
       let hit = ro + dir * t;
       let rh = RG + au.p0.w + max(hit.y, -100.0) * 0.001;
-      let sunE = au.sunE.rgb * transLut(transTex, samp, rh, sun.y) * smoothstep(-0.01, 0.0, sun.y);
+      let sunE = au.sunE.rgb * transLut(transTex, samp, rh, sun.y) * smoothstep(-0.01, 0.0, sun.y) * probe.beam.x;
       let land = shadeFar(hit, sunE, sun, up * 0.8);
       // aerial perspective toward the horizon haze of that azimuth
       sky = mix(hz, land, exp(-t * 0.00011));
     }
   }
-  return vec4f(sky, 1.0);
+  // The track the camera stands by, a straight strip of asphalt under a car's flank: without it whatever stands on
+  // the road mirrored the meadow in its lower half. A bend leaves the strip some way off, so it ends there.
+  if (dir.y < 0.0 && probe.road.w > 0.0) {
+    let t = ${ROAD_BELOW} / max(-dir.y, 1e-3);
+    let off = abs(probe.road.z + dot(dir.xz, probe.road.xy) * t);
+    let cover = (1.0 - smoothstep(probe.road.w - 0.5, probe.road.w + 0.5 + 0.02 * t, off)) * (1.0 - smoothstep(50.0, 160.0, t));
+    // (in the rain it carries a film of water, which mirrors the deck at a glancing angle)
+    let film = (1.0 - probe.beam.x) * 0.7 * (0.02 + 0.98 * pow(1.0 + dir.y, 5.0));
+    sky = mix(sky, vec3f(0.075, 0.075, 0.078) * E / PI + hz * film, cover);
+  }
+  return vec4f(hdr3(sky), 1.0);
 }`;
 
 // GGX prefilter and cosine-hemisphere samples, rotated into the pixel's tangent frame in the shader.
@@ -357,20 +389,22 @@ ${CUBE_WGSL}
 @group(0) @binding(1) var src: texture_cube<f32>;
 @group(0) @binding(2) var samp: sampler;
 @group(0) @binding(3) var<uniform> pre: PreU;
-@fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
+struct IrrOut { @location(0) all: vec4f, @location(1) sky: vec4f }
+@fragment fn fs_main(in: FsOut) -> IrrOut {
   let N = cubeDir(i32(au.p1.z + 0.5), in.uv);
   let B = orthoBasis(N);
   let tx = B[0]; let ty = B[1]; let tz = B[2];
-  var sum = vec3f(0.0);
+  var sum = vec3f(0.0); var sumSky = vec3f(0.0);
   let SQ = ${IRR_SQ};
   for (var i = 0u; i < ${IRR_SQ * IRR_SQ}u; i++) {
     // cosine-weighted hemisphere: the estimator of E / pi is the plain average of radiance
     let e = pre.irr[i].xyz;
     let d = tx * e.x + ty * e.y + tz * e.z;
-    // (sky-only variant: the lower hemisphere is left to the ground-bounce pass)
-    sum += textureSampleLevel(src, samp, d, 3.0).rgb * select(1.0, smoothstep(-0.04, 0.02, d.y), au.sunE.w > 0.5);
+    let c = textureSampleLevel(src, samp, d, 3.0).rgb;
+    // (the sky-only target leaves the lower hemisphere to the ground-bounce pass)
+    sum += c; sumSky += c * smoothstep(-0.04, 0.02, d.y);
   }
-  return vec4f(sum / f32(SQ * SQ), 1.0);
+  return IrrOut(vec4f(sum / f32(SQ * SQ), 1.0), vec4f(sumSky / f32(SQ * SQ), 1.0));
 }`;
 
 // Precomputed tables for PREFILTER_FS and IRRADIANCE_FS (f32 arithmetic mirrors the shader's).
@@ -430,9 +464,8 @@ class Atmosphere {
     // Strength of the valley haze layer (multiplies clean-air Mie density). At the valley floor it gives a Mie
     // extinction of 0.052 / km, and with the air's 0.012 a meteorological range (Koschmieder, V = 3.912 / extinction)
     // of about 60 km, within the 40-80 km of a clear summer day in the Alps.
-    this.haze = 11.3;
+    this.setAir();
     this.hazeScale = 0.45;    // km
-    this.hazeBase = 1.1;      // km above sea level: the valley floor
     this.groundAlbedo = 0.25;
     this.mieG = 0.78;
     this.sunColor = [0, 0, 0];
@@ -444,6 +477,7 @@ class Atmosphere {
     this._lutBase = NaN;
     this._lutAlbedo = NaN;
     this._irrSeeded = false;
+    this.overcast = 0;                // 0 .. 1 (clouds.js)
     this._probeDirty = true;
     this._probeFace = 0;
     this._probeSun = [0, 0, 0];
@@ -451,6 +485,13 @@ class Atmosphere {
     this._probeAlt = NaN;
     this._skyBeta = 0; this._skyAzX = 1; this._skyAzZ = 0;
     this._skyReady = false; this._skyAlt = NaN; this._skySunY = NaN; this._skyMieG = NaN;
+  }
+
+  // The circuit's air: the haze (see the constructor) and the altitude (km above sea level) of world y = 0, above which
+  // it thins out. The defaults are the alpine valley floor's. update() redraws the tables when they change.
+  setAir(haze = 11.3, base = 1.1) {
+    this.haze = haze;
+    this.hazeBase = base;
   }
 
   async init() {
@@ -474,7 +515,7 @@ class Atmosphere {
     [this.pTrans, this.pMs, this.pSky, this.pFace, this.pPre, this.pIrr, this.pDown] = await Promise.all([
       fullscreenPipeline('atmo-trans', TRANS_FS, fmt), fullscreenPipeline('atmo-ms', MS_FS, fmt),
       fullscreenPipeline('atmo-sky', SKYVIEW_FS, fmt), fullscreenPipeline('probe-face', PROBE_FACE_FS, fmt),
-      fullscreenPipeline('probe-prefilter', PREFILTER_FS, fmt), fullscreenPipeline('probe-irr', IRRADIANCE_FS, fmt),
+      fullscreenPipeline('probe-prefilter', PREFILTER_FS, fmt), fullscreenPipeline('probe-irr', IRRADIANCE_FS, [...fmt, ...fmt]),
       fullscreenPipeline('probe-down', WGSL_DOWN_COLOR, fmt),
     ]);
     const lin = sampler('linear');
@@ -482,7 +523,8 @@ class Atmosphere {
     const faceSlots = 6 * (PROBE_MIPS + 2);
     this.ubo = uniformBuffer('atmo', 80);
     this.uData = new Float32Array(20);
-    this.probeData = new Float32Array(4);
+    this.probeData = new Float32Array(12);
+    this._at = { i: -1 };
     this.preUbo = uniformBuffer('atmo-pre', (PROBE_MIPS * PRE_COUNT + IRR_SQ * IRR_SQ) * 16);
     gpu.device.queue.writeBuffer(this.preUbo, 0, buildProbeTables());
     this.faceBuf = uniformBuffer('atmo-faces', faceSlots * 256);
@@ -493,16 +535,9 @@ class Atmosphere {
     this.gMs = bindGroup(this.pMs, 0, [this.ubo, this.transView, lin]);
     this.gSky = bindGroup(this.pSky, 0, [this.ubo, this.transView, this.msView, lin]);
     this.preGroups = []; this.irrGroups = []; this.faceViews = []; this.rawViews = []; this.irrViews = []; this.downGroups = [];
-    this.irrSkyViews = []; this.irrSkyGroups = [];
     const rawCubeView = this.rawCube.createView({ dimension: 'cube' });
-    // clear placeholder until the clouds supply their panorama (setCloudDome)
-    const dome = d.createTexture({ size: [1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
-    d.queue.writeTexture({ texture: dome }, new Uint16Array([0, 0, 0, 0x3c00]), { bytesPerRow: 8 }, [1, 1]);
-    this._placeholderDome = dome;
-    this._placeholderDomeView = dome.createView();
-    this.setCloudDome(this._placeholderDomeView);
-    // no far field yet: the probe faces skip the land (probeCam.w = 0) and bind 1 x 1 stand-ins
-    this.probeUbo = uniformBuffer('probe-cam', 16);
+    // no far field yet: the probe faces skip the land (probe.cam.w = 0) and bind 1 x 1 stand-ins
+    this.probeUbo = uniformBuffer('probe-cam', 48);
     const nl = d.createTexture({ size: [1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING }).createView();
     this.noLandGroup = bindGroup(this.pFace, 1, [uniformBuffer('probe-noland', 48), nl, nl, nl, nl, lin, this.probeUbo]);
     this.landGroup = null;
@@ -514,11 +549,19 @@ class Atmosphere {
         this.preGroups[f].push(bindGroup(this.pPre, 0, [faceSlot(6 + f * PROBE_MIPS + m), rawCubeView, lin, this.preUbo]));
         if (m > 0) this.downGroups[f].push(bindGroup(this.pDown, 0, [lin, this.rawViews[f][m - 1]]));
       }
-      this.irrViews.push(this.irr.createView({ dimension: '2d', baseArrayLayer: f, arrayLayerCount: 1 }));
+      const layer = { dimension: '2d', baseArrayLayer: f, arrayLayerCount: 1 };
+      this.irrViews.push([this.irr.createView(layer), this.irrSky.createView(layer)]);
       this.irrGroups.push(bindGroup(this.pIrr, 0, [faceSlot(f), rawCubeView, lin, this.preUbo]));
-      this.irrSkyViews.push(this.irrSky.createView({ dimension: '2d', baseArrayLayer: f, arrayLayerCount: 1 }));
-      this.irrSkyGroups.push(bindGroup(this.pIrr, 0, [faceSlot(6 * (PROBE_MIPS + 1) + f), rawCubeView, lin, this.preUbo]));
     }
+  }
+
+  // Tells the probe which strip of road lies beside it (track: world/track/track.js, or null for none).
+  standBy(track, pos) {
+    const o = this._at, pd = this.probeData;
+    if (o.track !== track) { o.track = track; o.i = -1; }
+    if (!track) { pd[7] = 0; return; }
+    track.locate(pos[0], pos[2], o.i, o);
+    pd[4] = track.lx[o.i]; pd[5] = track.lz[o.i]; pd[6] = o.d; pd[7] = track.hw[o.i] + 0.6;
   }
 
   // Far-field terrain for the probe faces (a new world brings a new far field). Call with null to drop it.
@@ -527,13 +570,9 @@ class Atmosphere {
     this._probeDirty = true;
   }
 
-  // The probe faces composite this cloud panorama (see WGSL_DOME_UV). seedGroups: the same faces rendered into the
-  // irradiance seed's slots (update, needSeed).
+  // The probe faces composite this cloud panorama (see WGSL_DOME_UV); set before the first update. seedGroups: the
+  // same faces rendered into the irradiance seed's slots (update, needSeed).
   setCloudDome(view) {
-    if (this._placeholderDome && view !== this._placeholderDomeView) {
-      this._placeholderDome.destroy();
-      this._placeholderDome = this._placeholderDomeView = null;
-    }
     const face = (slot) => bindGroup(this.pFace, 0, [this._faceSlot(slot), this.skyView, this.transView, sampler('linear'), view, sampler('linearRepeat')]);
     this.faceGroups = []; this.seedGroups = [];
     for (let f = 0; f < 6; f++) { this.faceGroups.push(face(f)); this.seedGroups.push(face(6 * (PROBE_MIPS + 1) + f)); }
@@ -574,7 +613,7 @@ class Atmosphere {
   }
 
   _packU(out, o, face, rough, skyOnly = 0, preSlot = 0) {
-    out[o] = this.sunDir[0]; out[o + 1] = this.sunDir[1]; out[o + 2] = this.sunDir[2]; out[o + 3] = 0;
+    out[o] = this.sunDir[0]; out[o + 1] = this.sunDir[1]; out[o + 2] = this.sunDir[2]; out[o + 3] = this.skyglow || 0;
     out[o + 4] = this.camAltKm; out[o + 5] = this.haze; out[o + 6] = this.hazeScale; out[o + 7] = this.hazeBase;
     out[o + 8] = this.groundAlbedo; out[o + 9] = this.mieG; out[o + 10] = face; out[o + 11] = rough;
     const E = this.source();
@@ -583,7 +622,7 @@ class Atmosphere {
   }
 
   // Encodes the per-frame sky work. camY in metres (world), sunDir world-space unit vector, reset forces a full 6-face probe rebuild.
-  update(encoder, sunDir, camY, reset = false) {
+  update(encoder, sunDir, camY, reset = false, probeInterval = 1) {
     this.sunDir = sunDir;
     this.camAltKm = clamp(this.hazeBase + camY / 1000, 0.02, 20);
     {
@@ -601,20 +640,20 @@ class Atmosphere {
     this._packU(this.uData, 0, 0, 0);
     gpu.device.queue.writeBuffer(this.ubo, 0, this.uData);
     const lutChanged = this.haze !== this._lutHaze || this.hazeScale !== this._lutScale || this.hazeBase !== this._lutBase || this.groundAlbedo !== this._lutAlbedo;
-    const pass = (pipe, view, groups, label) => drawFullscreen(encoder, pipe, [view], groups, label, [0, 0, 0, 0]);
+    const pass = (pipe, view, groups, label) => drawFullscreen(encoder, pipe, [].concat(view), groups, label, [0, 0, 0, 0]);
     if (lutChanged) {
       this._lutHaze = this.haze; this._lutScale = this.hazeScale; this._lutBase = this.hazeBase; this._lutAlbedo = this.groundAlbedo;
       pass(this.pTrans, this.transView, [this.gTrans], 'atmo-trans');
       pass(this.pMs, this.msView, [this.gMs], 'atmo-ms');
     }
-    // the sky-view LUT depends only on the sun's elevation, camera altitude and mieG (plus the trans/ms LUTs)
-    if (lutChanged || reset || !this._skyReady || this.camAltKm !== this._skyAlt || sunDir[1] !== this._skySunY || this.mieG !== this._skyMieG) {
+    // Recompute when the solar elevation, altitude, haze or night lighting changes.
+    if (lutChanged || reset || !this._skyReady || Math.abs(this.skyglow - this._skyglow) > 0.005 || Math.abs(this.camAltKm - this._skyAlt) > 0.00075 || Math.abs(sunDir[1] - this._skySunY) > 0.000015 || this.mieG !== this._skyMieG) {
       pass(this.pSky, this.skyView, [this.gSky], 'atmo-sky');
-      this._skyReady = true; this._skyAlt = this.camAltKm; this._skySunY = sunDir[1]; this._skyMieG = this.mieG;
+      this._skyReady = true; this._skyglow = this.skyglow; this._skyAlt = this.camAltKm; this._skySunY = sunDir[1]; this._skyMieG = this.mieG;
     }
     // probe uniforms are shared by the sky-only irradiance seed (if needed) and the main probe passes
     const pc = this.probeCam || this._zeroCam, pd = this.probeData;
-    pd[0] = pc[0]; pd[1] = pc[1]; pd[2] = pc[2]; pd[3] = this.landGroup ? 1 : 0;
+    pd[0] = pc[0]; pd[1] = pc[1]; pd[2] = pc[2]; pd[3] = this.landGroup ? 1 : 0; pd[8] = 1 - this.overcast;
     gpu.device.queue.writeBuffer(this.probeUbo, 0, pd);
     const landG = this.landGroup || this.noLandGroup;
     const prevSun = this._probeSun;
@@ -623,6 +662,15 @@ class Atmosphere {
     const altJump = !Number.isFinite(this._probeAlt) || Math.abs(this.camAltKm - this._probeAlt) > 0.05;
     const needSeed = !this._irrSeeded || lutChanged || sunDot < 0.95;
     const fullBake = !this._irrSeeded || this._probeDirty || reset || lutChanged || sunJump || altJump;
+    // The screen sky and the cloud shadow map advance every frame. Their
+    // low-frequency convolution for indirect lighting can advance more
+    // slowly on a stable sky. Always catch up at a cut or a change of light.
+    if (!fullBake && !needSeed && sunDot > 0.99999 && this._probeDelay > 0 && probeInterval > 1) {
+      this._probeDelay--;
+      if (this.onSky) this.onSky(encoder);
+      return;
+    }
+    this._probeDelay = fullBake ? 0 : probeInterval - 1;
     const fd = this.faceData;
     if (fullBake || needSeed) {
       for (let f = 0; f < 6; f++) {
@@ -634,13 +682,10 @@ class Atmosphere {
     } else {
       const f = this._probeFace;
       const preSlot = 6 + f * PROBE_MIPS;
-      const skySlot = 6 * (PROBE_MIPS + 1) + f;
       this._packU(fd, f * 64, f, 0);
       for (let m = 0; m < PROBE_MIPS; m++) this._packU(fd, (preSlot + m) * 64, f, Math.max(m / (PROBE_MIPS - 1), 0.02), 0, m);
-      this._packU(fd, skySlot * 64, f, 0, 1);
       gpu.device.queue.writeBuffer(this.faceBuf, f * 256, fd, f * 64, 20);
       gpu.device.queue.writeBuffer(this.faceBuf, preSlot * 256, fd, preSlot * 64, PROBE_MIPS * 64);
-      gpu.device.queue.writeBuffer(this.faceBuf, skySlot * 256, fd, skySlot * 64, 20);
     }
     // Before the first cloud-dome bake (or after a large sky jump), seed irrCube from the clear sky so the dome
     // does not bake dark undersides against an all-zero or stale irradiance cube.
@@ -651,7 +696,7 @@ class Atmosphere {
       this._irrSeeded = true;
     }
     if (this.onSky) this.onSky(encoder);          // work that needs this frame's sky-view LUT before the probe (cloud panorama)
-    // probe: full 6-face bake on boot/reset/large sky jump; steady state time-slices 1 face per frame (72 -> 12 passes)
+    // probe: full 6-face bake on boot/reset/large sky jump; steady state time-slices 1 face per update (66 -> 11 passes)
     const first = fullBake ? 0 : this._probeFace;
     const count = fullBake ? 6 : 1;
     for (let i = 0; i < count; i++) {
@@ -666,7 +711,6 @@ class Atmosphere {
       const f = first + i;
       for (let m = 0; m < PROBE_MIPS; m++) pass(this.pPre, this.faceViews[f][m], [this.preGroups[f][m]], 'probe-prefilter');
       pass(this.pIrr, this.irrViews[f], [this.irrGroups[f]], 'probe-irr');
-      pass(this.pIrr, this.irrSkyViews[f], [this.irrSkyGroups[f]], 'probe-irr-sky');
     }
     this._probeFace = fullBake ? 0 : (this._probeFace + 1) % 6;
     this._probeDirty = false;

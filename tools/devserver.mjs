@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Local dev server for visual work: serves the repository and accepts the captures and lap files the page's
-// developer hooks post to /__save (app.sheet, app.film, hotlap-best.json), writing them under shots/.
+// Local dev server for visual work: serves the repository and accepts the captures the page's developer hooks post to
+// /__save (app.sheet), writing them under shots/.
 //
 //   node tools/devserver.mjs [--port 8650]        then open http://localhost:8650/Alpenglow.html
 import http from 'node:http';

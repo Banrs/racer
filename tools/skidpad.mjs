@@ -12,7 +12,7 @@ export function skidpad(R, straight = 300) {
         startHeadingDeg: 0, closeWith: ['b', 'c'],
         segments: [{ id: 'a', s: straight }, { id: 'c1', r: R, a: -120, ease: 0 }, { id: 'b', s: straight }, { id: 'c2', r: R, a: -120, ease: 0 },
           { id: 'c', s: straight }, { id: 'c3', r: R, a: -120, ease: 0 }],
-        elev: [['a', 0, 0], ['c3', 1, 0]], elevInterp: 'smooth', elevSmooth: 1, datum: 0,
+        elev: [['a', 0, 0], ['c3', 1, 0]], elevSmooth: 1,
       },
       halfWidth: 24, widths: [],
       zoneDefault: { runoff: 'asphalt', width: 30, barrier: 'tires' }, zones: [],

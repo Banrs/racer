@@ -1,15 +1,12 @@
 // Car outputs the HUD shows: the published pedals, the aid lamps against the assist levels, and a sound state.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { circuitById } from '../src/world/circuits/index.js';
-import { prepareCircuit } from '../src/world/track/surveyedroad.js';
-import { getTrack } from '../src/world/track/track.js';
 import { Race } from '../src/sim/race.js';
 import { Car } from '../src/sim/vehicle.js';
 import { makeCarParams, classParams, SIM_HZ } from '../src/sim/params.js';
+import { course } from './helpers.mjs';
 
-await prepareCircuit(circuitById('arvenne'));
-const track = getTrack('arvenne');
+const track = await course('arvenne');
 const DT = 1 / 60, IDLE = { steer: 0, throttle: 0, brake: 0 };
 
 // One car, the player's, past the start (cls 'f1': a standing start, 'lmh' rolling).
@@ -81,7 +78,7 @@ const finite = (car) => [...car.pos, ...car.vel, ...car.quat, ...car.angVelB].ev
 const underway = (n) => new Race({ track, carCount: n, playerSlot: -1, laps: 9, models: Array(n).fill({ class: 'lmh' }), flyingStart: { distance: 400 } });
 
 test('a car thrown at the ground on its side stays finite: tyre force and body rates are bounded', () => {
-  for (const cls of ['lmh', 'f1']) {
+  for (const cls of ['lmh', 'f1', 'gt3']) {
     const car = new Car(track, makeCarParams(classParams(cls)), 0, []), h = 1 / SIM_HZ;
     car.reset(600, 0, 40);
     // rolled 80 degrees about its nose, sunk 0.3 m into the road, tumbling

@@ -14,6 +14,7 @@ import { createHash } from 'node:crypto';
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const OPEN = 1, CLOSED = 3;
 const PING_MS = 5000, DEAD_MS = 20000;
+const MAX_CLIENTS = 64;         // connections at a time: more are refused before the handshake
 const MAX_FRAMES = 64;          // the frames one message may come in (each is kept until the last: empty ones would pile up without end)
 
 class Socket extends EventEmitter {
@@ -52,9 +53,10 @@ class Socket extends EventEmitter {
     this.sock.write(Buffer.concat([head, body]));
   }
   _data(d) {
+    if (this.readyState !== OPEN) return;                  // (closed on our side: nothing it sends counts, and DEAD_MS runs)
     this.heardAt = Date.now();
     this.buf = this.buf.length ? Buffer.concat([this.buf, d]) : d;
-    for (;;) {
+    while (this.readyState === OPEN) {
       const b = this.buf;
       if (b.length < 2) return;
       const fin = b[0] & 0x80, op = b[0] & 0x0f, masked = b[1] & 0x80;
@@ -93,7 +95,7 @@ class WebSocketServer extends EventEmitter {
       let pathname = null;
       try { pathname = new URL(req.url, 'http://x').pathname; } catch { /* malformed URL */ }
       const key = req.headers['sec-websocket-key'];
-      if (pathname !== path || !key || req.headers.upgrade?.toLowerCase() !== 'websocket') { sock.destroy(); return; }
+      if (pathname !== path || !key || req.headers.upgrade?.toLowerCase() !== 'websocket' || this.clients.size >= MAX_CLIENTS) { sock.destroy(); return; }
       const accept = createHash('sha1').update(key + GUID).digest('base64');
       sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
       const ws = new Socket(sock, maxPayload);

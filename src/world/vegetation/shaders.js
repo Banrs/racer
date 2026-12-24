@@ -7,16 +7,18 @@ import { FOLIAGE, LEAF_ROUGH } from './foliagetex.js';
 
 const IMP = { F: 7, FW: 96, FH: 192, ROWS: 5 };  // frames per side, frame size in texels, rows of the impostor hull
 const MAX_TYPES = 16;
-const VEG_VIEWS = 5;                             // main view + four shadow cascades
-const TYPE_FLOATS = 24;                          // floats per type in the type table (six vec4)
+const VIEWS = 5;                                 // main view + four shadow cascades
 
 // Instance: a = base xyz, yaw; b = scale, type, seed, tint.
-// Type: lod = full->reduced, reduced->far (m), fade widths; imp = crown radius, y0, y1, impostor layer (-1 none);
+// Type: lod = full->reduced, reduced->far (m; one distance for a type with an impostor), fade widths; imp = crown radius, y0, y1, impostor layer (-1 none);
 //       look = bark tint, translucency; misc = list offset, last shadow cascade, foliage roughness, mesh flags (1 = undergrowth);
-//       prof0, prof1.xy: the crown's half-width (share of the impostor's) at the hull's six rows in a side view
+//       prof0, prof1.xy: the crown's half-width (share of the impostor's) at the hull's six rows in a side view;
+//       leaf.x: the share of the translucency the mesh's leaves keep on average for their thickness (LEAF_THIN)
+const LEAF_THIN = [0.55, 1.1];                  // share of a type's translucency from the thickest to the thinnest texel
+const LEAF_GREY = 0.24;                         // how far a leaf's colour, with its tree's tint, is drawn toward grey
 const WGSL_VEG_TYPES = /* wgsl */`
 struct Inst { a: vec4f, b: vec4f }
-struct TypeI { lod: vec4f, imp: vec4f, look: vec4f, misc: vec4f, prof0: vec4f, prof1: vec4f }
+struct TypeI { lod: vec4f, imp: vec4f, look: vec4f, misc: vec4f, prof0: vec4f, prof1: vec4f, leaf: vec4f }
 fn standAO(stand: vec2f, lh: f32) -> f32 { return 1.0 - stand.x * 0.6 * (1.0 - sat(lh / max(stand.y * 0.8, 1.0))); }`;
 
 // Wind, in three levels (Sousa, "Vegetation Procedural Animation and Shading in Crysis", GPU Gems 3 ch. 16, 2007;
@@ -113,7 +115,7 @@ fn outsideLod(pixel: vec2f, interval: vec2f) -> bool {
 fn rotY(p: vec3f, c: f32, s: f32) -> vec3f { return vec3f(c * p.x + s * p.z, p.y, -s * p.x + c * p.z); }
 fn unrotY(p: vec3f, c: f32, s: f32) -> vec3f { return vec3f(c * p.x - s * p.z, p.y, s * p.x + c * p.z); }
 // instance tint: per tree a shift between darker blue-green and lighter yellow-green
-fn treeTint(t: f32) -> vec3f { return mix(vec3f(0.68, 0.79, 0.93), vec3f(1.16, 1.19, 0.84), t); }
+fn treeTint(t: f32) -> vec3f { return mix(vec3f(0.68, 0.8, 1.04), vec3f(1.39, 1.29, 0.81), t); }
 `;
 
 const VEG_WGSL = /* wgsl */`
@@ -140,10 +142,16 @@ struct VOut {
   @location(5) @interpolate(flat) fade: vec2f,
   @location(6) @interpolate(flat) look: vec4f,                // tree tint rgb, translucency
   @location(7) @interpolate(flat) bark: vec3f,                // bark tint
-  @location(8) cur: vec4f,
-  @location(9) prev: vec4f,
-  @location(10) lh: f32,                                      // height over the plant's base (m)
-  @location(11) @interpolate(flat) stand: vec2f,              // how deep in a stand (0..1), plant height (m)
+  @location(8) prev: vec3f,
+  @location(9) lh: f32,                                      // height over the plant's base (m)
+  @location(10) @interpolate(flat) stand: vec2f,              // how deep in a stand (0..1), plant height (m)
+  @location(11) bough: f32,                                   // the tone of the bough it is on (0..1)
+}
+
+// A crown's boughs differ: masses a metre or two across, this one in fresh leaf, that one older and duller. In the
+// plant's own coordinates, so the impostor is baked with the same ones.
+fn boughTone(p: vec3f) -> f32 {
+  return 0.5 + 0.5 * sin(p.x * 1.9 + sin(p.y * 1.3) * 1.6) * sin(p.z * 2.2 + sin(p.x * 1.1 + p.y * 0.8) * 1.7);
 }
 
 fn codeOf(v: VIn) -> u32 { return u32(round(v.normal.w * 32767.0 / 512.0)); }
@@ -180,11 +188,10 @@ fn windPos(v: VIn, I: Inst, H: f32, t: f32) -> vec3f {
   o.fade = lodInterval(id);
   o.look = vec4f(treeTint(I.b.w), T.look.w);
   o.bark = T.look.rgb * (0.85 + 0.3 * fract(seed * 7.13));
-  o.lh = v.pos.y * sc;
+  o.lh = v.pos.y * sc; o.bough = boughTone(v.pos);
   o.stand = vec2f(floor(I.b.z) / 7.0, T.imp.z * sc);
   o.pos = view.viewProj * vec4f(wp, 1.0);
-  o.cur = view.viewProjNJ * vec4f(wp, 1.0);
-  o.prev = view.prevViewProjNJ * vec4f(wpPrev, 1.0);
+  o.prev = (view.prevViewProjNJ * vec4f(wpPrev, 1.0)).xyw;
   return o;
 }
 
@@ -213,13 +220,24 @@ struct ShadowOut {
   o.world = v.pos; o.nrm = v.normal.xyz; o.uv = v.uv; o.col = v.col;
   o.code = codeOf(v);
   o.fade = vec2f(0.0, 1.0); o.look = vec4f(1.0, 1.0, 1.0, bk.look.w); o.bark = bk.look.rgb;
-  o.lh = v.pos.y;
+  o.lh = v.pos.y; o.bough = boughTone(v.pos);
   o.stand = vec2f(0.0, 10.0);
-  o.cur = o.pos; o.prev = o.pos;
+  o.prev = o.pos.xyw;
   return o;
 }
 
-struct VegS { albedo: vec3f, N: vec3f, alpha: f32, rough: f32, ao: f32, param: f32, model: f32 }
+// The coverage a leaf card's pixel must reach. Close up that is a half: the drawn outline. As the texture minifies the
+// coverage left in it is a fraction that no fixed cut keeps (a half leaves nothing of an open spray, less fills it in),
+// so the cut turns into a random number, fixed to the card and about a pixel in size, and the share of pixels that pass
+// is the coverage itself (Wyman & McGuire, "Hashed Alpha Testing", I3D 2017). p: texels, lvl: mip level.
+fn alphaCut(p: vec2f, lvl: f32, card: f32) -> f32 {
+  let l0 = floor(lvl); let f = lvl - l0; let q = p + floor(card * 251.0) * vec2f(37.0, 91.0);
+  let x = mix(hash21(floor(q * exp2(-l0)) + 0.5), hash21(floor(q * exp2(-l0 - 1.0)) + 0.5), f);
+  let a = max(min(f, 1.0 - f), 1e-3); let k = 2.0 * a * (1.0 - a);
+  let u = select(1.0 - (1.0 - x) * (1.0 - x) / k, select((x - 0.5 * a) / (1.0 - a), x * x / k, x < a), x < 1.0 - a);
+  return mix(0.5, clamp(u, 0.04, 0.96), smoothstep(0.5, 2.5, lvl));
+}
+struct VegS { albedo: vec3f, N: vec3f, alpha: f32, cut: f32, rough: f32, ao: f32, param: f32, model: f32 }
 struct VegGrad { px: vec3f, py: vec3f, ux: vec2f, uy: vec2f }
 fn vegGrad(in: VOut) -> VegGrad {
   return VegGrad(dpdx(in.world), dpdy(in.world), dpdx(in.uv), dpdy(in.uv));
@@ -242,12 +260,7 @@ fn vegGrad(in: VOut) -> VegGrad {
 // The atlas holds one plane per blade half, so the curvature and waviness of a real blade, which spread its glint over
 // part of the leaf, are folded into a wider lobe (as Toksvig folds a normal map's spread into roughness): at 0.48 whole
 // leaves lit up white against the sun like blossom.
-fn leafRough(layer: i32) -> f32 {
-  if (layer <= ${FOLIAGE.PINE}) { return ${LEAF_ROUGH[FOLIAGE.PINE]}; }
-  if (layer == ${FOLIAGE.DEAD}) { return ${LEAF_ROUGH[FOLIAGE.DEAD]}; }
-  if (layer == ${FOLIAGE.CHESTNUT}) { return ${LEAF_ROUGH[FOLIAGE.CHESTNUT]}; }
-  return ${LEAF_ROUGH[FOLIAGE.OAK]};
-}
+const LEAF_ROUGH = array<f32, ${LEAF_ROUGH.length}>(${LEAF_ROUGH});
 // toEye: unit vector from the surface toward the viewer
 fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad, front: bool) -> VegS {
   let dpx = grad.px; let dpy = grad.py;
@@ -258,7 +271,7 @@ fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad, front: bool) -> 
   var Ng = select(Nv, cp / cpl, cpl > 1e-10);
   if (dot(Ng, toEye) < 0.0) { Ng = -Ng; }
   var o: VegS;
-  o.alpha = 1.0; o.rough = 0.8; o.ao = 1.0; o.param = 0.0; o.model = ${MODEL.LIT}.0;
+  o.alpha = 1.0; o.cut = 0.5; o.rough = 0.8; o.ao = 1.0; o.param = 0.0; o.model = ${MODEL.LIT}.0;
   let code = in.code;
   // tangent frame from derivatives around the vertex normal (bark) or the card plane (foliage)
   let Nf = select(Nv, Ng, code >= ${8}u);
@@ -271,9 +284,8 @@ fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad, front: bool) -> 
     let sz = vec2f(textureDimensions(sprayA));
     let lvl = max(0.0, 0.5 * log2(max(dot(dux * sz, dux * sz), dot(duy * sz, duy * sz))));
     let ta = textureSampleGrad(sprayA, vsamp, in.uv, layer, dux, duy);
+    o.alpha = ta.a; o.cut = alphaCut(in.uv * sz, lvl, in.col.a);
     let tn = textureSampleGrad(sprayN, vsamp, in.uv, layer, dux, duy);
-    // coverage keeps its weight as the texture minifies (alpha-tested mips otherwise thin out)
-    o.alpha = ta.a * (1.0 + lvl * 0.42);
     let nt = (tn.xy * 2.0 - 1.0) * 1.0526;                     // (the bake keeps |xy| <= 0.95)
     let nz = sqrt(max(1.0 - dot(nt, nt), 0.0));
     let up = select(-Ng, Ng, front);                            // the card's upper (adaxial) side
@@ -289,9 +301,10 @@ fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad, front: bool) -> 
     var col = ta.rgb * in.look.rgb;
     // sprays differ: some darker and bluer, some brighter
     let r = in.col.a;
-    col *= mix(vec3f(0.78, 0.84, 0.9), vec3f(1.08, 1.06, 0.98), r);
-    col = mix(col, vec3f(luma(col)), 0.14);
-    var rough = leafRough(layer);
+    col *= mix(vec3f(0.7, 0.8, 0.93), vec3f(1.27, 1.16, 0.96), r);
+    col *= mix(vec3f(0.78, 0.82, 0.9), vec3f(1.2, 1.14, 0.92), in.bough);
+    col = mix(col, vec3f(luma(col)), ${LEAF_GREY});
+    var rough = LEAF_ROUGH[layer];
     if (!front && layer >= ${FOLIAGE.OAK} && layer != ${FOLIAGE.DEAD}) {
       col = mix(col * 1.3, vec3f(luma(col) * 1.3), 0.18);
       rough = min(rough + 0.18, 0.85);
@@ -299,9 +312,10 @@ fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad, front: bool) -> 
     if (!front && layer == ${FOLIAGE.FIR}) { col = mix(col, vec3f(0.16, 0.2, 0.19), 0.3); }
     o.albedo = col;
     // (tn.w is the height of a texel within the branchlet: the twigs under the needles sit in their shade)
-    o.ao = in.col.r * mix(0.55, 1.0, smoothstep(0.62, 0.84, tn.w));
+    // (the baked access falls off quickly behind the outer shoots: the gaps between a crown's masses are dark)
+    o.ao = pow(in.col.r, 0.85) * mix(0.5, 1.0, smoothstep(0.62, 0.84, tn.w));
     o.rough = rough;
-    o.param = in.look.w * mix(0.55, 1.1, tn.z) * select(1.0, 0.3, layer == ${FOLIAGE.DEAD});
+    o.param = in.look.w * mix(${LEAF_THIN[0]}, ${LEAF_THIN[1]}, tn.z) * select(1.0, 0.3, layer == ${FOLIAGE.DEAD});
     o.model = ${MODEL.FOLIAGE}.0;
   } else {
     var mat = ${MAT.BARK};
@@ -345,10 +359,10 @@ fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad, front: bool) -> 
   let toEye = view.camPos.xyz - in.world;
   let dist = length(toEye);
   let S = vegSurface(in, toEye / dist, dist, grad, front);
-  if (S.alpha < 0.5) { discard; }
+  if (S.alpha < S.cut) { discard; }
   var s = surfaceDefault();
   s.albedo = S.albedo; s.N = S.N; s.roughness = S.rough; s.ao = S.ao; s.model = S.model; s.param = S.param;
-  return packG(wetten(s, in.world, false), velocityFrom(in.cur, in.prev));
+  return packG(wetten(s, in.world, false), pixelVelocity(in.pos, in.prev));
 }
 
 @fragment fn fs_shadow(in: ShadowOut) {
@@ -359,13 +373,18 @@ fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad, front: bool) -> 
   }
 }
 
-struct BakeOut { @location(0) a: vec4f, @location(1) n: vec4f }
+struct BakeOut { @location(0) a: vec4f, @location(1) n: vec4f, @builtin(sample_mask) mask: u32 }
 @fragment fn fs_bake(in: VOut, @builtin(front_facing) front: bool) -> BakeOut {
   let S = vegSurface(in, bk.d.xyz, 200.0, vegGrad(in), front);
   var o: BakeOut;
   // depth of the surface along the frame direction, -1..1 of the bounding radius
   let z = dot(in.world - vec3f(0.0, bk.ext.z, 0.0), bk.d.xyz) / bk.ext.w;
-  o.a = vec4f(S.albedo, sat((S.alpha - 0.5) / max(fwidth(S.alpha), 1e-3) + 0.5));
+  // A pixel here is wider than a leaf. Each card covers as many of the pixel's samples as its coverage says, picked at
+  // random card by card, so that the layers of a crown fill in behind one another as real ones do.
+  o.a = vec4f(S.albedo, 1.0); o.mask = 0u;
+  for (var k = 0u; k < 4u; k++) {
+    if (S.alpha > hash21(in.pos.xy + vec2f(17.0 * f32(k), 53.0 * in.col.a + 31.0 * in.col.b))) { o.mask |= 1u << k; }
+  }
   o.n = vec4f(octEncode(S.N) * 0.5 + 0.5, z * 0.5 + 0.5, S.ao);
   return o;
 }
@@ -403,6 +422,13 @@ fn projectFrame(T: TypeI, frame: vec2f, q: vec3f, hx: f32) -> vec2f {
 fn rowWidth(T: TypeI, row: u32) -> f32 {
   let p = array<f32, 6>(T.prof0.x, T.prof0.y, T.prof0.z, T.prof0.w, T.prof1.x, T.prof1.y);
   return p[min(row, 5u)];
+}
+// The crown's own half-width at a row. The outline above holds the widest reach within a row either way (treegen.js),
+// so the narrower of the rows beside it is the width here; past the ends there is nothing.
+fn rowRadius(T: TypeI, row: u32) -> f32 {
+  let below = select(rowWidth(T, row - 1u), 0.0, row == 0u);
+  let above = select(rowWidth(T, row + 1u), 0.0, row >= ${IMP.ROWS}u);
+  return min(rowWidth(T, row), min(below, above));
 }
 
 struct IOut {
@@ -469,7 +495,9 @@ struct GOutD {
   // each image sideways, cutting holes as the mesh hands off to it.
   let height = f32(row) / ${IMP.ROWS}.0;
   let stem = dot(T.prof1.zw, el.xz) * max(0.0, cy + corner.y * hy);
-  let front = mix(stem, 0.7 * wr * hx, smoothstep(0.18, 0.46, height));
+  // The bulge closes over the crown's top: held out at the outline's width there, it stood nearer the eye than the
+  // branches it shows, and from the road below a treetop rose a tenth of its height as the mesh handed over.
+  let front = mix(stem, 0.7 * mix(1.0, rowRadius(T, row), side) * hx, smoothstep(0.18, 0.46, height));
   let bulge = select(0.0, front, col == 1u && !shadow);
   let q = rV * (corner.x * hx) + uV * (corner.y * hy) + el * bulge;
   // world position with the wind's main bending (about the plant's base, as on the mesh)
@@ -500,7 +528,7 @@ struct GOutD {
   if (!shadow) { pix *= dot(ctr - view.camPos.xyz, view.camFwd.xyz); }
   let lvl = clamp(log2(max(pix / texel, 1.0)), 0.0, select(4.0, 2.0, shadow));
   o.rot = vec4f(c, s, lvl, T.imp.w);
-  o.look = vec4f(treeTint(I.b.w), T.look.w);
+  o.look = vec4f(treeTint(I.b.w), T.look.w * T.leaf.x);
   o.stand = vec4f(floor(I.b.z) / 7.0, T.imp.z * sc, I.a.y, T.misc.z);
   o.fade = lodInterval(id);
   // the bake's depth radius (trees.js: hypot(crown radius, half height)), for the shadow caster's depth offset
@@ -522,76 +550,55 @@ fn impNormal(fr: f32, uv: vec2f, layer: i32, lvl: f32) -> vec4f {
   return textureSampleLevel(impN, vsamp, impUV(fr, uv, lvl), layer, lvl);
 }
 
-// Deterministic barycentric frame blend: 3-way on near/mid impostors (offset == true), 2-way top-weight on far
+// Deterministic barycentric frame blend: 3-way on near/mid impostors (offset == true), the two heaviest frames on far
 // impostors (offset == false). Avoids stochastic frame-pick stipple and animated alpha-dither shimmer.
 fn impShade(in: IOut, offset: bool) -> GOutD {
   if (outsideLod(in.pos.xy, in.fade)) { discard; }
   let layer = i32(in.rot.w); let lvl = in.rot.z;
   let boost = 1.0 + lvl * 0.3;
-  var col: vec3f;
-  var Nl: vec3f;
-  var depthZ: f32;
-  var ao: f32;
-  if (offset) {
-    // A frame's uv outside the baked square contributes no coverage (impSample returns alpha 0)
-    // and its normal weight is zero, so skip both fetches for empty hull texels and zero weights.
-    let use0 = in.w.x > 0.0 && all(in.uv0 > vec2f(0.0)) && all(in.uv0 < vec2f(1.0));
-    let use1 = in.w.y > 0.0 && all(in.uv1 > vec2f(0.0)) && all(in.uv1 < vec2f(1.0));
-    let use2 = in.w.z > 0.0 && all(in.uv2 > vec2f(0.0)) && all(in.uv2 < vec2f(1.0));
-    if (!(use0 || use1 || use2)) { discard; }
-    var a0 = vec4f(0.0); var a1 = vec4f(0.0); var a2 = vec4f(0.0);
-    if (use0) { a0 = impSample(in.fr.x, in.uv0, layer, lvl); }
-    if (use1) { a1 = impSample(in.fr.y, in.uv1, layer, lvl); }
-    if (use2) { a2 = impSample(in.fr.z, in.uv2, layer, lvl); }
-    let cov = a0.a * in.w.x + a1.a * in.w.y + a2.a * in.w.z;
-    if (cov * boost < 0.5) { discard; }
-    let cw0 = in.w.x * a0.a; let cw1 = in.w.y * a1.a; let cw2 = in.w.z * a2.a;
-    let inv = 1.0 / max(cw0 + cw1 + cw2, 1e-4);
-    let b0 = cw0 * inv; let b1 = cw1 * inv; let b2 = cw2 * inv;
-    col = a0.rgb * b0 + a1.rgb * b1 + a2.rgb * b2;
-    var s0 = vec3f(0.0); var s1 = vec3f(0.0); var s2 = vec3f(0.0);
-    var z0 = 0.0; var z1 = 0.0; var z2 = 0.0;
-    var o0 = 0.0; var o1 = 0.0; var o2 = 0.0;
-    if (cw0 > 0.0) { let n0 = impNormal(in.fr.x, in.uv0, layer, lvl); s0 = octDecode(n0.xy * 2.0 - 1.0) * b0; z0 = n0.z * b0; o0 = n0.w * b0; }
-    if (cw1 > 0.0) { let n1 = impNormal(in.fr.y, in.uv1, layer, lvl); s1 = octDecode(n1.xy * 2.0 - 1.0) * b1; z1 = n1.z * b1; o1 = n1.w * b1; }
-    if (cw2 > 0.0) { let n2 = impNormal(in.fr.z, in.uv2, layer, lvl); s2 = octDecode(n2.xy * 2.0 - 1.0) * b2; z2 = n2.z * b2; o2 = n2.w * b2; }
-    Nl = normalize(s0 + s1 + s2 + vec3f(0.0, 1e-4, 0.0));
-    depthZ = z0 + z1 + z2;
-    ao = o0 + o1 + o2;
-  } else {
-    var fA = in.fr.x; var uA = in.uv0; var wA = in.w.x;
-    var fB = in.fr.y; var uB = in.uv1; var wB = in.w.y;
-    if (in.w.z > wA && wA <= wB) { fA = in.fr.z; uA = in.uv2; wA = in.w.z; }
-    else if (in.w.z > wB) { fB = in.fr.z; uB = in.uv2; wB = in.w.z; }
-    let ws = 1.0 / max(wA + wB, 1e-4);
-    wA *= ws; wB *= ws;
-    let useA = wA > 0.0 && all(uA > vec2f(0.0)) && all(uA < vec2f(1.0));
-    let useB = wB > 0.0 && all(uB > vec2f(0.0)) && all(uB < vec2f(1.0));
-    if (!(useA || useB)) { discard; }
-    var aA = vec4f(0.0); var aB = vec4f(0.0);
-    if (useA) { aA = impSample(fA, uA, layer, lvl); }
-    if (useB) { aB = impSample(fB, uB, layer, lvl); }
-    let cov = aA.a * wA + aB.a * wB;
-    if (cov * boost < 0.5) { discard; }
-    let cwA = wA * aA.a; let cwB = wB * aB.a;
-    let inv = 1.0 / max(cwA + cwB, 1e-4);
-    let bA = cwA * inv; let bB = cwB * inv;
-    col = aA.rgb * bA + aB.rgb * bB;
-    var sA = vec3f(0.0); var sB = vec3f(0.0);
-    var oA = 0.0; var oB = 0.0;
-    if (cwA > 0.0) { let nA = impNormal(fA, uA, layer, lvl); sA = octDecode(nA.xy * 2.0 - 1.0) * bA; oA = nA.w * bA; }
-    if (cwB > 0.0) { let nB = impNormal(fB, uB, layer, lvl); sB = octDecode(nB.xy * 2.0 - 1.0) * bB; oB = nB.w * bB; }
-    Nl = normalize(sA + sB + vec3f(0.0, 1e-4, 0.0));
-    depthZ = 0.5;
-    ao = oA + oB;
+  var w = in.w;
+  if (!offset) {
+    if (w.z <= min(w.x, w.y)) { w.z = 0.0; } else if (w.x <= w.y) { w.x = 0.0; } else { w.y = 0.0; }
+    w /= max(w.x + w.y + w.z, 1e-4);
   }
+  // A frame's uv outside the baked square contributes no coverage (impSample returns alpha 0)
+  // and its normal weight is zero, so skip both fetches for empty hull texels and zero weights.
+  let use0 = w.x > 0.0 && all(in.uv0 > vec2f(0.0)) && all(in.uv0 < vec2f(1.0));
+  let use1 = w.y > 0.0 && all(in.uv1 > vec2f(0.0)) && all(in.uv1 < vec2f(1.0));
+  let use2 = w.z > 0.0 && all(in.uv2 > vec2f(0.0)) && all(in.uv2 < vec2f(1.0));
+  if (!(use0 || use1 || use2)) { discard; }
+  var a0 = vec4f(0.0); var a1 = vec4f(0.0); var a2 = vec4f(0.0);
+  if (use0) { a0 = impSample(in.fr.x, in.uv0, layer, lvl); }
+  if (use1) { a1 = impSample(in.fr.y, in.uv1, layer, lvl); }
+  if (use2) { a2 = impSample(in.fr.z, in.uv2, layer, lvl); }
+  let cov = a0.a * w.x + a1.a * w.y + a2.a * w.z;
+  // The outline of a crown is made of sprays with daylight between them: there the baked coverage is a fraction, and a
+  // random cut fixed to the crown (as alphaCut in VEG_WGSL) lets that share of the pixels stand.
+  let q = in.uv0 * vec2f(${IMP.FW}.0, ${IMP.FH}.0) * 2.6 / exp2(floor(lvl));
+  if (cov * boost < mix(0.5, hash21(floor(q) + floor(in.stand.yz * 7.0)), 0.5)) { discard; }
+  let cw0 = w.x * a0.a; let cw1 = w.y * a1.a; let cw2 = w.z * a2.a;
+  let inv = 1.0 / max(cw0 + cw1 + cw2, 1e-4);
+  let b0 = cw0 * inv; let b1 = cw1 * inv; let b2 = cw2 * inv;
+  let col = a0.rgb * b0 + a1.rgb * b1 + a2.rgb * b2;
+  var s0 = vec3f(0.0); var s1 = vec3f(0.0); var s2 = vec3f(0.0);
+  var z0 = 0.0; var z1 = 0.0; var z2 = 0.0;
+  var o0 = 0.0; var o1 = 0.0; var o2 = 0.0;
+  if (cw0 > 0.0) { let n0 = impNormal(in.fr.x, in.uv0, layer, lvl); s0 = octDecode(n0.xy * 2.0 - 1.0) * b0; z0 = n0.z * b0; o0 = n0.w * b0; }
+  if (cw1 > 0.0) { let n1 = impNormal(in.fr.y, in.uv1, layer, lvl); s1 = octDecode(n1.xy * 2.0 - 1.0) * b1; z1 = n1.z * b1; o1 = n1.w * b1; }
+  if (cw2 > 0.0) { let n2 = impNormal(in.fr.z, in.uv2, layer, lvl); s2 = octDecode(n2.xy * 2.0 - 1.0) * b2; z2 = n2.z * b2; o2 = n2.w * b2; }
+  let Nl = normalize(s0 + s1 + s2 + vec3f(0.0, 1e-4, 0.0));
+  let depthZ = z0 + z1 + z2;
+  let ao = o0 + o1 + o2;
   var s = surfaceDefault();
-  s.albedo = col * in.look.rgb;
+  // the tree's tint goes in where the mesh has it, before the step toward grey (which the bake took without a tint):
+  // laid over the baked colour it made every tree change its shade as the mesh handed over
+  let tinted = max((col - vec3f(luma(col) * ${LEAF_GREY})) / ${1 - LEAF_GREY}, vec3f(0.0)) * in.look.rgb;
+  s.albedo = mix(tinted, vec3f(luma(tinted)), ${LEAF_GREY});
   s.N = rotY(Nl, in.rot.x, in.rot.y);
   // depth: the baked crown surface (in units of the depth radius along the frame's direction, measured from the
   // plane through the crown's centre: the hull's bulge taken out), or the hull's own
   let ps = select(in.world, in.world - in.bul + normalize(view.camPos.xyz - in.world) * ((depthZ * 2.0 - 1.0) * in.dz.w), offset);
-  // the mesh's own foliage roughness and translucency (types misc.z, look.w; see vegSurface)
+  // the mesh's own foliage roughness and translucency (types misc.z, look.w * leaf.x; see vegSurface)
   s.roughness = in.stand.w; s.ao = ao * standAO(in.stand.xy, ps.y - in.stand.z); s.model = ${MODEL.FOLIAGE}.0; s.param = in.look.w;
   let g = packG(wetten(s, ps, false), velocityFrom(view.viewProjNJ * vec4f(ps, 1.0), view.prevViewProjNJ * vec4f(ps - in.dsw, 1.0)));
   let c = view.viewProj * vec4f(ps, 1.0);
@@ -634,7 +641,7 @@ fn impShade(in: IOut, offset: bool) -> GOutD {
 const CULL_WGSL = /* wgsl */`
 ${WGSL_COMMON}
 ${WGSL_VEG_TYPES}
-struct CullU { cam: vec4f, k: vec4f, n: vec4u, planes: array<vec4f, 30>, pvp: mat4x4f, occ: vec4f, ext: vec4f }   // occ: proj x, y scale, enabled, margin; ext.x: the second cascade's far split (m)
+struct CullU { cam: vec4f, k: vec4f, n: vec4u, planes: array<vec4f, 30>, pvp: mat4x4f, occ: vec4f, ext: vec4f }   // occ: proj x, y scale, enabled, margin; ext: second cascade far split, first tall cascade, shutter displacement xz
 @group(0) @binding(0) var<uniform> cu: CullU;
 @group(0) @binding(1) var<storage, read> inst: array<Inst>;
 @group(0) @binding(2) var<storage, read_write> vis: array<u32>;
@@ -663,9 +670,9 @@ fn occluded(ctr: vec3f, rad0: f32) -> bool {
 }
 // main-view impostors beyond the shadow cascades (cu.cam.w): their own slots after every view's, and the last block
 // of vis (trees.js farBlock)
-const FAR_BLOCK = ${1 + 3 * VEG_VIEWS}u;
+const FAR_BLOCK = ${1 + 3 * VIEWS}u;
 fn emitFar(t: u32, i: u32, off: u32) {
-  let slot = (${VEG_VIEWS}u * cu.n.z + t) * 3u;
+  let slot = (${VIEWS}u * cu.n.z + t) * 3u;
   let k = atomicAdd(&args[slot * 5u + 1u], 1u);
   vis[FAR_BLOCK * cu.n.x + off + k] = i;
 }
@@ -678,14 +685,20 @@ fn emit(v: u32, t: u32, l: u32, i: u32, off: u32) {
 fn remaining(dist: f32, centre: f32, width: f32, scale: f32) -> f32 {
   return sat(0.5 + (centre * scale - dist) / max(width * scale, 1.0));
 }
-fn lodCutoffs(T: TypeI, dist: f32, size: f32, hasImp: bool) -> u32 {
+fn lodCutoffs(T: TypeI, dist: f32, size: f32, hasImp: bool, lateral: f32) -> u32 {
   // Authored bands and widths are in metres. Quality and plant size are independent of render resolution.
-  var scales = vec2f(cu.k.z);
-  if (hasImp) { scales = cu.k.xy * clamp(size, 0.8, 1.35); }
+  var scale = cu.k.y;
+  // A crown rushing across the edge of the lens cannot resolve individual
+  // sprays. Keep full trees straight ahead, undergrowth density and the
+  // outer forest unchanged. Fade across the same interval for all passes.
+  if (hasImp) {
+    let sweep = smoothstep(0.035, 0.23, lateral);
+    scale = cu.k.x * clamp(size, 0.8, 1.35) * (1.0 - 0.18 * sweep);
+  }
   // full mesh, then the reduced one (the same layout thinned, treegen.js), then the impostor or nothing; the shadow
   // casters follow the same cutoffs (GROUP1 lodInterval)
-  let full = remaining(dist, T.lod.x, T.lod.z, scales.x);
-  let reduced = max(full, remaining(dist, T.lod.y, T.lod.w, scales.y));
+  let full = remaining(dist, T.lod.x, T.lod.z, scale);
+  let reduced = max(full, remaining(dist, T.lod.y, T.lod.w, scale));
   // the second cascade serves receivers out to its far split (cu.ext.x); a tree past 0.4 of that casts there as the
   // reduced mesh, faded over a band as wide as the view's switch (the full mesh's dappled self-shadowing matters on
   // the nearest crowns; full meshes in the whole cascade tripled its cost; switching at 0.6 instead of 0.4 cost 0.05 ms
@@ -699,11 +712,13 @@ fn lodCutoffs(T: TypeI, dist: f32, size: f32, hasImp: bool) -> u32 {
   let I = inst[i];
   let t = u32(I.b.y);
   let T = types[t];
-  if (T.misc.w > 0.5 && fract(I.b.z) > cu.k.w) { return; }
+  if (T.misc.w > 0.5 && fract(I.b.z) > cu.k.z) { return; }
   let sc = I.b.x;
-  let dist = distance(I.a.xyz, cu.cam.xyz);
+  let rel = I.a.xyz - cu.cam.xyz;
+  let dist = length(rel);
+  let lateral = abs(rel.x * cu.ext.w - rel.z * cu.ext.z) / max(dist, 1.0);
   let hasImp = T.imp.w >= 0.0;
-  let packed = lodCutoffs(T, dist, sc, hasImp);
+  let packed = lodCutoffs(T, dist, sc, hasImp, lateral);
   let cuts = unpack4x8unorm(packed);
   let m0 = cuts.x > 0.0;
   let m1 = cuts.x < cuts.y;
@@ -711,7 +726,8 @@ fn lodCutoffs(T: TypeI, dist: f32, size: f32, hasImp: bool) -> u32 {
   if (!(m0 || m1 || m2)) { return; }
   vis[i] = packed;
   let ctr = I.a.xyz + vec3f(0.0, (T.imp.y + T.imp.z) * 0.5 * sc, 0.0);
-  let rad = length(vec2f(T.imp.x, (T.imp.z - T.imp.y) * 0.5)) * sc + 0.8;
+  let span = vec2f(T.imp.x, (T.imp.z - T.imp.y) * 0.5) * sc;
+  let rad = length(span) + 0.8;
   let off = u32(T.misc.x);
   for (var v = 0u; v < cu.n.y; v++) {
     if (v > 0u) {
@@ -721,14 +737,18 @@ fn lodCutoffs(T: TypeI, dist: f32, size: f32, hasImp: bool) -> u32 {
     var inside = true;
     for (var p = 0u; p < 6u; p++) {
       let pl = cu.planes[v * 6u + p];
-      if (dot(pl.xyz, ctr) + pl.w < -rad) { inside = false; break; }
+      // A sphere the height of a pine admits a large row of whole meshes
+      // beyond the left and right edges of the screen. Project the actual
+      // cylinder on each plane instead, with the same wind allowance.
+      let radius = dot(span, vec2f(length(pl.xz), abs(pl.y))) + 0.8;
+      if (dot(pl.xyz, ctr) + pl.w < -radius) { inside = false; break; }
     }
     if (!inside) { continue; }
     if (v == 0u) {
       if (occluded(ctr, rad)) { continue; }
       if (m0) { emit(v, t, 0u, i, off); }
       if (m1) { emit(v, t, 1u, i, off); }
-      if (m2) { if (cu.cam.w > 0.0 && dist > cu.cam.w) { emitFar(t, i, off); } else { emit(v, t, 2u, i, off); } }
+      if (m2) { if (cu.cam.w > 0.0 && dist > cu.cam.w) { emitFar(t, i, off); } else { emit(v, t, 2u, i, off); atomicStore(&args[${(VIEWS + 1) * 15}u * cu.n.z + 1u], 1u); } }
     } else {
       // the two coarse cascades draw the reduced mesh where the view has the full one (lodInterval widens its band)
       let fullV = select(cuts.x, cuts.z, v == 2u);
@@ -752,29 +772,4 @@ const CROWN_DEPTH = /* wgsl */`
   return bitcast<f32>(bitcast<u32>(-hi) | (lo << 5u)) * (1.0 / 1024.0);
 }`;
 
-// Depth pyramid for occlusion culling: level 0 (a fixed 512 x 256) takes the farthest depth over the screen pixels
-// it covers; each further level the farthest of four.
-const HIZ0_WGSL = /* wgsl */`
-@group(0) @binding(0) var src: texture_depth_2d;
-@group(0) @binding(1) var dst: texture_storage_2d<r32float, write>;
-@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) g: vec3u) {
-  let ds = textureDimensions(dst); let ss = vec2i(textureDimensions(src));
-  if (g.x >= ds.x || g.y >= ds.y) { return; }
-  let k = vec2f(ss) / vec2f(ds);
-  let a = vec2i(floor(vec2f(g.xy) * k)); let b = min(vec2i(ceil(vec2f(g.xy + 1u) * k)), ss);
-  var m = 1.0;
-  for (var y = a.y; y < b.y; y++) { for (var x = a.x; x < b.x; x++) { m = min(m, textureLoad(src, vec2i(x, y), 0)); } }
-  textureStore(dst, vec2i(g.xy), vec4f(m, 0.0, 0.0, 0.0));
-}`;
-const HIZ_DOWN_WGSL = /* wgsl */`
-@group(0) @binding(0) var src: texture_2d<f32>;
-@group(0) @binding(1) var dst: texture_storage_2d<r32float, write>;
-@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) g: vec3u) {
-  let ds = textureDimensions(dst);
-  if (g.x >= ds.x || g.y >= ds.y) { return; }
-  let p = vec2i(g.xy) * 2; let sm = vec2i(textureDimensions(src)) - 1;
-  let m = min(min(textureLoad(src, min(p, sm), 0).r, textureLoad(src, min(p + vec2i(1, 0), sm), 0).r), min(textureLoad(src, min(p + vec2i(0, 1), sm), 0).r, textureLoad(src, min(p + vec2i(1, 1), sm), 0).r));
-  textureStore(dst, vec2i(g.xy), vec4f(m, 0.0, 0.0, 0.0));
-}`;
-
-export { IMP, MAX_TYPES, VEG_VIEWS, TYPE_FLOATS, VEG_WGSL, IMP_WGSL, CULL_WGSL, CROWN_DEPTH, HIZ0_WGSL, HIZ_DOWN_WGSL };
+export { IMP, LEAF_THIN, MAX_TYPES, VIEWS, VEG_WGSL, IMP_WGSL, CULL_WGSL, CROWN_DEPTH };

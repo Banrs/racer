@@ -1,14 +1,13 @@
 // The circuits the game can race on. Each definition is one plain object:
-//   id, name, shortName, blurb, laps (default race length), officialLength,
+//   id, name, shortName, laps (default race length), officialLength,
 //   credits (attribution lines shown with the circuit),
-//   layout { startHeadingDeg, closeWith, closeIterations, exactHeading, segments, elev, elevInterp, elevSmooth,
-//     elevPasses, bank, datum } or, surveyed, layout { centerlineAsset (map x, y per station from the control line),
-//     corners [{ id, name, s0, s1, a, r, minor }], datum },
+//   layout { startHeadingDeg, closeWith, segments, elev, elevSmooth } for procedural circuits. For surveys,
+//   prepareCircuit loads the paired edges, timing axis, road, pits,
+//   named bends and surface fields into def.course.
+//   Procedural circuits also supply
 //   halfWidth, widths, zoneDefault, zones ([{ side, from, to, runoff, width, barrier ('armco' | 'wall' | 'wallFence' |
-//     'tires' | 'pitwall' | 'none': no barrier drawn), step (the barrier steps at `from`: the run before ends there) }]),
-//   kerbs, kerbScheme ('redWhite' | 'redYellow' | 'yellowBlue'), kerbSchemes
-//   ([{ side, from, to, scheme }]), sectors, formationDistance, straightModeZones, startGrid,
-//   surveyProfile, crossSectionsAsset, bandStep (surveyed circuits),
+//     'tires' | 'pitwall' | 'none': no barrier drawn) }]),
+//   kerbScheme ('redWhite' | 'redYellow' | 'yellowBlue'), sectors, formationDistance, straightModeZones, startGrid,
 //   env (terrain shape and texture extents, vegetation, lake, building sites), venue (trackside dressing: pits,
 //   bridges [position, sign, kind], gantries [position, clearance] for surveyed overhead portals, ...), signs.
 // Positions along the lap are [segment id, offset m, 'start' | 'end'] or a station in metres.

@@ -1,10 +1,10 @@
-// Driver body and helmet assets: material zones, quantized mesh decoder, and cached loaders.
+// The driver's body asset: material zones, the quantized mesh decoder, the draped cloth of the overall, and its loader.
+// (The helmet, head restraint and boots are built from code: helmet.js, gear.js. figure.js joins them all.)
 import { assetBytes } from '../../core/assets.js';
 import { inflateRaw, readMeshIndices, readDeltaPlanes16 } from '../../core/binary.js';
 import { DRIVER_BODY } from './driverbody.js';
-import { HELMET_DATA } from './helmetdata.js';
 
-// Material zones of the driver figure (body carries 0..4 and 7, helmet 5..9; shaded in render/people.js).
+// Material zones of the driver figure (shaded in render/people.js).
 const PZONE = {
   SUIT: 0,        // fireproof overall: woven aramid, team colours
   GLOVE: 1,       // gauntlet glove: suede palm, printed back
@@ -13,9 +13,16 @@ const PZONE = {
   BALACLAVA: 4,   // knitted fireproof hood over the neck
   SHELL: 5,       // helmet shell: painted, lacquered
   VISOR: 6,       // helmet visor: dark tinted, mirror-like
-  TRIM: 7,        // rubber and accent trim: helmet gaskets, visor pivots; suit belt, epaulettes, collar, zip, boot strap
-  PAD: 8,         // helmet lining and neck roll: dark fabric
+  TRIM: 7,        // the overall's belt and collar edge
+  PAD: 8,         // helmet lining: dark fabric
   VENT: 9,        // recessed vent openings: near black
+  RUBBER: 10,     // helmet gaskets, pivots, the shell's edge
+  METAL: 11,      // screws and the restraint's posts
+  TAB: 12,        // tear-off tabs on the visor
+  CARBON: 13,     // the head restraint: lacquered carbon
+  STRAP: 14,      // its tethers: woven webbing
+  BELT: 15,       // the harness: webbing in the team's second colour
+  LOCK: 16,       // its cam lock's turning handle: anodized
 };
 
 function decodeMesh(raw, skinned, recentIndices) {
@@ -65,63 +72,68 @@ function decodeMesh(raw, skinned, recentIndices) {
     }
     Object.assign(mesh, skin);
   }
-  if (offset !== raw.length) throw new Error('Unexpected bytes after driver mesh');
+  mesh.end = offset;
   return mesh;
 }
 
-function meshLoader({ asset, recentIndices = false, ...metadata }, skinned = false, post = null) {
-  let cached;
-  async function load() {
-    const raw = await inflateRaw(await assetBytes(asset));
-    const mesh = { ...metadata, ...decodeMesh(raw, skinned, recentIndices) };
-    return post ? post(mesh) : mesh;
+// Every triangle cut in four at the middles of its edges. The new vertices follow the `count` corners in the order their
+// edges are met: `ends` holds the two corners of each.
+function subdivide(corners, count) {
+  const middles = new Map(), ends = [], fine = new Uint32Array(corners.length * 4);
+  const middle = (a, b) => {
+    const key = Math.min(a, b) * 65536 + Math.max(a, b);
+    let v = middles.get(key);
+    if (v === undefined) { middles.set(key, v = count + ends.length / 2); ends.push(a, b); }
+    return v;
+  };
+  for (let t = 0, o = 0; t < corners.length; t += 3) {
+    const a = corners[t], b = corners[t + 1], c = corners[t + 2], x = middle(a, b), y = middle(b, c), z = middle(c, a);
+    for (const v of [a, x, z, x, b, y, z, y, c, x, y, z]) fine[o++] = v;
   }
-  return () => cached ??= load().catch((error) => { cached = undefined; throw error; });
+  return { fine, ends: Uint32Array.from(ends), count: count + ends.length / 2 };
 }
 
-// The helmet source model's outer shell is authored inside out; flip any SHELL piece whose faces mostly point inward.
-function orientShell(mesh) {
-  const { positions: P, normals: N, zones: Z, indices: I } = mesh, n = Z.length;
-  const keys = new Float64Array(n), order = new Uint32Array(n);
-  for (let i = 0; i < n; i++) {
-    const q = (k) => Math.round((P[i * 3 + k] + 0.5) * 1e5);
-    keys[i] = (q(0) * 131072 + q(1)) * 131072 + q(2);
-    order[i] = i;
-  }
-  order.sort((a, b) => keys[a] - keys[b]);
-  const parent = new Int32Array(n);
-  for (let i = 0; i < n; i++) parent[i] = i;
-  const find = (x) => { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
-  const join = (a, b) => { a = find(a); b = find(b); if (a !== b) parent[a] = b; };
-  for (let k = 1; k < n; k++) if (keys[order[k]] === keys[order[k - 1]]) join(order[k], order[k - 1]);
-  for (let t = 0; t < I.length; t += 3) { join(I[t], I[t + 1]); join(I[t], I[t + 2]); }
-  const inward = new Map(), total = new Map();
-  for (let t = 0; t < I.length; t += 3) {
-    if (Z[I[t]] !== PZONE.SHELL) continue;
-    const a = I[t] * 3, b = I[t + 1] * 3, c = I[t + 2] * 3;
-    const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2];
-    const vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
-    const fx = uy * vz - uz * vy, fy = uz * vx - ux * vz, fz = ux * vy - uy * vx;
-    const area = Math.hypot(fx, fy, fz);
-    const dot = (P[a] + P[b] + P[c]) * fx + (P[a + 1] + P[b + 1] + P[c + 1]) * fy + (P[a + 2] + P[b + 2] + P[c + 2]) * fz;
-    const root = find(I[t]);
-    total.set(root, (total.get(root) || 0) + area);
-    if (dot < 0) inward.set(root, (inward.get(root) || 0) + area);
-  }
-  const flip = new Set();
-  for (const [root, area] of total) if ((inward.get(root) || 0) > 0.8 * area) flip.add(root);
-  if (!flip.size) return mesh;
-  const flipped = new Uint8Array(n);
-  for (let t = 0; t < I.length; t += 3) {
-    if (Z[I[t]] !== PZONE.SHELL || !flip.has(find(I[t]))) continue;
-    const b = I[t + 1]; I[t + 1] = I[t + 2]; I[t + 2] = b;
-    for (let k = 0; k < 3; k++) flipped[I[t + k]] = 1;
-  }
-  for (let i = 0; i < n; i++) if (flipped[i]) { N[i * 3] = -N[i * 3]; N[i * 3 + 1] = -N[i * 3 + 1]; N[i * 3 + 2] = -N[i * 3 + 2]; }
+// The overall (tools/tailor_driver.mjs): its corners are the mesh's vertices from `first` on, and its triangles the
+// indices from `from` on. Two draped shapes of the subdivided cloth in the rest pose, standing and seated, kept as steps
+// from the pattern: a corner's from the corner before it, a middle's from the mean of its edge's ends.
+function decodeCloth(raw, mesh) {
+  const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+  let offset = mesh.end;
+  const first = view.getUint32(offset, true), from = view.getUint32(offset + 4, true), unit = view.getFloat32(offset + 8, true);
+  offset += 12;
+  const corners = mesh.indices.slice(from).map((v) => v - first), n = mesh.zones.length - first, { fine, ends, count } = subdivide(corners, n);
+  const pattern = new Float32Array(count * 3);
+  pattern.set(mesh.positions.subarray(first * 3));
+  for (let i = n; i < count; i++) for (let k = 0; k < 3; k++) pattern[i * 3 + k] = (pattern[ends[(i - n) * 2] * 3 + k] + pattern[ends[(i - n) * 2 + 1] * 3 + k]) / 2;
+  const steps = (length) => {
+    const low = offset, high = offset + length;
+    offset += 2 * length;
+    return (i) => { const d = raw[low + i] | (raw[high + i] << 8); return (d >>> 1) ^ -(d & 1); };
+  };
+  const shape = (base) => {
+    const out = new Float32Array(count * 3), q = new Int32Array(count);
+    for (let k = 0; k < 3; k++) {
+      const corner = steps(n), rest = steps(count - n);
+      for (let i = 0, last = 0; i < n; i++) q[i] = last += corner(i);
+      for (let i = n, e = 0; i < count; i++, e += 2) q[i] = Math.round((q[ends[e]] + q[ends[e + 1]]) / 2) + rest(i - n);
+      for (let i = 0; i < count; i++) out[i * 3 + k] = base[i * 3 + k] + q[i] * unit;
+    }
+    return out;
+  };
+  const standing = shape(pattern), seated = shape(standing);
+  mesh.end = offset;
+  return { first, from, corners, fine, ends, count, pattern, standing, seated };
+}
+
+let cached;
+async function load() {
+  const { asset, ...metadata } = DRIVER_BODY, raw = await inflateRaw(await assetBytes(asset));
+  const mesh = { ...metadata, ...decodeMesh(raw, true, true) };
+  mesh.cloth = decodeCloth(raw, mesh);
+  if (mesh.end !== raw.length) throw new Error('Unexpected bytes after the driver mesh');
   return mesh;
 }
+// The body as stored: gloves, hood, collar, belt and the overall's corners at the pattern's shape, and its cloth.
+const loadDriverBody = () => cached ??= load().catch((error) => { cached = undefined; throw error; });
 
-const loadDriverBody = meshLoader(DRIVER_BODY, true);
-const loadDriverHelmet = meshLoader(HELMET_DATA, false, orientShell);
-
-export { PZONE, loadDriverBody, loadDriverHelmet };
+export { PZONE, decodeMesh, subdivide, loadDriverBody };

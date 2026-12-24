@@ -22,7 +22,7 @@
 //  - opts.drivers (per grid slot, null for none: { aggression, patience, consistency, lateBrake (0..1), wet, tyres
 //    (-1..1) }, game/rivals.js): the rival at that slot races to a style of their own in place of traits drawn from
 //    the seed (car.driver): how they attack and defend, how they go in the rain, how long their tyres last.
-import { clamp, lerp, smoothstep, wrapAngle, mulberry32 } from '../core/math.js';
+import { clamp, saturate, lerp, smoothstep, wrapAngle, mulberry32 } from '../core/math.js';
 import { getTrack } from '../world/track/track.js';
 import { makeCarParams, classParams, SIM_HZ, RAD_TO_RPM } from './params.js';
 import { Car } from './vehicle.js';
@@ -65,6 +65,11 @@ function wake(out, x, y, vLead, vFollow, W, Lc) {
 }
 const AI_ASSISTS = Object.freeze({ abs: 2, tc: 2, sc: 1, steerHelp: 0, autoGears: true });
 const SAT_AXES = new Float64Array(8);
+const SAT_DEPTH = new Float64Array(8);  // per axis of SAT_AXES: how deep the two boxes overlap along it (m), and the side B is on (+-1)
+const CORNER_R = 0.2;                   // radius of a car's corners in plan (m; the bodies' own are 0.2 to 0.5)
+// How much of the closing speed vn (m/s) two cars part with again: about a quarter in a nudge, where the bodywork
+// springs back, under a tenth in a crash, which crushes it, and nothing while they lean on each other.
+const rebound = (vn) => Math.min(1, vn / 0.3) * (0.07 + 0.18 * Math.exp(-vn / 5));
 const MARK = 25;       // metres between timing marks used for live gaps
 const WET_SKILL = [0.006, 0.014];   // pace a driver at home in the rain finds on a track wet through, and one who is not gives away
 const TYRE_CARE = 0.15;             // how much longer a set lasts under the gentlest driver, and how much shorter under the hardest
@@ -79,6 +84,24 @@ const START_GRID_SIZE = { slots: 20, width: 3, bracket: 0.55, stroke: 0.12 };
 const LEMANS = { angle: 0.61, gap: 7.4, wallClear: 0.45, mark: 0.9, lane: 4.1 };
 // A parked car's footprint for the runners (m, car frame): its half width plus a body's clearance, and half length.
 const HULL = { x: 1.20, z: 2.74 };
+// A driver's sprint over `dist` metres to the door: off the mark at OFF (m/s^2), the push fading toward the top speed vMax,
+// then braking at HALT into the last step, still moving at ARRIVE (m/s) when the hand takes the car.
+const SPRINT = { off: 7.6, halt: 6.8, arrive: 1.1 };
+function sprintPlan(dist, vMax) {
+  const { off, halt, arrive } = SPRINT, tau = vMax / off;
+  const speed = (t) => vMax * (1 - Math.exp(-t / tau)), far = (t) => vMax * t - tau * speed(t);
+  let lo = 0, hi = 20;
+  for (let i = 0; i < 40; i++) {
+    const t = (lo + hi) / 2, v = speed(t);
+    if (far(t) + Math.max(0, v * v - arrive * arrive) / (2 * halt) < dist) lo = t; else hi = t;
+  }
+  return { dist, vMax, tau, peak: lo, time: lo + Math.max(0, speed(lo) - arrive) / halt };
+}
+// How far along it is at t (0..1).
+function sprintAt(plan, t) {
+  const { vMax, tau, peak, dist } = plan, on = Math.min(t, peak), v = vMax * (1 - Math.exp(-on / tau)), left = Math.min(t, plan.time) - on;
+  return t >= plan.time ? 1 : clamp((vMax * on - tau * v + v * left - 0.5 * SPRINT.halt * left * left) / dist, 0, 1);
+}
 const STARTS = ['standing', 'rolling', 'formation', 'lemans'];
 // Track limits. A car is out of the circuit once its centre is LIMIT_OUT (m) beyond the barrier line (through an
 // opening onto the open ground) and back once within LIMIT_IN of it. Where a barrier stands at the car's station
@@ -104,7 +127,8 @@ function mergeAssists(h, a) {
   h.aids = aidsPreset(h);
 }
 
-function modelClass(model) { return model?.class === 'f1' ? 'f1' : 'lmh'; }
+// The physics class (params.js) a model races in: 'f1', 'gt3', or 'lmh' for everything else.
+function modelClass(model) { const c = model?.class; return c === 'f1' || c === 'gt3' ? c : 'lmh'; }
 
 function physicsDims(model) {
   const source = model?.dims;
@@ -151,7 +175,7 @@ class Race {
     this.h = 1 / SIM_HZ;
     this.aiDecim = 4;
     this.paceSpeed = 33;
-    this.formationDistance = this._runUpDist = track.formationDistance ?? 560;
+    this.formationDistance = track.formationDistance ?? 560;
     this.events = [];
     const models = Array.from({ length: n }, (_, k) => opts.models?.[k] ?? null);
     const classes = models.map(modelClass);
@@ -160,25 +184,31 @@ class Race {
     const f1Field = classes.includes('f1');
     let start = STARTS.includes(opts.start) ? opts.start : f1Field ? 'standing' : 'rolling';
     if (start === 'lemans' && f1Field) start = 'standing';     // (open cockpits on a grid: nobody runs to a Formula 1 car)
+    if (start === 'lemans' && classes.includes('gt3')) start = 'rolling';     // (nor to a GT3 car, whose doors do not open)
     if (opts.flyingStart) start = 'rolling';
     this.start = start;
     this.lemans = start === 'lemans';
     // a grid (or the echelon) with lights; 'formation' ends on the grid only for a field with an F1 car
     this.standingStart = start === 'standing' || this.lemans || (start === 'formation' && f1Field);
+    // Forward offsets mark a separate painted start on the main
+    // straight. A flying lap still starts and ends at the timing line.
+    this.rollingGate = opts.flyingStart || this.standingStart ? 0 : Math.max(0,track.def?.startGrid?.start ?? 0);
     // a formation lap ahead of a rolling start: the field sets off just past the line and comes round to it
     if (start === 'formation' && !this.standingStart) this.formationDistance = Math.max(this.formationDistance, track.length - (Math.ceil(n / 2) - 1) * ROW_GAP - 30);
+    // On a narrow grid in a bend the rear rows must clear the apex
+    // before converging on the racing line, even after pole is away.
+    this.laneEnd = !this.lemans && !opts.flyingStart ? track.def?.startGrid?.laneEnd : null;
     this.startLights = 0;
     this._greenDone = false;
     this.lines = new Map();
     // Weather: the tyres' friction on this track as a share of the dry (1 = dry, about 0.8 = wet tyres in the rain).
     // It scales the tyre itself, so the racing line, the rivals' limits and the driving aids all follow it. Weather
     // that moves (sim/weather.js: showers that come and go) moves it during the race: the field is built at the
-    // driest grip the race will see, and _weatherGrip() scales every tyre and blends each rival's plan toward the
-    // one built at the wettest (prepare).
+    // driest grip the race will see, and _weatherGrip() scales every tyre and moves each rival's plan toward the
+    // wettest's.
     const weather = this.weather = new Weather(opts.weather, this.seed);
-    this.liveGrip = weather.dynamic && weather.gripHi - weather.gripLo > 0.01;
-    const grip = this.grip = this.liveGrip ? weather.gripHi : opts.grip ?? weather.gripAt(0);
-    const wet = (p) => { p.tire.mu *= grip; return p; };
+    this.liveGrip = weather.dynamic;
+    const grip = this.grip = weather.gripHi;
     const rnd = mulberry32(this.seed);
     this._lightsOut = 5 + 0.2 + 2.8 * mulberry32(this.seed ^ 0x574a8f25)();
     const L = track.length;
@@ -203,13 +233,13 @@ class Race {
       const who = (!isPlayer && opts.drivers?.[k]) || null;
       const lim = aiLimits(isPlayer ? 0.6 : skill, this.difficulty);
       const cls = classes[k], dims = physicsDims(models[k]), base = classParams(cls);
-      const cp = wet(makeCarParams(base, dims));
+      const cp = makeCarParams(base, dims);
       // Use the player's model as its class representative, and the first grid entry of each other class.
       let line = this.lines.get(cls);
       if (!line) {
         const ownClass = cls === classes[ownSlot];
-        const representative = ownClass && k !== ownSlot ? wet(makeCarParams(base, physicsDims(models[ownSlot]))) : cp;
-        line = new RacingLine(track, representative);
+        const representative = ownClass && k !== ownSlot ? makeCarParams(base, physicsDims(models[ownSlot])) : cp;
+        line = new RacingLine(track, representative, grip);
         this.lines.set(cls, line);
       }
       const car = new Car(track, cp, k, this.events);
@@ -226,10 +256,8 @@ class Race {
         skill: isPlayer ? 0.6 : skill, aggression: who?.aggression ?? aggression, seed: this.seed + k * 7919, grip: aiGrip, brake: lim.brake,
         // (a style's consistency is half the driver's own, half what the day's pace gives them)
         traits: who ? { patience: who.patience, lateBrake: who.lateBrake, consistency: clamp(0.5 * who.consistency + 0.5 * (0.3 + 0.55 * skill), 0, 1) } : undefined,
-        profile: line.makeProfile({ grip: aiGrip, brake: lim.brake }),
       });
       car.driver = who;
-      if (!isPlayer && this.control) car.ai.lateProfile();
       car.aiActive = true;
       car.remote = !this.control;     // a client simulates no car until the host hands it one
       car._tPrev = car._tNow = 0;     // race times of a remote car's previous and latest states
@@ -241,13 +269,17 @@ class Race {
     this.player = this.playerIndex >= 0 ? this.cars[this.playerIndex] : null;
     this.humans = this.cars.filter((c) => c.isPlayer);
     this.line = this.cars[ownSlot].line;
-    this._gripNow = grip;
+    this._setGrip(this._gripNow = grip);
     // Tyres that wear (sim/compound.js): a car's grip is then the weather's share times its own tyres'.
     this.tyres = !!opts.tyres;
     // the least grip the rivals' plans are built for: the wettest the race will see, on the worst tyres they cover
     this._planLo = (this.liveGrip ? weather.gripLo : grip) * (this.tyres ? TYRE_FLOOR : 1);
-    // (grip that moves: each rival's plans at that least grip are still to build, see prepare())
-    this.planning = this.liveGrip || this.tyres; this._wetNext = 0; this._wetTyres = false;
+    for (const line of this.lines.values()) {
+      const ais = this.cars.filter((c) => c.line === line).map((c) => c.ai);
+      line.setRange(ais.map((a) => a.gripK), ais.flatMap((a) => [a.brakeK, a.brakeK * a.lateK]), [grip, this._planLo]);
+      // (at the least grip too, so that nothing is left to build during the race)
+      for (const a of ais) { if (this._planLo < grip) a.setPlan(1); a.setPlan(0); }
+    }
     this._wx = {};
     if (this.tyres) this._fitTyres(opts.tyres);
     this._wetSkill();
@@ -307,8 +339,11 @@ class Race {
     const sin = Math.sin(LEMANS.angle), cos = Math.cos(LEMANS.angle);
     return this.cars.map((c, k) => {
       const s = poleBar - 3 - k * LEMANS.gap, f = track.frame(s, fr), i = f.i;
-      // tail toward the wall: out on the paved apron where there is one, otherwise just inside the road's edge
-      const edgeR = f.hw - f.edgeShift, apron = track.runType[1][i] === 4 && track.wall[1][i] - edgeR > 1.2;
+      // Surveyed bays stay inside the painted edge. A service road
+      // or an open pit merge can put the next wall tens of metres
+      // farther away than the parked cars either side.
+      const edgeR = f.hw - f.edgeShift;
+      const apron = !track.surveyRoad && track.runType[1][i] === 4 && track.wall[1][i] - edgeR > 1.2;
       const reach = c.p.halfExtents[2] * sin + c.p.halfExtents[0] * cos;
       const d = -((apron ? track.wall[1][i] - LEMANS.wallClear : edgeR - 0.3) - reach);
       // the driver's mark: across the road from the left door (about 1.3 m out from the car's centreline)
@@ -317,9 +352,8 @@ class Race {
       // good ones, every time (nothing to practise here yet)
       const skill = c.isPlayer ? 0.85 : c.ai.skill, luck = c.isPlayer ? 0.5 : rnd();
       const dist = Math.max(3, mark.d - d - 1.3 * cos);
-      const vMax = 5.6 + 1.0 * skill + 0.4 * (luck - 0.5), acc = 4.4, dAcc = vMax * vMax / (2 * acc);
-      const run = (dist > dAcc ? vMax / acc + (dist - dAcc) / vMax : Math.sqrt(2 * dist / acc)) + 0.3;      // (+ pulling up at the door)
-      const board = { ...mark, react: 0.42 - 0.2 * skill + 0.1 * luck, run, enter: 3.9 - 0.7 * skill + 0.5 * luck, fire: 1.3 - 0.2 * skill, end: 0 };
+      const sprint = sprintPlan(dist, 6.0 + 1.0 * skill + 0.4 * (luck - 0.5));
+      const board = { ...mark, react: 0.42 - 0.2 * skill + 0.1 * luck, sprint, run: sprint.time, enter: 3.55 - 0.7 * skill + 0.5 * luck, fire: 1.3 - 0.2 * skill, end: 0 };
       board.end = board.react + board.run + board.enter + board.fire;
       c.board = board;
       return { s, d, yaw: LEMANS.angle, bar: s };
@@ -328,17 +362,9 @@ class Race {
 
   // Where a car's driver is in the Le Mans start (see _echelon and _stepLeMansRunners).
   boardStage(car, out = {}) {
-    const b = car.board, r = car.runner;
-    out.stage = 'away'; out.t = 1;
-    if (!b || !r) return out;
-    if (this.phase === 'formation' || this.phase === 'grid') {
-      out.stage = r.dsq ? 'dsq' : 'wait'; out.t = 0; return out;
-    }
-    out.stage = r.state;
-    if (r.state === 'enter') out.t = clamp(r.enterT, 0, 1);
-    else if (r.state === 'fire') out.t = clamp(r.fireT, 0, 1);
-    else if (r.state === 'run') out.t = clamp(1 - r.dDoor / Math.max(1, r.totalDist), 0, 1);
-    else out.t = r.state === 'away' ? 1 : 0;
+    const r = car.runner, st = out.stage = r ? r.state : 'away';
+    out.t = st === 'away' ? 1 : st === 'enter' ? r.enterT : st === 'fire' ? r.fireT
+      : st === 'run' ? clamp(1 - r.dDoor / Math.max(1, r.totalDist), 0, 1) : 0;
     return out;
   }
 
@@ -368,9 +394,7 @@ class Race {
   _initLeMansRunners() {
     if (!this.lemans) return;
     for (const c of this.cars) {
-      const b = c.board;
-      if (!b) continue;
-      const mp = this.track.toWorld(b.s, b.d);
+      const b = c.board, mp = this.track.toWorld(b.s, b.d);
       const { doorX, doorZ, doorFaceYaw } = this._doorAnchor(c, {});
       const dx = doorX - mp[0], dz = doorZ - mp[2];
       const totalDist = Math.hypot(dx, dz) || 1;
@@ -383,9 +407,9 @@ class Race {
         totalDist, dDoor: totalDist,
         vx: 0, vz: 0, speed: 0, accel: 0, turnRate: 0,
         yaw: runYaw, runYaw, doorFaceYaw,
-        phase: 0, dist: 0,
+        phase: 0,
         state: 'wait', enterT: 0, fireT: 0,
-        doorOpen: 0, doorReach: 0, nearDoor: false, doorPrompted: false, auto: false, autoBrake: 6, autoCruise: 2.4,
+        ready: 0, doorOpen: 0, doorReach: 0, nearDoor: false, doorPrompted: false, auto: false, autoBrake: 6, autoCruise: 2.4,
         dsq: false, dsqClock: 0,
       };
     }
@@ -394,11 +418,11 @@ class Race {
   _stepLeMansDsq(c, r, h) {
     r.dsqClock += h;
     r.speed = Math.max(0, r.speed - 10 * h);
-    r.accel = 0; r.turnRate = 0;
-    if (c.isPlayer && !c.finished && r.dsqClock > 2.8) {
+    r.accel = 0; r.turnRate = 0; r.ready = 0;
+    if (!c.finished && r.dsqClock > 2.8) {
       c.finished = true; c.finishTime = Infinity; c.finishPlace = Infinity;
       this._updateOrder();
-      if (this.humans.every((q) => q.finished)) { this.startLights = 0; this._setPhase('finished'); }
+      this.startLights = 0; this._setPhase('finished');
     }
   }
 
@@ -407,25 +431,21 @@ class Race {
     const src = this._input;
     for (const c of this.cars) {
       const r = c.runner, b = c.board;
-      if (!r || !b || r.state === 'away') continue;
+      if (r.state === 'away') continue;
       if (c.remote && (c.speed > 0.5 || Math.hypot(c.pos[0] - (c._gridX ?? c.pos[0]), c.pos[2] - (c._gridZ ?? c.pos[2])) > 0.6)) {
         r.state = 'away'; r.doorOpen = 0; r.speed = 0; r.accel = 0; r.turnRate = 0;
         continue;
       }
       this._doorAnchor(c, r);      // (in case the car was nudged)
 
-      if (r.dsq) { this._stepLeMansDsq(c, r, h); continue; }
-
       const humanLive = c.isPlayer && !c.aiActive && !c.remote && src !== null;
       if (r.state === 'enter') {
-        r.speed = 0; r.accel = 0; r.turnRate = 0;
         r.enterT = Math.min(1, r.enterT + h / Math.max(0.5, b.enter));
         r.doorOpen = doorOpenAt('enter', r.enterT);
         if (r.enterT >= 1) { r.state = 'fire'; r.fireT = 0; }
         continue;
       }
       if (r.state === 'fire') {
-        r.speed = 0; r.accel = 0; r.turnRate = 0;
         r.fireT = Math.min(1, r.fireT + h / Math.max(0.3, b.fire));
         r.doorOpen = doorOpenAt('fire', r.fireT);
         if (r.fireT >= 1) {
@@ -478,7 +498,7 @@ class Race {
           const targetSpeed = fwd * vMax;
           let a = 0;
           if (rev > 0.05) a = -9.5 * rev;
-          else if (targetSpeed > r.speed) a = Math.min(6.6, (targetSpeed - r.speed) / Math.max(0.05, h));
+          else if (targetSpeed > r.speed) a = Math.min(SPRINT.off * (1 - 0.92 * r.speed / vMax), (targetSpeed - r.speed) / Math.max(0.05, h));
           else a = Math.max(-6.2, (targetSpeed - r.speed) / Math.max(0.05, h));
           r.speed = clamp(r.speed + a * h, 0, vMax);
           const fx = -Math.sin(r.yaw), fz = -Math.cos(r.yaw);
@@ -509,19 +529,18 @@ class Race {
         // AI runner (or a headless run without live input): on the timetable, accelerating off the mark and pulling up
         // at the door, squaring up to the car over the last few strides
         r.state = 'run';
-        const u = clamp((this.time - b.react) / Math.max(0.4, b.run), 0, 1);
-        const sPos = u * u * (3 - 2 * u);
+        const t = this.time - b.react, u = clamp(t / b.run, 0, 1), sPos = sprintAt(b.sprint, t);
         const nx = r.startX + (r.doorX - r.startX) * sPos;
         const nz = r.startZ + (r.doorZ - r.startZ) * sPos;
         const stepX = nx - r.x, stepZ = nz - r.z;
         r.x = nx; r.z = nz;
         r.speed = Math.hypot(stepX, stepZ) / h;
         r.vx = stepX / h; r.vz = stepZ / h;
-        const nextYaw = r.runYaw + wrapAngle(r.doorFaceYaw - r.runYaw) * smoothstep(0.62, 1.0, u);
+        const nextYaw = r.runYaw + wrapAngle(r.doorFaceYaw - r.runYaw) * smoothstep(0.66, 1.0, u);
         r.turnRate = wrapAngle(nextYaw - r.yaw) / h;
         r.yaw = nextYaw;
         r.dDoor = Math.hypot(r.doorX - r.x, r.doorZ - r.z);
-        r.doorReach = smoothstep(0.80, 0.99, u);
+        r.doorReach = smoothstep(1.7, 0.25, r.dDoor);
         r.doorOpen = 0;
         if (u >= 1) {
           this._beginEnter(r);
@@ -530,9 +549,7 @@ class Race {
       }
       const instAcc = (r.speed - prevSpeed) / h;
       r.accel += (instAcc - r.accel) * Math.min(1, h * 12);
-      const stepDist = r.speed * h;
-      r.dist += stepDist;
-      r.phase += stepDist / strideLength(r.speed);
+      r.phase += r.speed * h / strideLength(r.speed);
     }
   }
 
@@ -564,20 +581,21 @@ class Race {
 
   // The field two by two at the formation pace, its leader `distance` metres before the line.
   _placeRolling(distance) {
-    const track = this.track, L = track.length, s0 = L - distance;
+    const track = this.track, L = track.length, s0 = L + this.rollingGate - distance;
+    const lateral = Math.min(GRID_LAT,track.def?.startGrid?.lateral ?? GRID_LAT);
     for (let k = 0; k < this.cars.length; k++) {
       const car = this.cars[k];
       const row = k >> 1, left = (k & 1) === 0;
       const s = track.wrapS(s0 - row * ROW_GAP);
-      car.ai.formD = left ? GRID_LAT : -GRID_LAT;
+      car.ai.formD = left ? lateral : -lateral;
       car.reset(s, car.ai.formD, this.paceAt(s));
       if (car.aiActive) car.assists = AI_ASSISTS;
       car._sPrev = car.s;
-      car.crossings = 0;
-      car.raceDist = car.s - L;
+      car.crossings = s0 - row * ROW_GAP >= L ? 1 : 0;
+      car.raceDist = (car.crossings-1)*L + car.s;
     }
     this._updateOrder();
-    this.timeToGreen = this._timeToLine(this.cars[0].s);
+    this.timeToGreen = this._timeToStart(this.cars[0].s);
   }
 
   _initRaceState(car) {
@@ -622,6 +640,12 @@ class Race {
   paceAt(s) { return this.line._lerp(this.pace, s); }
   _timeToLine(s) { const f = this.track.wrapS(s) / this.line.ds, i = Math.min(this.line.m - 1, Math.floor(f)); return lerp(this._paceTime[i], this._paceTime[i + 1], f - i); }
 
+  _timeToStart(s) {
+    if (!this.rollingGate) return this._timeToLine(s);
+    const remaining = this._timeToLine(s) - this._timeToLine(this.rollingGate);
+    return remaining + (s > this.rollingGate ? this._paceTime[0] : 0);
+  }
+
   _placeOnGrid() {
     for (const c of this.cars) {
       const slot = this.grid[c.index];
@@ -643,7 +667,9 @@ class Race {
     // 75 m each driver fans out towards their assigned box as the whole field slows.
     const L = this.track.length, remain = L - this._formationProgress;
     const lead = this.grid[0].s + this._formationProgress;
-    const speed = this._formationSpeed = Math.min(this.paceAt(lead), this._formationSpeed + 1.8 * h, Math.sqrt(4 * remain));
+    const v0 = this._formationSpeed;
+    const speed = this._formationSpeed = Math.min(this.paceAt(lead), v0 + 1.8 * h, Math.sqrt(4 * remain));
+    const pull = clamp(0.12 + 0.3 * (speed - v0) / (1.8 * h), 0, 0.5);      // the throttle that goes with it, to be heard
     const ds = Math.min(speed * h, remain);
     this._formationProgress += ds;
     if (L - this._formationProgress < 0.005) {
@@ -661,7 +687,10 @@ class Race {
       c.startPhase = true;
       c.pPos[0] = px; c.pPos[1] = py; c.pPos[2] = pz;
       c.pQuat[0] = qx; c.pQuat[1] = qy; c.pQuat[2] = qz; c.pQuat[3] = qw;
-      for (const w of c.wheels) { w.pSpin = w.spin; w.spin += ds / w.radius; }
+      // the wheels turned into the road's bend (steer: + = right, the curvature + = left), the same all through a step
+      const steer = -Math.atan(c.p.wheelbase * c._frame.k);
+      c.steerAngle = steer; c.steer = clamp(steer / c.p.steerLock, -1, 1); c.throttle = pull;
+      for (const w of c.wheels) { w.pSpin = w.spin; w.spin += ds / w.radius; if (w.front) w.steer = w.pSteer = steer; }
       c.raceDist = s;
     }
   }
@@ -695,7 +724,7 @@ class Race {
         this._collideCars();
         for (const c of this.cars) if (c !== pl) {
           c.vel[0] = c.vel[1] = c.vel[2] = 0; c.angVelB[0] = c.angVelB[1] = c.angVelB[2] = 0; c.angVel[0] = c.angVel[1] = c.angVel[2] = 0;
-          const loc = c._loc; this.track.locate(c.pos[0], c.pos[2], c.trackHint, loc);
+          const loc = c._loc; this.track.vehiclePosition(c.pos[0], c.pos[2], c.trackHint, loc);
           c.trackHint = loc.i; c.s = c._sPrev = loc.s; c.d = loc.d;
         }
       } else {
@@ -712,6 +741,8 @@ class Race {
         this.events.push({ type: 'jumpStart', car: pl.index, penalty: pl.penalty });
       }
     }
+    // Le Mans start: the drivers crouch into the start, each in their own time, as the lights come on
+    if (this.lemans) for (const { runner: r, index } of this.cars) r.ready = clamp(r.ready + (this.startLights > (index * 7 % 5) * 0.6 ? 2.2 : -2.2) * h, 0, 1);
     if (!this.control) return;      // a client's lights and green come from the host
     this._gridElapsed += h;
     this.startLights = Math.min(5, Math.floor(this._gridElapsed));
@@ -755,13 +786,10 @@ class Race {
     this._input = input || null;
     this.acc += dt;
     const h = this.h;
-    let steps = 0;
-    while (this.acc >= h) {
-      this._fixed(h);
-      this.acc -= h;
-      if (++steps >= 48) { this.acc = 0; break; }
+    if (this.acc >= h) {
+      do { this._fixed(h); this.acc -= h; } while (this.acc >= h);
+      this._interactHit = false;
     }
-    if (steps > 0) this._interactHit = false;
     this.alpha = this.acc / h;
   }
 
@@ -775,8 +803,8 @@ class Race {
       return;
     }
     const evStart = this.events.length;
-    // (a formation lap ahead of a rolling start: straight to its last stretch, the usual run-up to the line)
-    if (this.start === 'formation') { this._placeRolling(this._runUpDist); for (const c of this.cars) c.ai.syncToCar(); }
+    // (straight to the last stretch: the whole run-up at once takes up to a second)
+    if (this.cars[0].raceDist < this.rollingGate - 90) { this._placeRolling(90); for (const c of this.cars) c.ai.syncToCar(); }
     let guard = 0;
     while (this.phase === 'formation' && guard++ < 200000) this._fixed(this.h);
     this.events.length = evStart;
@@ -785,7 +813,6 @@ class Race {
   }
 
   _fixed(h) {
-    if (this.planning) this.prepare();          // (the rivals' wet plans, where the game has not built them all)
     if (this.standingStart && (this.phase === 'formation' || this.phase === 'grid' || (this.phase === 'finished' && !this._greenDone))) {
       if (this.phase === 'grid') this._gridStep(h);
       else if (this.phase === 'formation' && this.control) this._standingFormation(h);
@@ -802,15 +829,15 @@ class Race {
     const pl = this.player;
     if (pl && !pl.aiActive && !pl.remote) this._applyInput(pl, this._input);
     const sp = this.phase === 'formation' || this.phase === 'grid' || (this.standingStart && this.time < 2.5);
-    if (this.liveGrip || this.tyres) this._weatherGrip();
+    if (this.liveGrip || this.tyres) this._weatherGrip(this.tick % this.aiDecim ? -1 : (this.tick / this.aiDecim) % n);
     if (this.lemans) this._stepLeMansRunners(h);
     for (let i = 0; i < n; i++) {
       const c = cars[i];
       if (c.remote) continue;
       c.startPhase = sp;
       if (this.lemans && c.board) {
-        // the car stands until its driver is seated and fires the engine (or permanently if jump-start DSQ!)
-        const inCar = !c.disqualified && c.runner.state === 'away';
+        // the car stands until its driver is seated and fires the engine
+        const inCar = c.runner.state === 'away';
         if (!inCar) { c.vel[0] = c.vel[1] = c.vel[2] = 0; c.angVelB[0] = c.angVelB[1] = c.angVelB[2] = 0; continue; }
         c.startPhase = this.time < c.board.end + 2.5;
       }
@@ -843,46 +870,15 @@ class Race {
 
   // ------------------------------------------------------------------------------------ weather that moves
   // Every tyre in the race (and each class's racing line, whose representative may be a car of its own) at a share g
-  // of its dry friction. A line's corner speeds are cached per AI grip: they hold for one tyre only.
+  // of its dry friction.
   _setGrip(g) {
-    for (const c of this.cars) { c.p.tire.mu = c.p.dryTireMu * g; c.tire.mu = c.p.tire.mu; }
-    for (const line of this.lines.values()) { line.p.tire.mu = line.p.dryTireMu * g; line.tire.mu = line.p.tire.mu; line._vc.clear(); }
-  }
-
-  // Each rival's speed plans (its usual one and its late-braking one) at the least grip of the race (the wettest
-  // track, and with tyres that wear, the worst set the plans cover: _planLo), beside the ones the field was built
-  // with at the most. In between, a corner's speed squared and a braking zone's go with the friction, so the plan in
-  // use is the blend of the two in v^2 (_weatherGrip); the straights, power-limited, agree.
-  //
-  // A full field's take a few seconds to build, so the race is made without them (race.planning) and prepare(ms)
-  // builds as many as fit in ms milliseconds: a game calls it once a frame, before it steps the race, and the page
-  // keeps drawing meanwhile. Whatever is left is built at the race's first step, so a race that never calls it runs
-  // just the same. Returns true while plans are left to build.
-  prepare(ms = Infinity) {
-    if (!this.planning) return false;
-    const cars = this.cars, last = cars.length * 2, t0 = performance.now();
-    // (the tyres stay at that least grip between calls: the lines keep their corner speeds at it, which a car's
-    // two plans share; nothing drives until the last plan is built)
-    if (!this._wetTyres) { this._wetTyres = true; this._setGrip(this._planLo); }
-    while (this._wetNext < last) {
-      const ai = cars[this._wetNext >> 1].ai, line = cars[this._wetNext >> 1].line;
-      if (this._wetNext++ % 2 === 0) {
-        ai.planHi = ai.profile; ai.planLo = line.makeProfile({ grip: ai.gripK, brake: ai.brakeK });
-        ai.plan = new Float32Array(ai.planHi.length); ai.plan.set(ai.planHi); ai.profile = ai.plan;
-      } else if (ai._late) {
-        ai.lateHi = ai._late; ai.lateLo = line.makeProfile({ grip: ai.gripK, brake: ai.lateBrakeK });
-        ai.latePlan = new Float32Array(ai.lateHi.length); ai.latePlan.set(ai.lateHi); ai._late = ai.latePlan;
-      } else continue;
-      if (performance.now() - t0 >= ms) break;
-    }
-    if (this._wetNext >= last) { this._wetTyres = false; this._setGrip(this._gripNow); this.planning = false; }
-    return this.planning;
+    for (const { tire, p } of [...this.cars, ...this.lines.values()]) { tire.mu = p.tire.mu * g; tire.wet = g; }
   }
 
   // The grip of the moment into every tyre (the weather's) and into each rival's plan: the weather's share times the
   // car's own tyres' (car.tyres.k), as a place between the least and the most the plans were built for.
-  _weatherGrip() {
-    if (this.planning) this.prepare();
+  // turn: the car whose plan may move in this step (undefined: every car's), for a plan takes long to work out.
+  _weatherGrip(turn) {
     if (this.liveGrip) {
       const g = this.weather.gripAt(this.time);
       if (Math.abs(g - this._gripNow) >= 1e-4) { this._gripNow = g; this._setGrip(g); this._wetSkill(); }
@@ -890,15 +886,12 @@ class Race {
     const g = this._gripNow, lo = this._planLo, span = this.grip - lo;
     for (const c of this.cars) {
       const ai = c.ai, ty = c.tyres;
-      if (!ai.plan) continue;
-      const e = ty ? g * ty.k : g, k = clamp((e - lo) / span, 0, 1);
+      const e = ty ? g * ty.k : g, low = 1 - clamp((e - lo) / span, 0, 1);
       // (tyres with less grip than the slowest plan covers, as slicks have in the rain: the whole plan slows)
       if (ty) ai.setTyres(ty.k, e < lo ? Math.sqrt(e / lo) : 1);
-      if (k === ai.blendK || (Math.abs(k - ai.blendK) < 0.01 && k > 0 && k < 1)) continue;
-      ai.blendK = k;
-      const mix = (out, hi, low) => { for (let i = 0; i < out.length; i++) out[i] = Math.sqrt(low[i] * low[i] + k * (hi[i] * hi[i] - low[i] * low[i])); };
-      mix(ai.plan, ai.planHi, ai.planLo);
-      if (ai.latePlan) mix(ai.latePlan, ai.lateHi, ai.lateLo);
+      // (a plan moves with 0.003 of grip or more: a storm's gusts, less than that between them, leave it alone)
+      if (turn !== undefined && (c.index !== turn || c.remote || !c.aiActive)) continue;
+      if (low !== ai.low && (Math.abs(low - ai.low) * span >= 0.003 || low === 0 || low === 1)) ai.setPlan(low);
     }
   }
 
@@ -954,7 +947,7 @@ class Race {
     const lo = lemans ? Math.min(car.d, ai.formD) : ai.formD, hi = lemans ? Math.max(car.d, ai.formD) : ai.formD;
     for (const o of this.cars) {
       if (o === car) continue;
-      const moving = !lemans || !o.board || (!o.disqualified && o.runner.state === 'away') ? Math.max(0, o.forwardSpeed) : -1;
+      const moving = !lemans || !o.board || o.runner.state === 'away' ? Math.max(0, o.forwardSpeed) : -1;
       const ds = track.deltaS(s, o.s), reach = (car.p.width + o.p.width) * 0.5 + 0.45;
       if (inSlot && moving > 2 && ds < 6 && ds > -(12 + 1.4 * moving) && o.d > slot.d + 1.2 && o.d < lane + 3.2) { target = 0; break; }
       if (moving < 0 || ds <= 0 || ds > 90 || o.d < lo - reach || o.d > hi + reach) continue;
@@ -1000,7 +993,7 @@ class Race {
     // formation targets
     if (this.control && this.phase === 'formation') {
       const lead = cars[0];
-      this.timeToGreen = this._timeToLine(lead.s);
+      this.timeToGreen = this._timeToStart(lead.s);
       for (let k = 0; k < n; k++) {
         const c = cars[k], ai = c.ai;
         const pace = this.paceAt(c.s);
@@ -1020,7 +1013,14 @@ class Race {
       // opening corners: the pack is two-wide, so everyone leaves extra margin for the first half minute
       ai.caution = this.phase === 'racing' ? clamp(1 - (this.time - 12) / 22, 0, 1) : 0;
       if (this.lemans && !c._away) this._startDriver(c, dt, true);
-      else if (launching && !c._away) this._startDriver(c, dt, false);
+      else if ((launching || (c._holdLane && c.raceDist < this.laneEnd)) && !c._away) {
+        this._startDriver(c, dt, false);
+        c._inLaunch = !c._away;
+      } else if (c._holdLane || c._inLaunch) {      // the launch is over: from where the car is, back to the line
+        c._holdLane = c._inLaunch = false;
+        ai.syncToCar();
+        ai.update(dt, this.cars);
+      }
       else ai.update(dt, cars);
       if (ai.wantsRespawn && this.phase !== 'formation') this.respawn(c);
     }
@@ -1030,14 +1030,18 @@ class Race {
       const c = cars[k];
       if (c.remote) continue;
       tr.frame(c.s, fr);
-      const along = c.fwd[0] * fr.tx + c.fwd[2] * fr.tz;
+      // A pit return can be almost parallel to the opposite side of
+      // a hairpin. Check the direction of the lane the driver is on.
+      const inLane = Math.abs(c.d-fr.edgeShift)>fr.hw && tr.surveyRoad?.pitAt(c.pos[0],c.pos[2],gs);
+      const dir = inLane ? gs : fr;
+      const along = c.fwd[0] * dir.tx + c.fwd[2] * dir.tz;
       if (along < -0.3 && c.speed > 3) c._wrongT += dt; else c._wrongT = 0;
       c.wrongWay = c._wrongT > 1.0;
       if (c.up[1] < 0.3) c._flipT += dt; else c._flipT = 0;
       // fallen through the ground or flung far above it: the ground under the car, which off the circuit (out
       // through an opening, on a hillside) can lie well below or above the road at the nearest station
       let bad = !(c.pos[0] === c.pos[0]) || !(c.pos[2] === c.pos[2]) || !(c.speed === c.speed);
-      if (!bad) { const y = tr.surface(c.pos[0], c.pos[2], c.trackHint, gs).y; bad = c.pos[1] < y - 6 || c.pos[1] > y + 30; }
+      if (!bad) { const y = tr.ground(c.pos[0], c.pos[2], c.trackHint, gs).y; bad = c.pos[1] < y - 6 || c.pos[1] > y + 30; }
       if (bad || c._flipT > 1.2) this.respawn(c);
     }
     this._limits(dt);
@@ -1111,50 +1115,39 @@ class Race {
   // ------------------------------------------------------------------------------------ car-to-car contact
   _collideCars() {
     const cars = this.cars, n = cars.length;
-    for (let i = 0; i < n; i++) {
-      const c = cars[i], zc = c.p.cgLocal[2];
-      c.bcx = c.pos[0] + c.fwd[0] * zc; c.bcz = c.pos[2] + c.fwd[2] * zc;
-      // (a car whose state is not a number touches nothing: another machine's, this one's are put back before this)
-      c._solid = Number.isFinite(c.bcx + c.bcz + c.pos[1] + c.vel[0] + c.vel[2] + c.angVel[1]);
+    for (const c of cars) {
+      this._centre(c);
+      if (c._hitT > 0 && (!c.remote || (c._hitT -= this.h) <= 0)) { c._hitT = 0; c._hitX = c._hitZ = c._hitW = 0; }
     }
-    for (let i = 0; i < n; i++) {
-      const A = cars[i];
-      if (A.ghost > 0 || !A._solid) continue;
-      for (let j = i + 1; j < n; j++) {
-        const B = cars[j];
-        if (B.ghost > 0 || !B._solid) continue;
-        // a remote car is moved by its own machine; this one resolves the contact for its own car only
-        if ((A.remote && B.remote) || (this.ghostHumans && (A.isPlayer || B.isPlayer))) continue;
-        const dx = B.bcx - A.bcx, dz = B.bcz - A.bcz;
-        const reach = Math.hypot(A.p.halfExtents[0], A.p.halfExtents[2]) + Math.hypot(B.p.halfExtents[0], B.p.halfExtents[2]);
-        if (dx * dx + dz * dz > reach * reach) continue;
-        const dy = B.pos[1] - A.pos[1];
-        if (dy > 1.4 || dy < -1.4) continue;
-        this._boxContact(A, B, dx, dz);
-      }
-    }
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) if (this._near(cars[i], cars[j])) this._boxContact(cars[i], cars[j]);
   }
 
-  // True while car c's box overlaps in plan that of another car it can touch (the separating axis test, no response).
+  // The centre of the car's box in plan (bcx, bcz). A client has the other machines' cars at the end of the frame
+  // already, so they are taken back by the time this step still has to go to it (_lag, s).
+  _centre(c) {
+    const z = c.p.cgLocal[2], lag = c._lag = c.remote && !this.control ? Math.max(0, this.acc - this.h) : 0;
+    c.bcx = c.pos[0] - c.vel[0] * lag + c.fwd[0] * z; c.bcz = c.pos[2] - c.vel[2] * lag + c.fwd[2] * z;
+  }
+
+  // True for two cars that can touch and stand close enough to. (A car whose state is not a number touches nothing:
+  // another machine's, this one's are put back before this. A remote car is moved by its own machine; this one
+  // resolves the contact for its own car only.)
+  _near(A, B) {
+    if (A === B || A.ghost > 0 || B.ghost > 0 || (A.remote && B.remote) || (this.ghostHumans && (A.isPlayer || B.isPlayer))) return false;
+    const dx = B.bcx - A.bcx, dz = B.bcz - A.bcz, dy = B.pos[1] - A.pos[1], reach = A.p.reach + B.p.reach;
+    return dx * dx + dz * dz <= reach * reach && Math.abs(dy) <= 1.4
+      && Number.isFinite(A.vel[0] + A.vel[2] + A.angVel[1] + B.vel[0] + B.vel[2] + B.angVel[1]);
+  }
+
+  // True while car c's box overlaps in plan that of another car it can touch.
   _inside(c) {
-    const hx = c.p.halfExtents[0], hz = c.p.halfExtents[2], zc = c.p.cgLocal[2];
-    let l = Math.hypot(c.fwd[0], c.fwd[2]) || 1;
-    const fx = c.fwd[0] / l, fz = c.fwd[2] / l, cx = c.pos[0] + c.fwd[0] * zc, cz = c.pos[2] + c.fwd[2] * zc;
-    for (const o of this.cars) {
-      if (o === c || o.ghost > 0 || (c.remote && o.remote) || (this.ghostHumans && (c.isPlayer || o.isPlayer))) continue;
-      const dy = o.pos[1] - c.pos[1], oc = o.p.cgLocal[2];
-      const dx = o.pos[0] + o.fwd[0] * oc - cx, dz = o.pos[2] + o.fwd[2] * oc - cz;
-      if (!(dx * dx + dz * dz < 64) || dy > 1.4 || dy < -1.4) continue;
-      l = Math.hypot(o.fwd[0], o.fwd[2]) || 1;
-      const gx = o.fwd[0] / l, gz = o.fwd[2] / l, ox = o.p.halfExtents[0], oz = o.p.halfExtents[2];
-      const cf = Math.abs(fx * gx + fz * gz), cr = Math.abs(fx * gz - fz * gx);      // |cos|, |sin| of the angle between them
-      if (Math.abs(dx * fx + dz * fz) < hz + oz * cf + ox * cr && Math.abs(dz * fx - dx * fz) < hx + ox * cf + oz * cr
-        && Math.abs(dx * gx + dz * gz) < oz + hz * cf + hx * cr && Math.abs(dz * gx - dx * gz) < ox + hx * cf + hz * cr) return true;
-    }
-    return false;
+    this._centre(c);
+    return this.cars.some((o) => { this._centre(o); return this._near(c, o) && this._boxContact(c, o, true); });
   }
 
-  _boxContact(A, B, dx, dz) {
+  // Resolves the contact of two boxes, or with test only says whether they overlap.
+  _boxContact(A, B, test = false) {
+    const dx = B.bcx - A.bcx, dz = B.bcz - A.bcz;
     const hx = A.p.halfExtents[0], hz = A.p.halfExtents[2], bx = B.p.halfExtents[0], bz = B.p.halfExtents[2];
     // horizontal axes of both boxes
     let l = Math.hypot(A.fwd[0], A.fwd[2]) || 1;
@@ -1162,7 +1155,7 @@ class Race {
     l = Math.hypot(B.fwd[0], B.fwd[2]) || 1;
     const bfx = B.fwd[0] / l, bfz = B.fwd[2] / l, brx = -bfz, brz = bfx;
     // separating axis test over the four face normals
-    let minO = 1e9, nx = 0, nz = 0;
+    let minO = 1e9, nx = 0, nz = 0, kf = 0;
     SAT_AXES[0] = afx; SAT_AXES[1] = afz; SAT_AXES[2] = arx; SAT_AXES[3] = arz;
     SAT_AXES[4] = bfx; SAT_AXES[5] = bfz; SAT_AXES[6] = brx; SAT_AXES[7] = brz;
     for (let k = 0; k < 8; k += 2) {
@@ -1171,9 +1164,23 @@ class Race {
       const rb = bz * Math.abs(bfx * ax + bfz * az) + bx * Math.abs(brx * ax + brz * az);
       const dist = dx * ax + dz * az;
       const o = ra + rb - Math.abs(dist);
-      if (o <= 0) return;
-      if (o < minO) { minO = o; const sgn = dist >= 0 ? 1 : -1; nx = sgn * ax; nz = sgn * az; }
+      if (o <= 0) return false;
+      const sgn = dist >= 0 ? 1 : -1;
+      SAT_DEPTH[k] = o; SAT_DEPTH[k + 1] = sgn;
+      if (o < minO) { minO = o; nx = sgn * ax; nz = sgn * az; kf = k & 4; }
     }
+    // corner on corner, the cars about parallel or square to each other: the corners are round, so a few centimetres
+    // of overlap glance off (or miss) where two sharp boxes would meet head on. (kf: the axes of the box whose face it is)
+    const square = Math.max(Math.abs(afx * bfx + afz * bfz), Math.abs(afx * brx + afz * brz));
+    const r2 = 2 * CORNER_R * saturate((square - 0.94) / 0.04), qf = r2 - SAT_DEPTH[kf], qr = r2 - SAT_DEPTH[kf + 2];
+    if (qf > 0 && qr > 0) {
+      const q = Math.hypot(qf, qr);
+      if (q >= r2) return false;
+      const f = qf * SAT_DEPTH[kf + 1] / q, g = qr * SAT_DEPTH[kf + 3] / q;
+      nx = f * SAT_AXES[kf] + g * SAT_AXES[kf + 2]; nz = f * SAT_AXES[kf + 1] + g * SAT_AXES[kf + 3];
+      minO = r2 - q;
+    }
+    if (test) return true;
     // contact point: mean of the corners of each box that lie inside the other
     let cx = 0, cz = 0, cnt = 0;
     for (let k = 0; k < 4; k++) {
@@ -1189,29 +1196,51 @@ class Race {
     if (cnt > 0) { cx /= cnt; cz /= cnt; } else { cx = A.bcx + dx * 0.5; cz = A.bcz + dz * 0.5; }
     // impulses in the yaw plane (n points from A to B)
     const mA = A.p.mass, mB = B.p.mass, IA = A.p.inertia[1], IB = B.p.inertia[1];
-    const rAx = cx - A.pos[0], rAz = cz - A.pos[2], rBx = cx - B.pos[0], rBz = cz - B.pos[2];
+    const rAx = cx - A.pos[0] + A.vel[0] * A._lag, rAz = cz - A.pos[2] + A.vel[2] * A._lag;
+    const rBx = cx - B.pos[0] + B.vel[0] * B._lag, rBz = cz - B.pos[2] + B.vel[2] * B._lag;
     const wA = A.angVel[1], wB = B.angVel[1];
     const vax = A.vel[0] + wA * rAz, vaz = A.vel[2] - wA * rAx, vbx = B.vel[0] + wB * rBz, vbz = B.vel[2] - wB * rBx;
-    const rvx = vax - vbx, rvz = vaz - vbz;
+    let rvx = vax - vbx, rvz = vaz - vbz;
+    // (another machine's car does not show its share of a hit until its driver's machine answers: count it here, or
+    // every step would give the same hit again)
+    if (A._hitT > 0) { rvx += A._hitX + A._hitW * rAz; rvz += A._hitZ - A._hitW * rAx; }
+    if (B._hitT > 0) { rvx -= B._hitX + B._hitW * rBz; rvz -= B._hitZ - B._hitW * rBx; }
     const vn = rvx * nx + rvz * nz;
     if (vn > 0) {
       const rnA = rAz * nx - rAx * nz, rnB = rBz * nx - rBx * nz;
       const kn = 1 / mA + 1 / mB + rnA * rnA / IA + rnB * rnB / IB;
-      const jn = 1.18 * vn / kn;
+      const jn = (1 + rebound(vn)) * vn / kn;
       const tx = -nz, tz = nx;
-      const vt = rvx * tx + rvz * tz;
       const rtA = rAz * tx - rAx * tz, rtB = rBz * tx - rBx * tz;
       const kt = 1 / mA + 1 / mB + rtA * rtA / IA + rtB * rtB / IB;
+      // (the sliding speed the normal impulse leaves, which turns both cars: friction stops that at most, so the pair
+      // never adds energy)
+      const vt = rvx * tx + rvz * tz - jn * (rnA * rtA / IA + rnB * rtB / IB);
       const mu = 0.3, jt = clamp(vt / kt, -mu * jn, mu * jn);
       const jx = nx * jn + tx * jt, jz = nz * jn + tz * jt;
       if (!A.remote) { A.vel[0] -= jx / mA; A.vel[2] -= jz / mA; A._yawImpulse(-(rnA * jn + rtA * jt) / IA); }
+      else this._owe(A, -jx / mA, -jz / mA, -(rnA * jn + rtA * jt) / IA);
       if (!B.remote) { B.vel[0] += jx / mB; B.vel[2] += jz / mB; B._yawImpulse((rnB * jn + rtB * jt) / IB); }
+      else this._owe(B, jx / mB, jz / mB, (rnB * jn + rtB * jt) / IB);
       if (jn / mA > 0.7) this.events.push({ type: 'collision', a: A.index, b: B.index, x: cx, y: A.pos[1] + 0.25, z: cz, impulse: jn });
+    }
+    // a person's car that rubs: sparks and sound as along a wall, as often as there (every 0.045 s), softer for the
+    // bodywork (raised by the machine that moves the car only, so nobody gets it twice)
+    const slide = Math.abs(rvz * nx - rvx * nz), own = A.isPlayer && !A.remote ? A : B.isPlayer && !B.remote ? B : null;
+    if (own && slide > 2 && !(this.control && (A.remote || B.remote)) && !(own._rubT > this.tick)) {
+      own._rubT = this.tick + 16;
+      this.events.push({ type: 'wallScrape', car: own.index, x: cx, y: A.pos[1] + 0.1, z: cz, speed: 6 * slide });
     }
     // push apart
     const pushA = minO * 0.85 * mB / (mA + mB), pushB = minO * 0.85 * mA / (mA + mB);
     if (!A.remote) { A.pos[0] -= nx * pushA; A.pos[2] -= nz * pushA; }
     if (!B.remote) { B.pos[0] += nx * pushB; B.pos[2] += nz * pushB; }
+  }
+
+  // Notes the change of velocity (x, z) and yaw rate (w) a hit gave remote car c, for as long as its answer may take.
+  _owe(c, x, z, w) {
+    if (!(c._hitT > 0)) c._hitX = c._hitZ = c._hitW = 0;
+    c._hitX += x; c._hitZ += z; c._hitW += w; c._hitT = 0.25;
   }
 
   // ------------------------------------------------------------------------------------ track limits
@@ -1225,15 +1254,16 @@ class Race {
   // until the driver's machine asks for it again), and a client goes by where the host has it.
   _limits(dt) {
     if (this.phase !== 'racing' && this.phase !== 'finished') return;
-    const tr = this.track, n = tr.n, lane = tr.surveyRoad ? tr.surveyRoad.laneOut : null, fr = this._fr;
+    const tr = this.track, n = tr.n, fr = this._fr;
     for (const c of this.cars) {
       if (c.runner && c.runner.state !== 'away') continue;      // (parked for a Le Mans start)
       let d = c.d;
       if (c.remote) { tr.frame(c.s, fr); d = (c.pos[0] - fr.x) * fr.lx + (c.pos[2] - fr.z) * fr.lz; }   // (its d is sent clamped)
       const at = tr.wrapS(c.s) / tr.ds, i = Math.floor(at) % n, side = d >= 0 ? 0 : 1;
       // a barrier at the car's station (beside the pits the line is the lane's far edge, beyond the pit wall)
-      const wall = !(lane && lane[2 * i + side]) && tr.barLink[side][i] === 1, W = tr.wall[side];
-      const over = Math.abs(d) - (wall ? lerp(W[i], W[(i + 1) % n], at % 1) : (lane && lane[2 * i + side]) || W[i]);
+      const W = tr.wall[side];
+      let wall = tr.barLink[side][i] === 1, over = Math.abs(d) - (wall ? lerp(W[i], W[(i + 1) % n], at % 1) : W[i]);
+      if ((c.outside || over > (wall ? LIMIT_WALL_OUT : LIMIT_OUT)) && tr.surveyRoad?.pitAt(c.pos[0], c.pos[2])) { wall = false; over = -10; }
       if (!c.outside) {
         if (over > (wall ? LIMIT_WALL_OUT : LIMIT_OUT)) { c.outside = true; c.outLeft = LIMIT_TIME; c._outT = 0; c._outDist = 0; c._outS = c.s; }
         continue;
@@ -1266,18 +1296,25 @@ class Race {
       car._tPrev = car._tNow;
       let ds = sNow - sPrev, crossed = 0;
       if (ds < -L * 0.5) { ds += L; crossed = 1; } else if (ds > L * 0.5) { ds -= L; crossed = -1; }
-      if (crossed === 1) {
+      // Returning to the shared boxes after only the GP loop at
+      // Nürburgring moves the car back before the line (crossed=-1).
+      // Reversing through that fork cannot award a lap or a sector.
+      if (crossed===1 && ds>1000 && tr.surveyRoad?.routes.has('fromGP')) {
+        car.crossings=Math.min(car.crossings+1,car._maxCross);
+        car.raceDist=(car.crossings-1)*L+sNow;
+        continue;
+      }
+      if (this.phase === 'formation') {
+        // Count every crossing of the timing stripe, including an
+        // outside front-row car arriving a fraction before pole. No
+        // lap is awarded until the leader reaches the start stripe.
+        car.crossings += crossed;
+        car.raceDist = (car.crossings - 1)*L + sNow;
+        if (i !== 0 || ds <= 0 || car.raceDist < this.rollingGate) continue;
+        const part = clamp(1-(car.raceDist-this.rollingGate)/ds,0,1);
+        this._green(h*part);
+      } else if (crossed === 1) {
         const frac = ds > 1e-9 ? clamp((L - sPrev) / ds, 0, 1) : 0;
-        if (this.phase === 'formation') {
-          // The outside front-row car can cross a curved timing line just before pole at T13.
-          // Keep its crossing until the leader gives the green.
-          if (i !== 0) {
-            car.crossings++;
-            car.raceDist = (car.crossings - 1) * L + sNow;
-            continue;
-          }
-          this._green(h * frac);
-        }
         const t = Math.max(0, (car.remote ? t0 : this.time) + h * frac);
         car.crossings++;
         if (car.crossings > car._maxCross) {
@@ -1361,6 +1398,7 @@ class Race {
       }
       const ai = c.ai;
       ai.mode = 'race';
+      c._holdLane = this.laneEnd != null && c.raceDist < this.laneEnd;
       ai.syncToCar();
       // the field goes at the green as promptly as a human on the throttle can: a few hundredths, not tenths
       ai.reaction = this.lemans ? (c.isPlayer ? 0 : c.board.end)       // (the driver's timetable: see _echelon)

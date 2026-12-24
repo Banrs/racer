@@ -1,5 +1,7 @@
 # Handoff: real-density rain, cloud ripple, ground and tyre particles (2026-12-09)
 
+> A dated note, kept for its evidence. Some functions and numbers in it have changed since: [ARCHITECTURE.md](ARCHITECTURE.md) and the code are current.
+
 ## Done
 
 **The rain is now at real drop density near the camera** (`src/render/rain.js`, rewritten).

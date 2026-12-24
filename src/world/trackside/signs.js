@@ -1,6 +1,7 @@
 // Signage atlas drawn with Canvas 2D: invented sponsor boards, circuit lettering, distance boards.
 // 2048 x 1024, laid out in cells of 512 x 128 (hoardings are 4:1).
-import { gpu, mipCount } from '../../gpu/device.js';
+import { TEAMS } from '../../game/teams.js';
+import { gpu, mipCount, fullscreenPipeline, WGSL_DOWN_COLOR, downsampleMips } from '../../gpu/device.js';
 
 const W = 2048, H = 1024, CW = 512, CH = 128;
 // uv rectangle [u0, v0, u1, v1] of a pixel rectangle
@@ -9,6 +10,8 @@ const SIGNS = {
   brand: (i) => { const k = ((i % 16) + 16) % 16; return signRect((k % 4) * CW, (k >> 2) * CH, CW, CH); },
   circuit: signRect(0, 4 * CH, W, CH),          // CIRCUIT DU VAL D'ARVENNE, 16:1
   wordmark: signRect(0, 5 * CH, W, CH),         // ALPENGLOW, 16:1
+  team: (i) => signRect(i % 5 * 408 + 3, 7 * CH + Math.floor(i / 5) * 64 + 3, 402, 58),
+  car: (i) => signRect(420 + i * 80 + 3, 6 * CH + 24 + 3, 74, 74),
   distance: (i) => signRect(i * CH, 6 * CH, CH, CH),   // 0: 200, 1: 100, 2: 50  (square)
 };
 
@@ -33,7 +36,7 @@ function fit(ctx, text, weight, wdth, maxW, maxH) {
 }
 
 // text: the circuit's signs { banner, wordmark, brands: { index: [name, background, ink, weight, width] } } (local boards)
-async function createSignAtlas(text = { banner: "CIRCUIT DU VAL D'ARVENNE", wordmark: "ALPENGLOW  ·  TROPHÉE DU VAL D'ARVENNE" }) {
+async function createSignAtlas(text) {
   try { await Promise.race([document.fonts.load('800 64px Archivo'), new Promise((r) => setTimeout(r, 1500))]); } catch (e) { /* fall back to system fonts */ }
   const cv = document.createElement('canvas');
   cv.width = W; cv.height = H;
@@ -78,23 +81,36 @@ async function createSignAtlas(text = { banner: "CIRCUIT DU VAL D'ARVENNE", word
     fit(ctx, t, 800, 75, CH - 30, 80);
     ctx.fillText(t, i * CH + CH / 2, y + CH / 2 + 4);
   });
+  ctx.fillRect(3 * CH, y, 36, CH);      // the last board's rim goes on into the spare strip, so its edge stays light in the small levels
 
-  const d = gpu.device;
-  const mips = mipCount(W, H) - 2;
-  const tex = d.createTexture({ label: 'signs', size: [W, H], format: 'rgba8unorm-srgb', mipLevelCount: mips, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
-  let src = cv;
-  for (let m = 0; m < mips; m++) {
-    const w = Math.max(1, W >> m), h = Math.max(1, H >> m);
-    if (m > 0) {
-      const c2 = document.createElement('canvas');
-      c2.width = w; c2.height = h;
-      const x2 = c2.getContext('2d');
-      x2.imageSmoothingQuality = 'high';
-      x2.drawImage(src, 0, 0, w, h);
-      src = c2;
-    }
-    d.queue.copyExternalImageToTexture({ source: src }, { texture: tex, mipLevel: m }, [w, h]);
+  // Use the spare cells beside the braking boards and below them. The
+  // pit fascia, garage numbers and livery share an entry list.
+  for (let i = 0; i < TEAMS.length; i++) {
+    const team = TEAMS[i];
+    const x = (i % 5) * 408, y = 7 * CH + Math.floor(i / 5) * 64;
+    ctx.fillStyle = '#111820'; ctx.fillRect(x, y, 408, 64);
+    ctx.fillStyle = team.primary; ctx.fillRect(x + 5, y + 6, 16, 52);
+    ctx.fillStyle = team.accent; ctx.fillRect(x + 23, y + 6, 6, 52);
+    const title = team.name.toUpperCase();
+    fit(ctx, title, 800, 87, 344, 37);
+    ctx.fillStyle = '#f6f4ef'; ctx.fillText(title, x + 216, y + 34);
+    team.numbers.forEach((number, j) => {
+      const px = 420 + 80 * (i * 2 + j), py = 6 * CH + 24;
+      ctx.fillStyle = team.primary; ctx.fillRect(px, py, 80, 80);
+      ctx.fillStyle = '#f5f2ec'; ctx.fillRect(px + 8, py + 8, 64, 64);
+      ctx.fillStyle = '#151921'; fit(ctx, String(number), 900, 75, 61, 64);
+      ctx.fillText(String(number), px + 40, py + 43);
+    });
   }
+
+  const d = gpu.device, format = 'rgba8unorm-srgb';
+  const tex = d.createTexture({ label: 'signs', size: [W, H], format, mipLevelCount: mipCount(W, H) - 2, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
+  d.queue.copyExternalImageToTexture({ source: cv }, { texture: tex }, [W, H]);
+  // Averaged as light on the GPU, not as sRGB on the canvas: a far board keeps the brightness of its lettering.
+  const pipeline = await fullscreenPipeline('sign-mip', WGSL_DOWN_COLOR, [{ format }]);
+  const enc = d.createCommandEncoder({ label: 'signs' });
+  downsampleMips(enc, tex, pipeline, 0, 'sign-mip');
+  d.queue.submit([enc.finish()]);
   return tex;
 }
 

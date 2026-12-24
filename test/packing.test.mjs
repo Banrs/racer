@@ -10,7 +10,7 @@ import { deflateRawSync } from 'node:zlib';
 import { promisify } from 'node:util';
 import { randomBytes } from 'node:crypto';
 import { readdirSync } from 'node:fs';
-import { BuildError, build, bytesText, checkHtml, packedBlocks, unpackHtml } from '../tools/build.mjs';
+import { BuildError, build, buildDate, bytesText, checkHtml, packedBlocks, unpackHtml } from '../tools/build.mjs';
 import { textBytes } from '../src/core/binary.js';
 import { CIRCUITS } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
@@ -25,6 +25,9 @@ function repack({ segments, blocks, assets }, level = 6) {
   for (let i = 0; i < packed.length; i++) out += packed[i] + segments[i + 1];
   return out;
 }
+
+let page;   // (one full build serves every test that reads it; none changes it)
+const fullBuild = () => page ??= build();
 
 test('packed text round-trips any bytes and is printable ASCII without <', () => {
   for (let length = 0; length < 300; length++) {
@@ -149,9 +152,13 @@ test('the headless race repeats exactly (a separate process each time)', async (
   assert.equal(a.hash, b.hash);
 });
 
-test('every file in src/assets is embedded, and the embedded race server prepares circuits from the page', async () => {
-  const built = build();
-  assert.deepEqual(built.assets.map((a) => a.name), readdirSync(new URL('../src/assets/', import.meta.url)).sort());
+test('page embeds every active asset once, omits retired surveys and prepares the embedded race server', async () => {
+  const built = fullBuild();
+  // Retain the old source files for the original offline survey tools.
+  // Do not load any of those three derived formats in the game.
+  const retired = /^(spa|sarthe|nordschleife|nurburgring24h)_(centerline|sections|profile)\.bin$/;
+  const active = readdirSync(new URL('../src/assets/', import.meta.url)).filter(file => !retired.test(file));
+  assert.deepEqual(built.assets.map((a) => a.name), active.sort());
   // Run the server block as Multiplayer › Host a race does, up to (not including) starting the server.
   const dir = mkdtempSync(path.join(tmpdir(), 'alpenglow-host-'));
   try {
@@ -163,14 +170,14 @@ test('every file in src/assets is embedded, and the embedded race server prepare
     const registry = new Function('require', 'gameFile', code.slice(0, code.lastIndexOf('const { run }')) + 'return __m;');
     const __m = registry((await import('node:module')).createRequire(import.meta.url), file);
     assert.equal(typeof __m['../server/server.mjs'].run, 'function');
-    for (const id of ['spa', 'nordschleife']) {
+    for (const id of ['spa', 'sarthe', 'nordschleife', 'nurburgring24h']) {
       const fromPage = __m['world/circuits/index.js'].CIRCUITS.find((c) => c.id === id);
       const fromSource = CIRCUITS.find((c) => c.id === id);
       await __m['world/track/surveyedroad.js'].prepareCircuit(fromPage);
       await prepareCircuit(fromSource);
       assert.deepEqual(fromPage.env.heightfield.dataBytes, fromSource.env.heightfield.dataBytes, `${id} heights`);
-      assert.deepEqual(fromPage.surveyProfile?.sectionsBytes, fromSource.surveyProfile?.sectionsBytes, `${id} profile`);
-      assert.deepEqual(fromPage.crossSections, fromSource.crossSections, `${id} cross-sections`);
+      assert.ok(fromPage.course?.tiles.length && fromPage.course.field.length);
+      assert.deepEqual(fromPage.course, fromSource.course, `${id} road, material field and markings`);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -178,7 +185,7 @@ test('every file in src/assets is embedded, and the embedded race server prepare
 });
 
 test('semantic --check passes across zlib compression levels and catches stale builds', (t) => {
-  const built = build();
+  const built = fullBuild();
   const unpacked = unpackHtml(built.html);
   assert.ok(unpacked.blocks.length >= 2, 'expected shared and client blocks');
 
@@ -274,6 +281,24 @@ test('semantic --check passes across zlib compression levels and catches stale b
     () => execFileSync(process.execPath, [BUILD_SCRIPT, '--check', '--out', tmpFile], { stdio: 'pipe' }),
     (err) => err.status === 1 && /out of date/.test(err.stderr.toString('utf8')),
   );
+});
+
+test('the page shows the date of its build, which a build without changes keeps', (t) => {
+  assert.equal(buildDate(new Date(2027, 0, 5, 7, 9)), '05/01/27/07/09');
+  const built = fullBuild(), shown = /<p id="version">Version (\d\d(?:\/\d\d){4})<\/p>/;
+  assert.match(built.html, shown);
+  const older = built.html.replace(shown, '<p id="version">Version 05/01/27/07/09</p>');
+  assert.notEqual(older, built.html);
+  assert.doesNotThrow(() => checkHtml(older, built));
+  const dir = mkdtempSync(path.join(tmpdir(), 'alpenglow-date-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'Alpenglow.html'), run = (...options) => execFileSync(process.execPath, [BUILD_SCRIPT, '--out', file, ...options], { encoding: 'utf8', stdio: 'pipe' });
+  writeFileSync(file, older);
+  assert.match(run(), /Version 05\/01\/27\/07\/09 \(unchanged\)/);
+  assert.equal(readFileSync(file, 'utf8'), older);
+  run('--date', '06/01/27/08/10');
+  assert.equal(shown.exec(readFileSync(file, 'utf8'))[1], '06/01/27/08/10');
+  assert.throws(() => run('--date', 'today'), /is not day\/month\/year\/hour\/minute/);
 });
 
 test('semantic --check supports --single-player builds and rejects mismatched modes', () => {

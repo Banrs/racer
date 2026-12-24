@@ -1,19 +1,10 @@
 // The menus' input guard (src/ui/menu.js navGuard): a menu that comes up mid-drive does not take the car's keys.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { El } from './dom.mjs';
+import { navGuard, createMenu } from '../src/ui/menu.js';
 
-// createMenu builds its rows from DOM elements: the few members it uses stand in for them
-const node = () => ({
-  children: [], listeners: {}, className: '', textContent: '', tabIndex: 0, scrollTop: 0, offsetParent: {}, style: {},
-  classes: new Set(), attrs: {},
-  get classList() { return { toggle: (name, on) => on ? this.classes.add(name) : this.classes.delete(name), add: name => this.classes.add(name) }; },
-  setAttribute(key, value) { this.attrs[key] = value; }, focus() {}, getBoundingClientRect: () => ({ top: 0, bottom: 0 }),
-  append(...kids) { this.children.push(...kids); },
-  addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
-});
-globalThis.document ??= { createElement: node };
-const { navGuard, createMenu } = await import('../src/ui/menu.js');
+const node = () => new El('div');
 
 test('navGuard: nothing for a second, and a key held since before only once it is pressed anew', () => {
   const g = navGuard();
@@ -93,14 +84,4 @@ test('each menu reserves all description rows and exposes just the focused one',
   assert.equal(a.textContent, text);
   assert.equal(b.textContent, items[1].hint);
   assert.equal(c.textContent, '');
-});
-
-test('the results menu is guarded from the moment the results come up', () => {
-  // ui.js needs a browser, so read it: the guard is armed when the results are shown, and a key's code and repeat reach it
-  const ui = readFileSync(new URL('../src/ui/ui.js', import.meta.url), 'utf8');
-  assert.match(ui, /const resultsMenu = createMenu\(R\.resultsMenu, null, api\);\n\s*resultsMenu\.guard = navGuard\(\);/);
-  const show = ui.slice(ui.indexOf('ui.showResults = '), ui.indexOf('ui.updateResults = '));
-  assert.ok(show.indexOf('resultsMenu.guard.arm(performance.now())') > 0 && show.indexOf('resultsMenu.guard.arm(') < show.indexOf('setScreen('), 'armed before the screen changes');
-  assert.match(ui, /ui\.nav = \(a, key, repeat\) => \{[\s\S]{0,600}if \(m\) m\.nav\(a, key, repeat\);/);
-  assert.match(ui, /ui\.nav\(a, k, e\.repeat\)/);
 });

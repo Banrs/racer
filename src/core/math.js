@@ -15,13 +15,11 @@ const wrapAngle = (a) => { a = (a + PI) % TAU; if (a < 0) a += TAU; return a - P
 // Frame-rate independent exponential approach: moves `a` toward `b` with time constant ~1/rate.
 const damp = (a, b, rate, dt) => b + (a - b) * Math.exp(-rate * dt);
 
+const srgbToLinear = (s) => (s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4));
 // sRGB hex colour ('#rrggbb') to linear [r, g, b] in 0..1.
 function srgbHex(hex) {
   const v = parseInt(hex.slice(1), 16);
-  return [(v >> 16) & 255, (v >> 8) & 255, v & 255].map((c) => {
-    const s = c / 255;
-    return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
-  });
+  return [(v >> 16) & 255, (v >> 8) & 255, v & 255].map((c) => srgbToLinear(c / 255));
 }
 
 // Cyclic moving-average box filter over a closed-loop array.
@@ -69,6 +67,11 @@ const quat = {
     o[0] = x + qw * tx + (qy * tz - qz * ty);
     o[1] = y + qw * ty + (qz * tx - qx * tz);
     o[2] = z + qw * tz + (qx * ty - qy * tx); return o;
+  },
+  // World position of point v in the frame at pos turned by q.
+  point(o, pos, q, v) {
+    quat.rotate(o, q, v);
+    o[0] += pos[0]; o[1] += pos[1]; o[2] += pos[2]; return o;
   },
   // from orthonormal basis vectors (columns: right, up, back) i.e. local +X, +Y, +Z in world space
   fromBasis(o, x, y, z) {
@@ -190,4 +193,4 @@ function hash2(x, y) {
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
-export { PI, TAU, DEG, clamp, saturate, lerp, smoothstep, mod, wrapAngle, damp, srgbHex, boxSmooth, v3, quat, m4, frustumPlanes, sphereInFrustum, aabbInFrustum, mulberry32, hash2 };
+export { PI, TAU, DEG, clamp, saturate, lerp, smoothstep, mod, wrapAngle, damp, srgbToLinear, srgbHex, boxSmooth, v3, quat, m4, frustumPlanes, sphereInFrustum, aabbInFrustum, mulberry32, hash2 };

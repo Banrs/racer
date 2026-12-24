@@ -15,7 +15,7 @@ if (dir) await mkdir(dir, { recursive: true });
 function menuCheck({ which, paths }) {
   const host = document.querySelector('[data-r="' + which + 'Menu"]');
   const hint = document.querySelector('[data-r="' + which + 'Hint"]');
-  const rows = () => [...host.querySelectorAll('.ag-row[role=menuitem]')];
+  const rows = () => [...host.querySelectorAll('.ag-row[role]')];
   const rect = n => { const b = n.getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; };
   const layout = () => [...rect(host), ...rect(hint), ...rows().flatMap(rect)];
   const u = window.__ag.ui;
@@ -110,13 +110,22 @@ async function checkPause(page) {
   await wait(c.frame + 8);
   const d = await read();
   assert.ok(d.screen === 'hud' && !d.paused && d.time > c.time);
-  console.log('Offline pause, graphics change, resize and resume passed');
+  const rate = page.locator('[data-r=rate]');
+  assert.ok(await rate.isHidden());
+  await page.evaluate(() => window.__ag.ui.setSetting('showFps', true));
+  await rate.waitFor({ state: 'visible' });
+  assert.ok(await page.evaluate(() => {
+    const { width, height } = window.__ag.renderer;
+    return document.querySelector('[data-r=sceneSize]').textContent === width + '×' + height &&
+      Number(document.querySelector('[data-r=fps]').textContent) > 0;
+  }));
+  console.log('Offline pause, graphics change, resize, resume and FPS counter passed');
 }
 
 // Mouse events from Chrome's real hit testing, at a fixed size with motion enabled.
 async function mouseCheck(page) {
   const host = page.locator('.ag-title .ag-menu');
-  const rows = host.locator('[role=menuitem]');
+  const rows = host.locator('.ag-row');
   const read = () => rows.evaluateAll(list => list.map(row => {
     const b = row.getBoundingClientRect();
     return [b.left, b.top, b.width, b.height];
@@ -165,7 +174,7 @@ try {
   const take = async name => {
     if (dir) await page.screenshot({ path: join(dir, name + '.png'), animations: 'disabled' });
   };
-  const choose = label => header.locator('[role=menuitem]').filter({ has: page.locator('.lab', { hasText: label }) }).first().click();
+  const choose = label => header.locator('.ag-row').filter({ has: page.locator('.lab', { hasText: label }) }).first().click();
   await page.setViewportSize({ width: 1920, height: 1080 });
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await take('main');
@@ -205,7 +214,7 @@ try {
   if (dir) {
     await page.evaluate(() => window.__ag.ui.setLoading(.68, 'Planting the forest'));
     await take('loading');
-    await page.evaluate(() => window.__ag.ui.showTitle());
+    await page.evaluate(() => window.__ag.ui.showTitle({ circuit: 'Circuit de Spa-Francorchamps', length: 7004, laps: 3 }));
   }
   await page.mouse.move(0, 0);
   for (const which of ['title', 'pause']) {
@@ -223,11 +232,47 @@ try {
       if (problems.length) { console.log(problems.join('\n')); errors.push(...problems); }
       maxMove = Math.max(maxMove, movement); checks += count;
       assert.ok(movement < .05, [which, width, height, movement].join(' '));
+      if (which === 'title') assert.ok(await page.evaluate(() => {
+        window.__ag.ui.message('No race server found: enter an address or host a race', 'warn', 1);
+        const toast = document.querySelector('[data-r=toast]');
+        return toast.scrollWidth <= toast.clientWidth + 1;
+      }), 'Clipped toast at ' + width + 'x' + height);
     }
   }
   console.log(checks + ' menu focus checks, maximum movement ' + maxMove + ' px');
   assert.equal(await screen.count(), 1);
   await checkPause(page);
+  // A long engineer call shares the top edge with the tower and sector
+  // clock. The longest aero mode shares a row with the assist lights.
+  await page.evaluate(() => {
+    const a = window.__ag;
+    a.paused = true;
+    a.ui.message('Softs fitted. Build the temperature before you lean on them.', 'info', 30, 'radio');
+    document.querySelector('[data-r=aeroTxt]').textContent = 'Straight mode';
+    for (const animation of document.querySelector('[data-r=msg]').getAnimations()) {
+      animation.pause();
+      animation.currentTime = 15000;
+    }
+  });
+  for (const [width, height] of [...sizes, [1512, 945], [721, 1024]]) {
+    await page.setViewportSize({ width, height });
+    const conflicts = await page.evaluate(() => {
+      const rect = selector => document.querySelector(selector).getBoundingClientRect();
+      const overlap = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+      const msg = rect('[data-r=msgTxt]'), problems = [];
+      if (!msg.width || !msg.height) problems.push('radio text missing');
+      const rate = document.querySelector('[data-r=rate]');
+      if (!rate.offsetWidth || rate.scrollWidth > rate.clientWidth + 1) problems.push('FPS counter');
+      if (overlap(rect('[data-r=rate]'), rect('.hud-car'))) problems.push('counter and car panel');
+      for (const selector of ['.hud-pos', '.hud-time']) if (overlap(msg, rect(selector))) problems.push(selector);
+      if (overlap(rect('[data-r=aeroTxt]'), rect('.car-aids'))) problems.push('assist lights');
+      if (overlap(rect('.hud-drive'), rect('.hud-car'))) problems.push('engine panel');
+      return problems;
+    });
+    assert.deepEqual(conflicts, [], 'HUD at ' + width + 'x' + height + ' overlaps ' + conflicts.join(', '));
+    if (width === 1512) await take('radio');
+  }
+  console.log('HUD radio and car status clear at ' + (sizes.length + 2) + ' sizes');
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

@@ -25,25 +25,40 @@ fn terrainSun(p: vec3f) -> vec2f {
   return vec2f(smoothstep(-w, w, ff.sunTan - hz.r), smoothstep(-w, w, ff.sunTan - (hz.g - above / max(hz.b, 500.0))));
 }`;
 const wgslFarTrace = (withForest = true) => /* wgsl */`
-// March a ray against the far terrain, with the forest canopy near the circuit. Returns the hit distance or -1.
-fn traceFar(ro: vec3f, rd: vec3f, t0: f32, steps: i32) -> f32 {
+// March a ray against the far terrain, with the forest canopy near the circuit. Returns the hit distance or -1. A rising
+// ray above yMax, a bound on the land's height, cannot meet it. The forest mask adds at most 17 m to the far surface:
+// while the ray clears the far height by more than that, no canopy tap can turn the sample into a hit, so the tap is
+// only fetched if the next step hits and needs the previous sample's penetration.
+fn traceFar(ro: vec3f, rd: vec3f, t0: f32, steps: i32, yMax: f32) -> f32 {
   let uv0 = (ro.xz - ff.origin) * ff.invSize;
   let duv = rd.xz * ff.invSize;
 ${withForest ? `  let uvN0 = (ro.xz - ff.nearOrigin) / ff.nearSize;
   let duvN = rd.xz / ff.nearSize;
+  var prevSkip = false; var prevT = 0.0; var prevQy = 0.0; var prevH = 0.0;
 ` : ''}  var t = t0; var pt = 0.0; var pd = 1.0;
   for (var i = 0; i < steps; i++) {
-    let uv = uv0 + duv * t;
     let qy = ro.y + rd.y * t;
+    if (rd.y >= 0.0 && qy > yMax) { return -1.0; }
+    let uv = uv0 + duv * t;
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || qy > 4200.0) { return -1.0; }
     let stepLen = t * 0.13 + 10.0;
     var h = textureSampleLevel(farPyr, lin, uv, max(log2(stepLen * 0.020833333333333332), 0.0)).r;
-${withForest ? `    let uvN = uvN0 + duvN * t;
-    if (uvN.x > 0.0 && uvN.x < 1.0 && uvN.y > 0.0 && uvN.y < 1.0) { h += textureSampleLevel(forestMask, lin, uvN, 0.0).r * 17.0; }
+${withForest ? `    let skipped = qy - h > 17.01;
+    let uvN = uvN0 + duvN * t;
+    if (!skipped && uvN.x > 0.0 && uvN.x < 1.0 && uvN.y > 0.0 && uvN.y < 1.0) { h += textureSampleLevel(forestMask, lin, uvN, 0.0).r * 17.0; }
 ` : ''}    let d = qy - h;
-    if (d < 0.0) { return select(t, mix(pt, t, sat(pd / (pd - d))), i > 0); }
+    if (d < 0.0) {
+${withForest ? `      if (prevSkip && i > 0) {
+        let puvN = uvN0 + duvN * prevT;
+        var ph = prevH;
+        if (puvN.x > 0.0 && puvN.x < 1.0 && puvN.y > 0.0 && puvN.y < 1.0) { ph += textureSampleLevel(forestMask, lin, puvN, 0.0).r * 17.0; }
+        pd = prevQy - ph;
+      }
+` : ''}      return select(t, mix(pt, t, sat(pd / (pd - d))), i > 0);
+    }
     pt = t; pd = d;
-    t += stepLen;
+${withForest ? `    prevSkip = skipped; prevT = t; prevQy = qy; prevH = h;
+` : ''}    t += stepLen;
   }
   return -1.0;
 }

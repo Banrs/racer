@@ -1,26 +1,11 @@
-// Run after npm run build. Requires Chrome with WebGPU. All requests stay in the
-// test browser. The controlled water inputs replace the weather in this throwaway page.
+// Run after npm run build. Requires Chrome with WebGPU. The controlled water inputs replace the weather in this throwaway page.
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright';
+import { openGame } from './waterpage.mjs';
 import { LENS_MAX_TILE } from '../src/render/windscreen.js';
 
 const [file = 'Alpenglow.html', quality = 'high', antiAlias = 'fsr', car = 'redbull_rb17'] = process.argv.slice(2);
-const browser = await chromium.launch({ channel: 'chrome', args: ['--enable-unsafe-webgpu', '--ignore-gpu-blocklist'] });
+const { browser, page, errors } = await openGame(file, { quality, antiAlias, car, motionBlur: antiAlias !== 'taa' });
 try {
-  const page = await browser.newPage({ viewport: { width: 960, height: 540 } });
-  const errors = [];
-  page.on('pageerror', (e) => errors.push(e.message));
-  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
-  const url = 'http://127.0.0.1:8756/';
-  await page.route('**/*', (route) => route.request().url() === url
-    ? route.fulfill({ path: file, contentType: 'text/html' })
-    : route.fulfill({ status: 204 }));
-  await page.addInitScript(([quality, antiAlias, car]) => localStorage.setItem('alpenglow.settings.v1', JSON.stringify({
-    circuit: 'sarthe', car, quality, antiAlias, motionBlur: antiAlias !== 'taa', weather: 'rain', hdr: false,
-  })), [quality, antiAlias, car]);
-  await page.goto(url);
-  await page.waitForFunction(() => window.__ag?.ready || document.querySelector('.ag-error.on'), null, { timeout: 150000 });
-  assert.deepEqual(errors, []);
   const report = await page.evaluate(async () => {
     const a = window.__ag, dev = a.gpu.device, post = a.renderer.post;
     const lens = post.lensWater, glass = post.glass;
@@ -114,7 +99,9 @@ try {
     }
     const mode = lens.mode, overlay = lens.active;
     let open;
-    if (closed) {
+    // Only the RB17 has a driver-controlled door. The 499P is also a
+    // closed cockpit, with a separate glass mask and no RoadControls.
+    if (closed && g.roadControls) {
       g.roadControls.left = 1;
       await show(4, 2);
       open = await sample(glass.view, 960, 540);
@@ -154,8 +141,14 @@ try {
     assert.ok(report.closed && !report.overlay, 'the driver sees only water on the glazing');
     assert.ok(f.wiped > 100 && f.door > 50, 'both the front and door windows receive water');
     assert.equal(f.spill, 0, 'the opaque cabin masks the rain');
+    assert.ok(report.open, 'RB17 door controls available');
     assert.equal(report.open.spill, 0, 'the moving door keeps its glass mask');
     assert.ok(report.open.side < f.side, 'the near door has rotated away');
+  } else if (car === 'ferrari_499p') {
+    const f = report.cabin;
+    assert.ok(report.closed && !report.overlay, 'the 499P uses the glass layer alone');
+    assert.ok(f.wiped > 100 && f.lit > 100, 'the 499P windscreen receives visible rain');
+    assert.equal(f.spill, 0, '499P cockpit trim stays dry');
   } else {
     assert.ok(report.overlay && report.mode === 'visor' && report.cabin.lit > 200);
   }

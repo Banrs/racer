@@ -7,13 +7,10 @@ import { Room } from '../server/room.mjs';
 import { KIND, decode, encodeJSON } from '../src/net/protocol.js';
 import { NetClient } from '../src/net/client.js';
 import { createOnline } from '../src/game/online.js';
-import { circuitById } from '../src/world/circuits/index.js';
-import { prepareCircuit } from '../src/world/track/surveyedroad.js';
-import { getTrack } from '../src/world/track/track.js';
 import { Race } from '../src/sim/race.js';
+import { course } from './helpers.mjs';
 
-await prepareCircuit(circuitById('arvenne'));
-const track = getTrack('arvenne');
+const track = await course('arvenne');
 
 let now = 1000;
 performance.now = () => now;
@@ -171,7 +168,7 @@ async function session({ latency = 0, jitter = 0, settings = {} } = {}) {
   const s = { room, player, race: null, handed: [], events: [], frames: true, beforeSend: null };
   const net = s.net = new NetClient('test', { name: 'Driver', car: null }, {
     race: (config) => {
-      const n = config.cars, opts = { laps: 3, start: 'standing', models: Array(n).fill({ class: 'f1' }), difficulty: 0.62, grip: 1 };
+      const n = config.cars, opts = { laps: 3, start: 'standing', models: Array(n).fill({ class: 'f1' }), difficulty: 0.62 };
       s.race = new Race({ ...opts, track, carCount: n, seed: config.seed, role: 'client', playerSlot: config.humans.find((h) => h.id === net.id).slot,
         humanSlots: config.humans.map((h) => h.slot), ghostHumans: config.settings.contact !== 'full' });
       net.follow(s.race);

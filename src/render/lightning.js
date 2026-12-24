@@ -15,6 +15,14 @@ import { gpu, renderPipeline, shader, uniformBuffer, buffer, bindGroup } from '.
 import { WGSL_VIEW, WGSL_COMMON, transparentTargets, DEPTH_READ } from './common.js';
 import { mulberry32 } from '../core/math.js';
 
+// A sub-frame stroke can exceed a dark-adapted road by four orders of
+// magnitude. Give the flash its own highlight shoulder in exposed units,
+// before it can saturate the scene, the bloom pyramid and the iris meter.
+// The narrow channel gets substantially more headroom than the whole sky.
+function flashRadiance(light, exposure, limit) {
+  return light / (1 + light * exposure / limit);
+}
+
 const SEGS = 320;                  // channel segments the buffer holds (a main channel of ~90 and its branches)
 const CORE_NITS = 2.5e5;           // the core's radiance at the peak of the first stroke (it saturates and blooms)
 
@@ -183,7 +191,7 @@ class Lightning {
     if (!this.hasWork || !this.pipeline) return;
     const u = this.u, q = gpu.device.queue;
     // (the rain scatters the channel's light into a halo: more of it the harder it rains)
-    u[0] = this.boltGlow; u[1] = this.vis; u[2] = 0.035 + 0.1 * (1 - Math.exp(-r.rain * 2)); u[3] = CORE_NITS;
+    u[0] = this.boltGlow; u[1] = this.vis; u[2] = 0.035 + 0.1 * (1 - Math.exp(-r.rain * 2)); u[3] = flashRadiance(CORE_NITS, r.preExp * 8, 44);
     u[4] = 0.88; u[5] = 0.92; u[6] = 1.0; u[7] = 0;
     q.writeBuffer(this.ubo, 0, u);
     if (this._dirty) { q.writeBuffer(this.buf, 0, this.segs, 0, this.nSegs * 8); this._dirty = false; }
@@ -193,4 +201,4 @@ class Lightning {
   }
 }
 
-export { Lightning };
+export { Lightning, flashRadiance };

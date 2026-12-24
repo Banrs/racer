@@ -2,13 +2,17 @@
 // Builds Alpenglow.html from src/: every module reachable from src/main.js, in depth-first dependency order (imports in
 // source order), each wrapped as an entry of the __m registry inside src/index.html.
 //
-//   node tools/build.mjs [--out <file>] [--carassets <file>] [--single-player] [--check]
+//   node tools/build.mjs [--out <file>] [--split <dir>] [--carassets <file>] [--single-player] [--date <version>] [--check]
 //
 //   --out        output file (default: Alpenglow.html at the repository root)
+//   --split      for a host that caps the size of a page: write <dir>/index.html without the assets, which it fetches
+//                from <dir>/assets/NAME.txt (the same text), single-player. It needs a web server, not file://
 //   --carassets  use this file as world/carassets.js instead of src/world/carassets.js (another set of car models)
 //   --single-player  no Multiplayer on the title menu (for a hosted copy that cannot reach a race server)
 //                    and no embedded race server
-//   --check      build in memory and exit 1 if the file on disk differs semantically (ignoring raw deflate bytes)
+//   --date       the version that the page shows, day/month/year/hour/minute (default: now). A build that changes nothing
+//                else keeps the date of the file on disk
+//   --check      build in memory and exit 1 if the file on disk differs semantically (ignoring its date and raw deflate bytes)
 //
 // Code and assets are carried as printable text, base 85 (textBytes in src/core/binary.js): each run of modules is
 // deflated into a <script type=text/plain data-ag=KIND> block, and each asset in src/assets/ that a module names (as a
@@ -87,6 +91,53 @@ function resolve(from, spec) {
   return id;
 }
 
+// Drops whole-line `//` comments and indentation from code, and from WGSL templates (`/* wgsl */` before the backtick),
+// but nowhere else: other templates, strings, block comments and regular expressions keep every character.
+function strip(id, code) {
+  const out = [], stack = [{ wgsl: null, braces: 0 }];   // code (wgsl null) and `${` frames, and the templates around
+  let inner = null, prev = '', word = '';                // inner: a quote, '*' (block comment) or '/' (regex)
+  for (const line of code.split('\n')) {
+    const top = stack.at(-1), body = line.trimStart();
+    const free = !inner && (top.wgsl === null || (top.wgsl && !/[`\\]|\$\{|\*\//.test(body)));
+    if (free && body.startsWith('//')) continue;
+    const text = !inner && top.wgsl !== false ? body : line;
+    out.push(text);
+    let regexClass = false;
+    prev += ' ';
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i], frame = stack.at(-1);
+      if (inner === '*') { if (c === '*' && text[i + 1] === '/') inner = null, i++; continue; }
+      if (inner) {
+        if (c === '\\') i++;
+        else if (inner === '/' && (c === '[' || c === ']')) regexClass = c === '[';
+        else if (c === inner && !(inner === '/' && regexClass)) inner = null, prev = word = 'x';
+        continue;
+      }
+      if (frame.wgsl !== null) {
+        if (c === '\\') i++;
+        else if (c === '`') stack.pop(), prev = word = 'x';
+        else if (c === '$' && text[i + 1] === '{') stack.push({ wgsl: null, braces: 0 }), i++, prev = '{';
+        continue;
+      }
+      if (c === '/' && text[i + 1] === '/') break;
+      if (c === '/' && text[i + 1] === '*') { inner = '*'; i++; continue; }
+      if (c === '/' && (/^\s*$|[(,=:[!&|?{};+\-*%<>~^]\s*$/.test(prev)
+        || /^(return|typeof|case|in|of|new|delete|void|throw|yield|await)$/.test(word))) { inner = '/'; continue; }
+      if (c === "'" || c === '"') { inner = c; continue; }
+      if (c === '`') { stack.push({ wgsl: /\/\* wgsl \*\/\s*$/.test(text.slice(0, i)) }); continue; }
+      if (c === '{') frame.braces++;
+      if (c === '}' && frame.braces-- === 0) { stack.pop(); continue; }
+      if (/\s/.test(c)) { prev += ' '; continue; }
+      word = /[\w$]/.test(c) ? (/[\w$]$/.test(prev) ? word : '') + c : '';
+      prev = c;
+    }
+    const open = inner === '/' || ((inner === "'" || inner === '"') && !text.endsWith('\\'));
+    if (open) throw new BuildError(`${id}: strip lost track of a literal`);
+  }
+  if (inner || stack.length !== 1 || stack[0].braces) throw new BuildError(`${id}: strip lost track of a literal`);
+  return out.join('\n');
+}
+
 // One ES module -> { deps, code } where code is the body of its registry entry.
 function transform(id, text, node = false) {
   const lines = text.split('\n');
@@ -115,13 +166,21 @@ function transform(id, text, node = false) {
     return line;
   }).filter((line) => line !== null);
   out.push(exported && exported.length ? `return { ${exported.join(', ')} };` : 'return {};');
-  const code = out.join('\n') + '\n';
+  const code = strip(id, out.join('\n') + '\n');
   // Whatever the line rules miss (top-level await, import.meta, ...) would stop the whole bundle from parsing.
   try { new Function('"use strict";\n' + code); } catch (e) { throw new BuildError(`${id}: ${e.message}`); }
   return { deps, code };
 }
 
-function build({ carassets, singlePlayer, level = 9 } = {}) {
+// The version that the page shows: day/month/year/hour/minute of the build, on this computer's clock.
+function buildDate(at = new Date()) {
+  return [at.getDate(), at.getMonth() + 1, at.getFullYear() % 100, at.getHours(), at.getMinutes()].map((n) => String(n).padStart(2, '0')).join('/');
+}
+const DATE = /^\d\d(\/\d\d){4}$/, SHOWN_DATE = /(<p id="version">Version )[\d/]*(<\/p>)/;
+// The page without that date, which alone does not make two builds different.
+const undated = (html) => html.replace(SHOWN_DATE, '$1$2');
+
+function build({ carassets, singlePlayer, split, level = 9, date = buildDate() } = {}) {
   const modules = new Map();
   const order = [];
   const visit = (id, chain) => {
@@ -138,6 +197,7 @@ function build({ carassets, singlePlayer, level = 9 } = {}) {
   };
   visit(ENTRY, []);
   const template = fs.readFileSync(path.join(SRC, 'index.html'), 'utf8')
+    .replace('<!-- @version -->', () => 'Version ' + date)
     .replace('/* @font-license */', () => '/*\n' + fs.readFileSync(path.join(SRC, 'ui/fonts/OFL.txt'), 'utf8') + '*/')
     .replace(/url\((ui\/fonts\/[a-z-]+\.woff2)\)/g, (_, file) =>
       'url(data:font/woff2;base64,' + fs.readFileSync(path.join(SRC, file)).toString('base64') + ')');
@@ -168,10 +228,10 @@ function build({ carassets, singlePlayer, level = 9 } = {}) {
     rawBlocks.at(-1).entries.push(`/* ==== ${id} ==== */\n__m["${id}"] = (() => {\n${modules.get(id).code}})();\n`);
   }
   const blocks = rawBlocks.map(({ kind, entries }) => ({ kind, body: entries.join('\n') }));
-  const packed = packedBlocks(blocks, assets, level).join('\n');
+  const packed = packedBlocks(blocks, split ? [] : assets, level).join('\n');
   const prologue = "(() => {\n'use strict';\n" + flags + 'const __ASSET = window.__agAsset;\ndelete window.__agAsset;\n'
     + 'let __WORKER = window.__agWorker;\ndelete window.__agWorker;\nconst __m = Object.create(null);';
-  // The car worker's script around its blocks: no assets (it is sent the bytes it needs), then its entry's serve().
+  // The car worker's script around its blocks: no assets (it needs none), then its entry's serve().
   const workerPrologue = "'use strict';\n" + flags
     + "const __ASSET = async (name) => { throw new Error('the car worker has no asset ' + name); };\nlet __WORKER = null;\nconst __m = Object.create(null);";
   const workerEpilogue = `__m[${JSON.stringify(WORKER_ENTRY)}].serve();`;
@@ -193,10 +253,12 @@ const fail = (prefix, error) => {
     node.remove();
   }
   window.__agAsset = async (name) => {
-    const text = assets.get(name);
+    ${split ? `const response = await fetch('assets/' + name + '.txt');
+    if (!response.ok) throw new Error('Alpenglow could not load ' + name);
+    return textBytes(await response.text());` : `const text = assets.get(name);
     if (text === undefined) throw new Error(\`Alpenglow has no asset \${name} (or it was read already)\`);
     assets.delete(name);
-    return textBytes(text);
+    return textBytes(text);`}
   };
   const nodes = document.querySelectorAll('script[data-ag]');
   const kinds = Array.from(nodes, node => node.dataset.ag);
@@ -347,11 +409,11 @@ function unpackHtml(html) {
   return { segments: segmentsOf(html), blocks, assets };
 }
 
-// Verify an HTML bundle semantically against a fresh build, ignoring differences in deflate compression bytes.
+// Verify an HTML bundle semantically against a fresh build, ignoring its date and differences in deflate compression bytes.
 function checkHtml(current, built, label = 'Alpenglow.html') {
   if (current === null) throw new BuildError(`${label} does not exist: run node tools/build.mjs`);
-  const actual = unpackHtml(current);
-  const expected = segmentsOf(built.html);
+  const actual = unpackHtml(undated(current));
+  const expected = segmentsOf(undated(built.html));
   if (actual.blocks.length !== built.blocks.length) {
     throw new BuildError(`${label} is out of date (expected ${built.blocks.length} packed blocks, found ${actual.blocks.length}): run node tools/build.mjs`);
   }
@@ -379,18 +441,33 @@ function checkHtml(current, built, label = 'Alpenglow.html') {
 }
 
 function main(argv) {
-  const opt = { out: path.join(ROOT, 'Alpenglow.html'), carassets: null, singlePlayer: false, check: false };
+  const opt = { out: path.join(ROOT, 'Alpenglow.html'), carassets: null, singlePlayer: false, split: null, check: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const next = () => { if (i + 1 >= argv.length) throw new BuildError(`missing value for ${a}`); return argv[++i]; };
     if (a === '--out') opt.out = path.resolve(next());
+    else if (a === '--split') Object.assign(opt, { split: path.resolve(next()), singlePlayer: true });
     else if (a === '--carassets') opt.carassets = next();
     else if (a === '--check') opt.check = true;
+    else if (a === '--date') {
+      opt.date = next();
+      if (!DATE.test(opt.date)) throw new BuildError(`--date ${opt.date} is not day/month/year/hour/minute, such as ${buildDate()}`);
+    }
     else if (a === '--single-player') opt.singlePlayer = true;
     else throw new BuildError(`unknown option ${a}`);
   }
   const built = build(opt);
   const { html, count, version } = built;
+  if (opt.split) {
+    if (opt.check) throw new BuildError('--check compares the single file: it does not go with --split');
+    const dir = path.join(opt.split, 'assets');
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(dir, { recursive: true });
+    for (const { name, bytes } of built.assets) fs.writeFileSync(path.join(dir, name + '.txt'), bytesText(bytes));
+    fs.writeFileSync(path.join(opt.split, 'index.html'), html);
+    console.log(`${opt.split}: index.html ${(Buffer.byteLength(html) / 1e6).toFixed(2)} MB, ${built.assets.length} assets, version ${version}`);
+    return;
+  }
   const current = fs.existsSync(opt.out) ? fs.readFileSync(opt.out, 'utf8') : null;
   const rel = path.relative(process.cwd(), opt.out);
   if (opt.check) {
@@ -398,8 +475,9 @@ function main(argv) {
     console.log(`${rel} is up to date (${count} modules, version ${version})`);
     return;
   }
-  if (current !== html) fs.writeFileSync(opt.out, html);
-  console.log(`${rel}: ${count} modules, ${(Buffer.byteLength(html) / 1e6).toFixed(2)} MB, version ${version}${current === html ? ' (unchanged)' : ''}`);
+  const same = current !== null && !opt.date && undated(current) === undated(html);     // then the page keeps its date
+  if (!same) fs.writeFileSync(opt.out, html);
+  console.log(`${rel}: ${count} modules, ${(Buffer.byteLength(html) / 1e6).toFixed(2)} MB, version ${version}, ${SHOWN_DATE.exec(same ? current : html)[0].replace(/<[^>]*>/g, '')}${same ? ' (unchanged)' : ''}`);
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
@@ -413,4 +491,4 @@ if (isMain) {
   }
 }
 
-export { BuildError, build, bytesText, packedBlocks, unpackHtml, checkHtml };
+export { BuildError, build, buildDate, bytesText, packedBlocks, unpackHtml, checkHtml };

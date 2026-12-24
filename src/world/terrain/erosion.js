@@ -11,7 +11,7 @@
 //   g = drainage (log of the water that ran through the cell, 0..1)
 //   b = talus / scree deposited by the thermal pass (0..1)
 //   a = the land model's erosion mask 0..1 (alpine: the mountains; countryside: distance from the circuit)
-import { gpu, texture, computePassPipeline, storageBuffer, uniformBuffer, bindGroup } from '../../gpu/device.js';
+import { gpu, texture, computePassPipeline, storageBuffer, uniformBuffer, bindGroup, dispatch2D } from '../../gpu/device.js';
 
 // Tunables per land kind. Heights inside the solver are in cell units (1 = one texel spacing).
 const EROSION = {
@@ -170,7 +170,7 @@ fn talus(c: vec2f, h: f32) -> f32 { return mix(eu.talusLo, eu.talusHi, hardness(
     else if (-d > T) { dh -= (-d - T) * eu.rate / 8.0; }
   }
   hout[i] = h + dh;
-  if (dh > 0.0) { scree[i] += dh; }
+  scree[i] = max(scree[i] + dh, 0.0);      // what still lies here: material that only passed through is no scree
 }`;
 
 // eroded heights (m) and the published maps
@@ -185,18 +185,25 @@ ${WGSL_EU}
   if (g.x >= eu.res || g.y >= eu.res) { return; }
   let p = vec2i(g.xy); let i = g.y * eu.res + g.x;
   let r = i32(eu.res) - 1;
+  let b = textureLoad(baseTex, p, 0);
   // a light 3x3 filter removes the droplets' single-cell pits
-  var hs = 0.0; var ws = 0.0;
+  var hs = 0.0; var bs = 0.0; var fs = 0.0; var ss = 0.0; var ws = 0.0;
   for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
     let q = clamp(p + vec2i(x, y), vec2i(0), vec2i(r));
     let w = select(1.0, 2.0, x == 0 && y == 0) * select(1.0, 0.5, x != 0 && y != 0);
-    hs += ha[u32(q.y) * eu.res + u32(q.x)] * w; ws += w;
+    let j = u32(q.y) * eu.res + u32(q.x);
+    hs += ha[j] * w; bs += textureLoad(baseTex, q, 0).r * w; ws += w;
+    fs += f32(atomicLoad(&flow[j])) * w; ss += scree[j] * w;
   } }
-  let b = textureLoad(baseTex, p, 0);
-  let delta = (hs / ws * eu.cell - b.r) * b.g;
   let fl = f32(atomicLoad(&flow[i])) / 64.0;
   let drain = clamp(log2(1.0 + fl) / 11.0, 0.0, 1.0);
   let sc = clamp(scree[i] * eu.cell / 25.0, 0.0, 1.0);
+  // The filter also rounds the land model's own crests and crags (a crest at 35 degrees loses some 8 m). They get that
+  // relief back where neither water nor scree has worked the rock over; not on the ground around a circuit (mask low).
+  // (water and scree averaged like the heights, so that single cells do not stand out)
+  let wet = log2(1.0 + fs / ws / 64.0) / 11.0;
+  let bare = (1.0 - smoothstep(0.25, 0.5, wet)) * (1.0 - smoothstep(0.02, 0.15, ss / ws * eu.cell / 25.0)) * smoothstep(0.3, 0.8, b.g);
+  let delta = (hs / ws * eu.cell - b.r + (b.r - bs / ws) * bare) * b.g;
   textureStore(mapOut, p, vec4f(delta, drain, sc, b.g));
 }`;
 
@@ -225,25 +232,22 @@ async function erode(base, size, kind) {
   const hb = storageBuffer('ero-fixed', n * 4), flow = storageBuffer('ero-flow', n * 4);
   const ha = storageBuffer('ero-a', n * 4), hc = storageBuffer('ero-b', n * 4), scree = storageBuffer('ero-scree', n * 4);
   const map = texture('erosion-map', 'rgba16float', res, res, { usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING });
-  const tiles = Math.ceil(res / 8), dropGroups = Math.ceil(P.drops / 64);
-  const dispatch = (enc, pipe, group, x, y = 1) => {
-    const c = enc.beginComputePass(); c.setPipeline(pipe); c.setBindGroup(0, group); c.dispatchWorkgroups(x, y); c.end();
-  };
+  const submit = (fn) => { const enc = d.createCommandEncoder(), pass = enc.beginComputePass(); fn(pass); pass.end(); d.queue.submit([enc.finish()]); };
   const gDrop = bindGroup(p.drop, 0, [ubo, hb, flow]);
   const gAB = bindGroup(p.thermal, 0, [ubo, ha, hc, scree]), gBA = bindGroup(p.thermal, 0, [ubo, hc, ha, scree]);
   for (let b = 0; b < P.batches; b++) {
     write(b);
-    const enc = d.createCommandEncoder();
-    if (b === 0) dispatch(enc, p.init, bindGroup(p.init, 0, [ubo, hb, flow, base]), tiles, tiles);
-    dispatch(enc, p.drop, gDrop, dropGroups);
-    d.queue.submit([enc.finish()]);
+    submit((pass) => {
+      if (b === 0) dispatch2D(pass, p.init, bindGroup(p.init, 0, [ubo, hb, flow, base]), res, res);
+      dispatch2D(pass, p.drop, gDrop, P.drops, 1, 64);
+    });
   }
   const steps = P.thermal + (P.thermal & 1);
-  const enc = d.createCommandEncoder();
-  dispatch(enc, p.tof, bindGroup(p.tof, 0, [ubo, hb, ha, scree]), tiles, tiles);
-  for (let k = 0; k < steps; k++) dispatch(enc, p.thermal, k & 1 ? gBA : gAB, tiles, tiles);
-  dispatch(enc, p.fin, bindGroup(p.fin, 0, [ubo, ha, flow, scree, base, map]), tiles, tiles);
-  d.queue.submit([enc.finish()]);
+  submit((pass) => {
+    dispatch2D(pass, p.tof, bindGroup(p.tof, 0, [ubo, hb, ha, scree]), res, res);
+    for (let k = 0; k < steps; k++) dispatch2D(pass, p.thermal, k & 1 ? gBA : gAB, res, res);
+    dispatch2D(pass, p.fin, bindGroup(p.fin, 0, [ubo, ha, flow, scree, base, map]), res, res);
+  });
   for (const b of [ubo, hb, flow, ha, hc, scree]) b.destroy();
   return map;
 }

@@ -1,16 +1,13 @@
 // Net codec, clock and interpolation.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { circuitById } from '../src/world/circuits/index.js';
-import { prepareCircuit } from '../src/world/track/surveyedroad.js';
-import { getTrack } from '../src/world/track/track.js';
 import { Race } from '../src/sim/race.js';
-import { FIELDS, POS, Q0, VEL, ANG, makeRecord, readCar, writeCar, blendRecords } from '../src/net/carstate.js';
+import { FIELDS, POS, Q0, VEL, ANG, makeRecord, readCar, writeCar } from '../src/net/carstate.js';
 import { encodeCarMsg, encodeSnapshot, encodeJSON, decode, timingOf, applyTiming, KIND } from '../src/net/protocol.js';
 import { NetClient, Clock, StateBuffer } from '../src/net/client.js';
+import { course } from './helpers.mjs';
 
-await prepareCircuit(circuitById('arvenne'));
-const track = getTrack('arvenne');
+const track = await course('arvenne');
 const race = (opts) => new Race({ track, carCount: 4, playerSlot: -1, models: Array(4).fill({ class: 'f1' }), ...opts });
 // a field at racing speed, so every field of the state is busy
 const live = race();
@@ -40,6 +37,26 @@ test('a written state rebuilds the derived state the renderer and audio read', (
   other.wheels.forEach((w, i) => assert.ok(Math.hypot(w.px - car.wheels[i].px, w.pz - car.wheels[i].pz) < 0.01));
 });
 
+// what the tyres' smoke, dust and stones are made from (Game's effects read these from every car)
+test('a car another machine drives has its tyres’ forces: braked on the road, sliding on the verge, spinning', () => {
+  const one = { carCount: 1, models: [{ class: 'lmh' }] }, own = race(one).cars[0], other = race({ ...one, role: 'client', playerSlot: 0 }).cars[0];
+  const verge = track.wall[0][Math.floor(300 / track.ds)] - 1.5;
+  for (const [name, d, yaw, steps] of [['road', 0, 0, 60], ['verge', verge, 0, 60], ['spin', 0, 3, 120]]) {
+    own.reset(300, d, 45); own.angVelB[1] = yaw;
+    for (let i = 0; i < steps; i++) { own.input = { throttle: 0, brake: 1, steer: yaw ? 1 : 0.9, handbrake: 1 }; own.step(1 / 240); }
+    writeCar(other, decode(encodeCarMsg(0, readCar(own, makeRecord()))).rec, 1 / 60);
+    const grip = (w) => Math.hypot(w.Fa, w.Fs), power = (car) => car.wheels.reduce((sum, w) => sum + grip(w) * Math.abs(Math.tan(w.slipAngle) * w.vl), 0);
+    const loaded = own.wheels.filter((w) => w.load > 500);
+    assert.ok(loaded.length >= 2, name);
+    for (const w of loaded) {
+      const i = own.wheels.indexOf(w), o = other.wheels[i], what = `${name}, wheel ${i} on surface ${w.surface}`;
+      assert.ok(Math.abs(grip(o) / grip(w) - 1) < 0.15, `${what}: ${grip(w).toFixed(0)} N here, ${grip(o).toFixed(0)} N there`);
+      assert.ok(Math.abs(o.Fres / w.Fres - 1) < 0.05, `${what}: ${w.Fres.toFixed(0)} N of drag here, ${o.Fres.toFixed(0)} N there`);
+    }
+    assert.ok(Math.abs(power(other) / power(own) - 1) < 0.15, `${name}: sideways ${power(own).toFixed(0)} W here, ${power(other).toFixed(0)} W there`);
+  }
+});
+
 test('snapshots carry the race clock and many cars', () => {
   const cars = live.cars.map((c, slot) => ({ slot, age: slot * 4.5, rec: readCar(c, makeRecord()) }));
   const s = decode(encodeSnapshot(123456.75, live, cars));
@@ -49,9 +66,6 @@ test('snapshots carry the race clock and many cars', () => {
   assert.equal(s.phase, 'racing');
   assert.deepEqual(s.cars.map((c) => c.slot), [0, 1, 2, 3]);
   assert.deepEqual(s.cars.map((c) => c.age), [0, 4.5, 9, 13.5], 'each car carries the age of its own state');
-  assert.equal(s.relay, false);
-  const relay = decode(encodeSnapshot(1, live, cars.slice(0, 1), true));
-  assert.ok(relay.relay && relay.phase === 'racing', 'a relayed state is marked, and the phase survives the mark');
   assert.equal(decode(new Uint8Array([KIND.SNAPSHOT, 1, 2])), null, 'a truncated message is dropped');
 });
 
@@ -62,21 +76,12 @@ test('timing reaches a client race', () => {
   live.cars.forEach((c, i) => { assert.equal(client.cars[i].place, c.place); assert.equal(client.cars[i].raceDist, c.raceDist); });
 });
 
-test('blending takes the short way round the quaternion', () => {
-  const a = readCar(car, makeRecord()), b = a.slice();
-  for (let i = 3; i < 7; i++) b[i] = -a[i];                      // the same rotation, other hemisphere
-  b[0] = a[0] + 2;
-  const m = blendRecords(makeRecord(), a, b, 0.5);
-  assert.ok(Math.abs(m[0] - a[0] - 1) < 1e-9);
-  for (let i = 3; i < 7; i++) assert.ok(Math.abs(m[i] - a[i]) < 1e-9);
-});
-
-test('the state buffer interpolates, holds the past and coasts past the newest', () => {
+test('the state buffer coasts from the newest state for a quarter of a second at most, whatever comes late', () => {
   const buf = new StateBuffer(), r = makeRecord(), out = makeRecord();
+  assert.equal(buf.sample(1000, out), false, 'nothing known yet');
   for (let k = 0; k < 5; k++) { r[0] = k * 10; r[7] = 300; buf.push(1000 + k * 33, r); }   // x = 10 per 33 ms, vx = 300 m/s
-  buf.push(1050, r);                                             // late: ignored
-  assert.ok(buf.sample(1000 + 33 * 1.5, out)); assert.ok(Math.abs(out[0] - 15) < 1e-9);
-  buf.sample(0, out); assert.equal(out[0], 0);
+  r[0] = -99; buf.push(1050, r);                                 // late: ignored
+  buf.sample(1120, out); assert.equal(out[0], 40, 'the newest state, though the clock has slipped behind it');
   buf.sample(1132 + 100, out); assert.ok(Math.abs(out[0] - (40 + 300 * 0.1)) < 1e-9);
   buf.sample(1132 + 5000, out); assert.ok(Math.abs(out[0] - (40 + 300 * 0.25)) < 1e-9, 'prediction stops');
 });
@@ -125,4 +130,15 @@ test('a client that hears nothing mid-race for 5 s of frames reports the link lo
   assert.equal(ws.closes, 1);
   ws.onclose();
   assert.equal(lost.length, 1, 'said once');
+});
+
+test('a car this machine drives is sent 120 times a second at most, and no slower on a display that is not a multiple of it', () => {
+  const sent = [], ws = { readyState: 1, send(b) { sent.push(b[0]); }, close() {} };
+  const c = new NetClient('ws://x', {}, {}, () => ws), mine = race({ role: 'client', playerSlot: 0 });
+  c.follow(mine);
+  c._receive(encodeSnapshot(0, live, []));
+  mine.player.remote = false;
+  for (let i = 0; i < 144; i++) { c.update(1 / 144); c.afterStep(); }
+  const states = sent.filter((kind) => kind === KIND.CAR).length;
+  assert.ok(Math.abs(states - 120) <= 1, `${states} states in a second at 144 Hz`);
 });

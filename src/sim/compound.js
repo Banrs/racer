@@ -21,10 +21,12 @@
 //    tread that takes a few seconds of track to clean off.
 //
 // Per wheel and step the model reads the wheel's load, slip and speed (sim/vehicle.js) and writes wheel.gripScale,
-// the factor the tyre force model already multiplies in: the driving aids, which work off the same factor, follow.
+// the factor the tyre force model already multiplies in. Traction control and Full steering's high-speed front force
+// work off the same factor and follow; the aids' estimate of the lateral grip available (vehicle.js _latGrip), which
+// sets the steering limit and the stability control's yaw limit, follows car.tyres.k.
 // car.tyres.k is the car's grip as a share of a fresh Soft at temperature, the weaker axle's: a rival's speed plan
 // follows it (race.js _weatherGrip).
-import { saturate, smoothstep } from '../core/math.js';
+import { clamp, saturate, smoothstep } from '../core/math.js';
 import { G, aeroDownforce } from './params.js';
 
 const WET_W = [0, 0.15, 0.3, 0.55, 0.85, 1];          // water on the track (sim/weather.js) at each entry of wet[]
@@ -44,7 +46,8 @@ const WATER_COOL = 14;       // K taken off that by a track wet through
 const HEAT_WORK = 22;        // K per unit of sliding work
 const HEAT_FLEX = 50;        // K per unit of carcass load at speed
 const TAU = 30;              // s: how fast a tyre moves to the temperature its running holds
-const WORK_CAP = 6;          // (a locked wheel's work, capped: a flat spot, not a fire)
+const WORK_CAP = 6;          // the most work counted while a tyre grips, up to SLIDE[0] of its peak slip
+const SLIDE = [1.1, 3];      // past that the cap grows with the slip, to 3 x for a locked wheel: a flat spot, not a fire
 // The mean work of a car's four tyres over a race against the field's difficulty (Rookie, Pro, Legend), and their
 // mean flex: measured over races at Val d'Arvenne and Spa in both classes. WORK_REF: the work a compound's life counts.
 const PACE_D = [0.45, 0.62, 0.92], PACE_WORK = [0.36, 0.7, 1.1], PACE_FLEX = 0.57;
@@ -134,7 +137,8 @@ function updateTyres(car, dt, water) {
     const w = wheels[i], on = w.onGround, loose = w.surface === 2 || w.surface === 3;
     if (dt > 0) {
       const v = Math.abs(w.vl), loadK = on ? w.load / w.staticLoad : 0;
-      const work = Math.min(WORK_CAP, loadK * Math.min(1, w.slip) * v * Math.hypot(w.slipRatio, Math.tan(w.slipAngle))) * SURF_WORK[w.surface];
+      const wear = loose && w.gravelFraction >= 0 ? SURF_WORK[2] + (SURF_WORK[3] - SURF_WORK[2]) * w.gravelFraction : SURF_WORK[w.surface];
+      const work = Math.min(WORK_CAP * clamp(w.slip / SLIDE[0], 1, SLIDE[1]), loadK * Math.min(1, w.slip) * v * Math.hypot(w.slipRatio, Math.tan(w.slipAngle))) * wear;
       ty.temp[i] += (tyreHeat(c, work, loadK * v / ty.flexRef, water) - ty.temp[i]) * move;
       if (on) ty.wear[i] = Math.min(1, ty.wear[i] + (ROLL * speed / ty.paceSpeed + (1 - ROLL) * work / WORK_REF) * hotWear(c, ty.temp[i]) * wetK);
       ty.dirt[i] = saturate(ty.dirt[i] + (on && loose ? dt / DIRT[1] : -dt * Math.min(1, speed / 30) / DIRT[2]));

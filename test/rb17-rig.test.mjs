@@ -5,11 +5,14 @@ import { Cars, cabinFromGlass } from '../src/render/cars.js';
 import { mirrorEye, mirrorFaces } from '../src/render/mirrors.js';
 import { Windscreen } from '../src/render/windscreen.js';
 import { RoadControls } from '../src/game/roadControls.js';
+import { makeCarParams } from '../src/sim/params.js';
 import { buildRB17Car } from '../src/world/cars/rb17.js';
 import { ZONE } from '../src/world/carslot.js';
 import { panelHeight } from '../src/world/cars/rb17/body.js';
 import { PKG } from '../src/world/cars/rb17/package.js';
 import { ghEvalAtSW, windscreenTrim } from '../src/world/cars/rb17/greenhouse.js';
+import { addDoorJournals } from '../src/world/cars/rb17/doors.js';
+import { CarMesh } from '../src/world/cars/rb17/cad.js';
 import { bindMotion } from '../tools/rb17/preview/motion.js';
 
 const car = buildRB17Car({ sections: ['greenhouse', 'suspension'] });
@@ -65,12 +68,16 @@ function viewer(source) {
 }
 
 test('both pivots stay inside the closed skins and the painted links sit flush across the joint', () => {
-  const { positions, parts, zones, labels } = car.body;
-  const index = labels.findIndex(([, label]) => label === 'hingeJournal');
-  assert.ok(index >= 0);
+  const { positions, parts, zones } = car.body;
+  // The journals are found in the body as the run of vertices they emit on their own.
+  const pins = new CarMesh();
+  addDoorJournals(pins, ZONE.TRIM);
+  const pin = pins.build().positions, at = (k, j) => positions.subarray(3*k, 3*k + j.length).every((x, n) => x === j[n]);
+  const first = [...Array(parts.length).keys()].find(k => at(k, pin));
+  assert.ok(first >= 0);
   const faces = new Set(), bearings = new Set();
   for (let i = 0; i < parts.length; i++) {
-    const journal = i >= labels[index][0] && i < labels[index+1][0];
+    const journal = i >= first && i < first + pin.length / 3;
     if (!journal && (zones[i] !== ZONE.PAINT || ![P.DOOR_L, P.DOOR_R].includes(parts[i]))) continue;
     const [x,h,s] = positions.subarray(3*i, 3*i+3), w = Math.abs(x);
     const side = x < 0 ? P.DOOR_L : P.DOOR_R;
@@ -141,7 +148,7 @@ test('the RB17 pane follows the two rendered wiper poses through manual operatio
     cars._keepArt(0);
     cars.body[45] = current;
     assert.ok(cars.glassOf(0, frame));
-    water.set(frame, 0, 42, 1 / 60, 'rb17', 1, 0, 5e-7);
+    water.set(frame, 0, 42, 1 / 60, 'rb17', 5e-7);
     assert.equal(water.active, true);
     water.reset = false; // The renderer consumes reset after submitting the first step.
     assert.equal(u[15], Number(previous !== current));
@@ -162,7 +169,7 @@ test('the RB17 pane follows the two rendered wiper poses through manual operatio
   // A turn between samples releases at the observed pose. Pausing cannot
   // change direction, generate a second release or advance the film clock.
   const snapshot = u.slice();
-  water.set(frame, 0, 42, 0, 'rb17', 1, 0, 5e-7);
+  water.set(frame, 0, 42, 0, 'rb17', 5e-7);
   assert.deepEqual(u, snapshot);
   set(-0.997, -0.99);
   assert.ok(Math.abs(u[32] + 0.997 * rig.max) < 1e-6);
@@ -178,19 +185,31 @@ test('the RB17 pane follows the two rendered wiper poses through manual operatio
   set(0.9, 1);
 });
 
+test('a fitted wiper clears the pane only while its blade is drawn sweeping', () => {
+  const water = new Windscreen(), frame = water.frame;
+  frame[0] = frame[5] = frame[10] = 1;
+  frame.set([0.38, 0.925, -0.45, 0.45, 0.95, 1, 0, -0.05, 0.6, 1, 0, 1, 0, 0], 14);
+  for (const phase of [0, 1, 0]) {                     // (cars.js holds the phase at 0 while the blade is parked)
+    frame[27] = phase;
+    water.set(frame, 0.04, 50, 1 / 60, 'fitted');
+    water.reset = false;
+    assert.equal(water.u[15], Number(phase > 0));
+  }
+});
+
 test('pane airflow uses wind relative to the car, including sideslip', () => {
   const water = new Windscreen(), frame = water.frame;
   frame[0] = frame[5] = frame[10] = 1;
   frame.set([0.38, 0.925, -0.45, 0.45, 0.95], 14);
-  water.set(frame, 1, 50, 1 / 30, 'rb17', 0, 0, 0, null, [3, 0, -50], [-4, 0, 2]);
+  water.set(frame, 1, 50, 1 / 30, 'rb17', 0, null, [3, 0, -50], [-4, 0, 2]);
   assert.equal(water.u[40], -7);
   assert.equal(water.u[41], 2);
   assert.ok(Math.abs(water.u[49] - 0.38 * 52) < 1e-5);
   water.reset = false;
-  water.set(frame, 1, 50, 1 / 30, 'rb17', 0, 0, 0, null, [0, 0, -50], [0, 0, -50]);
+  water.set(frame, 1, 50, 1 / 30, 'rb17', 0, null, [0, 0, -50], [0, 0, -50]);
   assert.equal(water.u[49], 0);
   assert.ok(Math.abs(water.rain.volume - 10e6 / 3600 * 0.9 * 0.95 * 0.925 / 30) < 1e-4);
-  water.set(frame, 1, 50, 1 / 30, 'rb17', 0, 0, 0, null, [0, 0, -50], [0, 0, 0]);
+  water.set(frame, 1, 50, 1 / 30, 'rb17', 0, null, [0, 0, -50], [0, 0, 0]);
   assert.equal(water.u[40], 0);
   assert.equal(water.u[41], 0);
 });
@@ -266,20 +285,31 @@ test('the fixed cowl arm gives the rubber 64 degrees of travel within the windsc
   });
   const origin = new THREE.Vector3(...pivot);
   const lengths = arm.map(i => view.point(i).distanceTo(origin));
+  // The trim's edge on both sides, walked outwards from the centre line station by station.
+  const trim = [];
+  for (let s = -1.60; s < -.50; s += .004) {
+    for (let w = .02; w < .75; w += .001) {
+      const e = ghEvalAtSW(s, w);
+      if (!e || windscreenTrim(s, e.v) <= 0) continue;
+      trim.push(new THREE.Vector3(w, e.h, s), new THREE.Vector3(-w, e.h, s));
+      break;
+    }
+  }
+  assert.ok(trim.length > 400);
   for (const wiper of [-1, 1]) {
     view.pose({ wiper });
     for (let j = 0; j < arm.length; j++) {
       assert.ok(Math.abs(lengths[j] - view.point(arm[j]).distanceTo(origin)) < 2e-7);
     }
-    let edge = -Infinity, width = 0, lip = 0;
+    let gap = Infinity, width = 0, lip = 0;
     for (const i of blade) {
-      const p = view.point(i), v = ghEvalAtSW(p.z, p.x).v;
-      edge = Math.max(edge, windscreenTrim(p.z, v));
+      const p = view.point(i);
+      for (const at of trim) gap = Math.min(gap, p.distanceTo(at));
       width = Math.max(width, p.x * wiper);
       const [x, y, z] = car.body.positions.subarray(3*i, 3*i + 3);
       if (Math.abs(x) < 1e-6 && y < ghEvalAtSW(z, 0).h) lip = Math.max(lip, p.x * wiper);
     }
-    assert.ok(edge < -.03, 'the full width of the blade should clear the trim');
+    assert.ok(gap > .04, `the full width of the blade should clear the trim, not come within ${1000 * gap} mm of it`);
     assert.ok(lip > .403 && lip < .404);
     assert.ok(width > .413 && width < .415, 'the backing leans out with the local normal');
   }
@@ -298,7 +328,8 @@ test('rear compression keeps each inner mount fixed and moves all five outer end
     });
     return { root, tip };
   });
-  for (const delta of [-.025, .012]) {
+  const { droop, bumpR } = makeCarParams('rb17');
+  for (const delta of [-droop, -.025, .012, bumpR]) {
     view.pose({ compRL: delta });
     for (const { root, tip } of ends) {
       assert.ok(Math.abs(view.point(root.i).y - root.h) < .0001);

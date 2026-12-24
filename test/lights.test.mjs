@@ -1,13 +1,27 @@
 import test from 'node:test';
+import { CAR_FERRARI_499P } from '../src/world/cars/ferrari_499p.js';
+import { Car, makeRenderState } from '../src/sim/vehicle.js';
+import { classParams, makeCarParams } from '../src/sim/params.js';
+import { Weather } from '../src/sim/weather.js';
 import assert from 'node:assert/strict';
 import { setProjectorView } from '../src/render/headlights.js';
 import { occluderData, indexOccluders, indexLampShadows, staticSectors, indexStaticShadows } from '../src/render/carProfile.js';
-import { FogLights } from '../src/render/fogLights.js';
-import { V, VIEW_FLOATS } from '../src/render/common.js';
 import { Renderer } from '../src/render/renderer.js';
 import { gpu } from '../src/gpu/device.js';
 import { TERRAIN } from '../src/world/terrain/terraingen.js';
 import { Lights, LIGHTS_PER_CELL } from '../src/render/lights.js';
+
+test('paired 499P endplate LEDs follow the wet safety signal independently of braking', () => {
+  const car = new Car(null, makeCarParams(classParams('lmh'))), state = makeRenderState();
+  car.model = CAR_FERRARI_499P;
+  for (const weather of ['clear', 'drying', 'rain', 'clear']) {
+    car.tire.wet = new Weather(weather).gripAt(0);
+    for (const brake of [0, 1]) {
+      car.brake = brake;
+      assert.equal(car.sampleRender(1, state).lamp, Number(weather !== 'clear'));
+    }
+  }
+});
 
 // A 64 m light grid (4 x 4 cells of 16 m) on a mock device that keeps the last upload of each buffer.
 function setup(t) {
@@ -145,53 +159,6 @@ test('the dynamic lamp masks conservatively cover sphere and cone samples, even 
   assert.ok(culled > 500);
 });
 
-test('fog clusters cover jittered lamps and reproduce nearest-light history for every fog tier', (t) => {
-  setup(t);
-  const fog = new FogLights(), lights = new Lights(), view = new Float32Array(VIEW_FLOATS);
-  view.set([7241.5, 48, -3060.25], V.camPos);
-  view.set([0.8, 0, 0.6], V.camRight);
-  view.set([-0.36, 0.8, 0.48], V.camUp);
-  view.set([0.48, 0.6, -0.64], V.camFwd);
-  view.set([1.5, 0.75], V.misc);
-  let seed = 8676;
-  const rand = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
-  for (let i = 0; i < 32; i++) {
-    const pos = Array.from({ length: 3 }, (_, k) => view[V.camPos + k] + (rand() - 0.4) * (i % 4 ? 320 : 14));
-    lights.addDynamic({ pos, dir: [rand() - 0.5, rand() - 0.5, rand() - 0.5], color: [1, 1, 1], kind: i % 3,
-      range: 60 + rand() * 100, outer: 30 + rand() * 80, spreadH: 0.68, cd: 300 });
-  }
-  lights.upload(view.subarray(V.camPos, V.camPos + 3));
-  const u = lights.data;
-  for (const [nx, ny, nz] of [[96, 54, 48], [160, 90, 64], [160, 90, 96]]) {
-    const grid = new Float32Array([nx, ny, nz, 1, 0.8, 600, Math.log(750)]);
-    const size = fog.build(view, u, grid);
-    for (let i = 0; i < 3200; i++) {
-      const x = Math.floor(rand() * nx), y = Math.floor(rand() * ny), z = Math.floor(rand() * nz);
-      const shift = () => i % 3 ? rand() : Number(rand() < 0.5);
-      const a = (2 * (x + shift()) / nx - 1) * view[V.misc], b = (1 - 2 * (y + shift()) / ny) * view[V.misc + 1];
-      const depth = grid[4] * Math.exp(grid[6] * (z + shift()) / nz);
-      const p = Array.from({ length: 3 }, (_, k) => Math.fround(view[V.camPos + k] + depth *
-        (view[V.camFwd + k] + a * view[V.camRight + k] + b * view[V.camUp + k])));
-      const j = 2 * ((z >> 1) * 60 + (y >> 4) * 10 + (x >> 4));
-      assert.ok(j + 1 < size);
-      let exact = 75, nearest = 75;
-      for (let k = 0, o = 8; k < 32; k++, o += 16) {
-        const dx = p[0] - u[o], dy = p[1] - u[o + 1], dz = p[2] - u[o + 2], d = Math.hypot(dx, dy, dz);
-        const cos = [-1, u[o + 11], 1 / Math.hypot(1, u[o + 13])][u[o + 7]];
-        if (d <= u[o + 3] && dx * u[o + 8] + dy * u[o + 9] + dz * u[o + 10] >= d * cos) {
-          assert.ok(fog.masks[j] & (1 << k), 'lost a lamp inside its cone');
-        }
-        exact = Math.min(exact, d);
-        if (fog.masks[j + 1] & (1 << k)) nearest = Math.min(nearest, d);
-      }
-      assert.equal(Math.max(18, exact), Math.max(18, nearest));
-    }
-  }
-  lights.clearDynamic(); lights.upload();
-  fog.build(view, u, [160, 90, 96, 1, 0.8, 600, Math.log(750)]);
-  assert.ok(fog.masks.every(x => x === 0));
-});
-
 test('car slices include all three local radii and the full distant sun segment in both views', () => {
   const data = occluderData(), centre = [14540.527, 70, -2801.172];
   data[0] = 20;
@@ -212,7 +179,7 @@ test('car slices include all three local radii and the full distant sun segment 
     for (let i = 0; i < 20; i++) {
       const k = 12 + 16 * i, x = data[k], z = data[k + 2], bit = 1 << i;
       const bound = Math.hypot(1, 0.55, 2.62) + 0.3;
-      assert.ok(Math.abs(data[k + 15] - bound) < 1e-6);
+      assert.ok(Math.abs(data.bounds[(k - 12) / 16] - bound) < 1e-6);
       for (let j = 0; j < 48; j++) {
         const a = j * Math.PI / 24, u = Math.cos(a), v = Math.sin(a);
         for (const [lane, r] of [7, 22, 55].entries()) assert.ok(mask(x + r * u, z + r * v, lane) & bit);
@@ -259,7 +226,7 @@ test('light sectors keep tangent and wraparound casters, including in a banked f
   for (let i = 0; i < n; i++) {
     const k = 12 + 16 * i, h = cars[k + 7] * 0.5;
     const x = cars[k] + h * cars[k + 8] - lamps[light], z = cars[k + 2] - lamps[light + 2];
-    const a = Math.atan2(x, z), half = Math.asin(cars[k + 15] / Math.hypot(x, z));
+    const a = Math.atan2(x, z), half = Math.asin(cars.bounds[i] / Math.hypot(x, z));
     for (let j = -128; j <= 128; j++) {
       const q = a + (j / 64) * half, u = Math.sin(q), v = Math.cos(q);
       const t = u / (Math.abs(u) + Math.abs(v));
@@ -320,8 +287,23 @@ test('Projector depth and frustum agree with the packed lamp even on a bank or n
   const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-5, a + ' vs ' + b);
   for (const [dir, right] of [[[0, 0, -1], [0.8, 0.6, 0]], [[0, 1, 0], [0, 0, 1]], [[-1, 0, 0], [0, 0, -1]]]) {
     const pos = [5, 1, 10];
-    Lights.pack(data, 24, { pos, dir, right, kind: 2, cd: 20, range: 175, color: [1, 1, 1], spreadH: 0.75, spreadV: 0.34 });
+    const lamp = { pos, dir, right, kind: 2, cd: 20, range: 175, color: [1, 1, 1], spreadH: 0.75, spreadV: 0.34 };
+    Lights.pack(data, 24, lamp);
     setProjectorView(view, data, 1);
+    // Two projection rows are shared by all shading passes, including
+    // the fog and rain kernels. Test an offset in the uniform array.
+    const lights = new Lights();
+    lights.addDynamic({ ...lamp, kind: 0 });
+    lights.addDynamic(lamp);
+    lights.upload();
+    const start = lights.masks.byteOffset / 4 + lights.masks.length + 8;
+    const basis = lights.data.subarray(start, start + 8);
+    for (let i = 0; i < 3; i++) {
+      close(basis[i] * lamp.spreadH, view.world[i]);
+      close(basis[i + 4] * lamp.spreadV, view.world[i + 4]);
+    }
+    close(basis[3] * lamp.range * lamp.range, 1);
+    close(basis[7], 1 / Math.hypot(1, lamp.spreadH));
     const m = view.viewProj;
     const project = (z, dx) => {
       const [x, y, w] = pos.map((v, j) => v + dir[j] * z + right[j] * dx);

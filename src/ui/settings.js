@@ -29,20 +29,16 @@ const WEATHER_TEXT = { rain: ' · Rain', drying: ' · Drying track', storm: ' ·
 const conditionsText = (tod, weather) => todOf(tod).light + (WEATHER_TEXT[weather] || '');
 const kickerText = (tod) => todOf(tod).kicker;
 const introSunT = (tod) => todOf(tod).intro;
-const CAR_GROUPS = [
-  ['Formula 1', CAR_CATALOG.filter((c) => c.class === 'f1')],
-  ['Le Mans', CAR_CATALOG.filter((c) => c.class !== 'f1' && c.class !== 'track')],
-  ['Track hypercars', CAR_CATALOG.filter((c) => c.class === 'track')],
-  ['Prototype', [PROTOTYPE]],
-];
-const MENU_CARS = CAR_GROUPS.flatMap(([, cars]) => cars);
+// Formula 1, then Le Mans, GT3, track cars, then the game's own prototype
+const CLASS_MENU = ['f1', 'lmh', 'gt3', 'track'];
+const MENU_CARS = [...CAR_CATALOG.toSorted((a, b) => CLASS_MENU.indexOf(a.class) - CLASS_MENU.indexOf(b.class)), PROTOTYPE];
 
 // Every persisted setting: its choices (or [min, max, step] range), default and menu copy.
 const SETTINGS_SCHEMA = {
   circuit: { label: 'Circuit', def: DEFAULT_CIRCUIT, options: CIRCUITS.map((c) => [c.id, c.shortName]), hint: '' },
   car: { label: 'Car', def: MENU_CARS[0].id, options: MENU_CARS.map((c) => [c.id, c.name]), hint: 'Select the car you’ll drive.' },
-  field: { label: 'Rivals', def: 'same', options: [['same', 'My class'], ['mixed', 'Mixed (F1 + Le Mans)']], hint: 'Mixed fields put Formula 1 cars first.' },
-  // the start, kept per kind of field: a grid with a Formula 1 car in it (startF1), or Le Mans cars only (startLM)
+  field: { label: 'Rivals', def: 'same', options: [['same', 'My class'], ['mixed', 'Mixed classes']], hint: 'F1 and Le Mans cars race together, or GT3 with Le Mans cars. The quicker class starts first.' },
+  // the start, kept per kind of field: a grid with a Formula 1 car in it (startF1), or Le Mans and GT3 cars only (startLM)
   startF1: { label: 'Start', def: 'standing', options: [['standing', 'Standing start'], ['formation', 'Formation lap'], ['rolling', 'Rolling start']], hint: 'Choose how the race begins.' },
   startLM: { label: 'Start', def: 'rolling', options: [['rolling', 'Rolling start'], ['lemans', 'Le Mans start'], ['standing', 'Standing start'], ['formation', 'Formation lap']], hint: 'Choose how the race begins.' },
   gridSize: { label: 'Grid size', def: 20, options: [[0, 'Drivers only'], [4, '4 cars'], [8, '8 cars'], [12, '12 cars'], [16, '16 cars'], [20, '20 cars']], hint: 'AI fills empty slots unless you pick Drivers only.' },
@@ -62,16 +58,20 @@ const SETTINGS_SCHEMA = {
   autoBoost: { label: 'Energy deploy', def: true, options: [[false, 'Manual'], [true, 'Auto']], hint: 'Press Shift for manual boost or F1 overtake.' },
   camera: { label: 'Camera', def: 'chase', options: [['chase', 'Chase'], ['cockpit', 'Cockpit'], ['tcam', 'T-cam'], ['bonnet', 'Bonnet'], ['nose', 'Nose'], ['wing', 'Wing']], hint: 'Press C to cycle views and hold B to look back.' },
   haloInCockpit: { label: 'Halo in cockpit view', def: true, options: ONOFF, hint: 'Show the halo in Formula 1 cars.' },
-  quality: { label: 'Graphics quality', def: 'auto', options: [['auto', 'Auto'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['ultra', 'Ultra']], hint: 'Auto adjusts detail to match the display refresh rate.' },
+  quality: { label: 'Graphics quality', def: 'auto', options: [['auto', 'Auto'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['ultra', 'Ultra']], hint: 'Auto adjusts resolution and effects to keep up with your target.' },
+  autoFps: { label: 'Auto target', def: 60, options: [[60, '60 fps'], [90, '90 fps'], [120, '120 fps'], [0, 'Display']], hint: 'Auto quality aims for this rate and can run faster. Display follows your screen.' },
+  showFps: { label: 'FPS counter', def: false, options: ONOFF, hint: 'Show frames per second and the scene resolution beneath the lap timer.' },
   renderScale: { label: 'Resolution scale', def: 1, options: [[0.5, '50%'], [0.67, '67%'], [0.75, '75%'], [0.85, '85%'], [1, '100%']], hint: 'Below 100%, the game upscales to fit your screen.' },
   antiAlias: { label: 'Anti-aliasing', def: 'fsr', options: [['fsr', 'FSR 3.1 Native AA'], ['taa', 'TAA (legacy)']], hint: 'FSR smooths edges and sharpens fine details.' },
   motionBlur: { label: 'Motion blur', def: true, options: ONOFF, hint: 'Blur fast movement to convey speed.' },
+  futureBuildings: { label: 'Future buildings', def: false, options: ONOFF, hint: 'Add stands and a hotel that Spa and Le Mans plan to build.' },
   boardLights: { label: 'LED boards', def: true, options: ONOFF, hint: 'Illuminate advertising boards at the track.' },
   hdr: { label: 'HDR output', def: true, options: ONOFF, hint: 'Requires a compatible display and browser.' },
   // (HDR output only; a browser that reports the display's headroom overrides these: post.js hdrPeak)
   hdrPeak: { label: 'HDR peak brightness', def: 1000, options: [[400, '400 nits'], [600, '600 nits'], [800, '800 nits'], [1000, '1000 nits'], [1500, '1500 nits'], [2000, '2000 nits']], hint: 'Match the peak brightness of your display.' },
   hdrPaper: { label: 'HDR paper white', def: 203, options: [[100, '100 nits'], [130, '130 nits'], [160, '160 nits'], [203, '203 nits'], [250, '250 nits'], [300, '300 nits']], hint: 'Set the brightness of white surfaces.' },
   hdrSys: { label: 'System SDR white', def: 240, options: [[80, '80 nits'], [120, '120 nits'], [160, '160 nits'], [200, '200 nits'], [240, '240 nits'], [280, '280 nits'], [320, '320 nits'], [400, '400 nits'], [480, '480 nits']], hint: 'Match the SDR white level in system settings.' },
+  vibration: { label: 'Vibration', def: true, options: ONOFF, hint: 'Feel kerbs, lost grip and knocks through the gamepad.' },
   units: { label: 'Speed units', def: 'kmh', options: [['kmh', 'km/h'], ['mph', 'mph']], hint: '' },
   volMaster: { label: 'Master volume', def: 0.8, range: [0, 1, 0.1], hint: '' },
   volEngine: { label: 'Engine volume', def: 0.9, range: [0, 1, 0.1], hint: '' },
@@ -97,6 +97,10 @@ function addStat(parent, label, value, cls, small) {
   d.append(el('span', 'ag-cap', label), b);
   parent.append(d);
 }
+// the shown speed for a car's m/s, and its name (the Speed units setting)
+const UNITS = { kmh: [3.6, 'km/h'], mph: [2.236936, 'mph'] };
+const km3 = (m) => (m / 1000).toFixed(3) + ' km';                      // 5.199 km: a circuit's length
+const kmRound = (m) => (m >= 100000 ? Math.round(m / 1000) : (m / 1000).toFixed(1)) + ' km';
 const two = (n) => (n < 10 ? '0' : '') + n;
 // 1:42.318
 const fmtMs = (ms) => ((ms / 60000) | 0) + ':' + two(((ms % 60000) / 1000) | 0) + '.' + String(ms % 1000).padStart(3, '0');
@@ -128,7 +132,8 @@ const NOLAP = fmtLap(0);
 // race time would be. In a timed race the flag has fallen for every car still running (flagged), and a car that took
 // it laps down reads so. career: what the session earned (ui/career.js results: { stats, note, head }), set in after
 // the race's own figures: a time trial shows its lap and medals in place of the race time and best lap (and no place;
-// qualifying its place on the grid), a season's round its points in place of the speeds.
+// qualifying its place on the grid), a season's round its points in place of the speeds. moved: the places won since the
+// grid, less than 0 for places lost (a car's index is its grid slot).
 function resultsView(r, speedK, speedUnit, career) {
   r = r || {};
   const place = r.place || 0, laps = r.laps || 0, fl = r.fastestLap || null, out = !r.dsq && !!r.provisional;
@@ -146,7 +151,7 @@ function resultsView(r, speedK, speedUnit, career) {
     const running = !e.dsq && !!e.provisional, done = e.lapsDone || 0;
     const isFl = !!fl && (fl.car != null && e.car != null ? e.car === fl.car : e.code === fl.code);
     return {
-      me: !!e.isPlayer, cls: 'rs-row' + (e.isPlayer ? ' me' : '') + (running && !r.final ? ' prov' : ''), pos: String(e.place), color: e.color || '#8a8f9c',
+      me: !!e.isPlayer, cls: 'rs-row' + (e.isPlayer ? ' me' : '') + (running && !r.final ? ' prov' : ''), pos: String(e.place), moved: r.qualifying || e.dsq ? 0 : e.car + 1 - e.place, color: e.color || '#8a8f9c',
       code: e.code, name: e.name, team: e.team || '', tyre: e.tyre || '', best: e.bestLap > 0 ? fmtLap(e.bestLap) : DASH, bestCls: 'bl' + (isFl ? ' best' : ''),
       time: e.dsq ? 'DSQ' : e.noTime ? 'No time' : running ? (r.final ? done + '/' + laps + ' laps' : r.flagged ? 'Final lap' : 'Lap ' + Math.min(done + 1, laps) + '/' + laps)
         : e.lapsDown > 0 ? '+' + lapsText(e.lapsDown) : e.gap === 0 || e.gap == null ? fmtLap(e.time) : fmtGap(e.gap, 3),
@@ -186,4 +191,4 @@ function loadSettings() {
 }
 const saveSettings = (s) => { saveJSON(STORE_KEY, s); };      // (storage unavailable: settings last for the session)
 
-export { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, raceLength, minutesText, lengthText, carsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, gearText, el, addStat, fmtLap, fmtRun, fmtClock, fmtGap, ordinal, resultsView, jumpStartText, validSetting, loadSettings, saveSettings };
+export { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, raceLength, minutesText, lengthText, carsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, gearText, el, addStat, UNITS, km3, kmRound, fmtLap, fmtRun, fmtClock, fmtGap, ordinal, resultsView, jumpStartText, validSetting, loadSettings, saveSettings };

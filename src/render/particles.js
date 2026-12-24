@@ -4,10 +4,10 @@
 //
 // The main view integrates a 3D grid when volumetrics are enabled. Mirrors and the
 // lower tiers can draw the same puffs as depth-faded sprites.
-import { smoothstep } from '../core/math.js';
+import { smoothstep, mulberry32 } from '../core/math.js';
 import { gpu, shader, renderPipeline, uniformBuffer, buffer, texture, sampler, computePassPipeline, entryBindGroup, bindGroup } from '../gpu/device.js';
 import { WGSL_VIEW, WGSL_COMMON, HDR_FORMAT, transparentTargets, DEPTH_READ } from './common.js';
-import { WGSL_SHADOW_U } from './shadows.js';
+import { WGSL_SHADOW_U, WGSL_SHADOW_TAP } from './shadows.js';
 import { WGSL_CLOUD_U, WGSL_CLOUD_SHADOW } from './clouds.js';
 import { WGSL_PROJECTOR } from './headlights.js';
 import { WGSL_LIGHTS_CORE } from './lights.js';
@@ -20,15 +20,14 @@ const MAXD = 32768;          // max drawn particles per frame
 const MAXE = 1024;           // emitters per frame
 const EMF = 24;              // floats per emitter
 const REAR_LAMPS = 24;       // rear lamps of nearest cars (rain light + tail lamps)
-const LAMP_RANGE = 16;       // (m)
 const PLANCK_N = 48, PLANCK_T0 = 600, PLANCK_DT = 60;
 const MAX_LIFE = 6.5;        // longest particle life (s): stones and grass cuttings (emit, kinds 4 and 5)
 
 // Particle kinds (q.a.x):
 //   1 = coarse water drop, 4 = gravel stone, 5 = grass cutting, 6 = turf clod, 7 = titanium spark, 8 = exhaust flame
 //   10 = fine spray mist puff, 11 = coarse tyre roostertail sheet, 12 = tyre smoke, 13 = light gravel dust, 14 = dark soil dust
-// U floats: sim 0, sun 4, cam 8, cab 12 (3*4=12), cabLo 24, cabHi 28, cabCut 32, n 36, planck 40.., lamp after
-const U_CAB = 12, U_N = 36, U_PLANCK = 40, U_LAMP = U_PLANCK + PLANCK_N * 4, U_FLOATS = U_LAMP + REAR_LAMPS * 12;
+// U floats: sim 0, sun 4, cam 8, cab 12 (3*4=12), cabLo 24, cabHi 28, cabCut 32, n 36, mirror 40, lamp 60..
+const U_CAB = 12, U_N = 36, U_MIRROR = 40, U_LAMP = 60, U_FLOATS = U_LAMP + REAR_LAMPS * 12;
 
 const WGSL_PU = /* wgsl */`
 struct PU {
@@ -40,8 +39,8 @@ struct PU {
   cabHi: vec4f,    // cabin high corner
   cabCut: vec4f,   // windscreen plane (outward normal, d)
   n: vec4f,        // x rear lamps count, y 1 when the froxel volume draws the puffs in the main view (volume()),
-                   // z start of active particle range, w 1 when rear-view mirrors are active
-  planck: array<vec4f, ${PLANCK_N}>,
+                   // z start of active particle range, w 1 when rear-view mirrors are drawn
+  mirror: array<vec4f, 5>, // planes of the frustum that holds every mirror's view (Mirrors.union)
   lamp: array<vec4f, ${REAR_LAMPS * 3}>,
 }
 struct SkyUp { v: vec4f }`;
@@ -84,44 +83,48 @@ fn rf(n: u32) -> f32 { return f32(rh(n)) / 4294967296.0; }
 fn gauss2(n: u32) -> vec2f { let a = max(rf(n), 1e-7); let b = rf(n + 7919u); let r = sqrt(-2.0 * log(a)); return r * vec2f(cos(6.2831853 * b), sin(6.2831853 * b)); }
 fn lognorm(n: u32, m: f32, s: f32) -> f32 { return m * exp(s * gauss2(n).x); }`;
 
+// How spray, smoke and dust scatter light, as sprites here and as the volume (volumetrics.js). The includer names its
+// Henyey-Greenstein function and the uniform with the rear lamps, and has its own phWater. Species, in the order of the
+// volume's channels: 0 water, 1 smoke, 2 light dust, 3 dark dust; 4 a solid, whose light is the irradiance itself.
+const WGSL_MEDIA = (hg, u) => /* wgsl */`
+const ALB = mat4x3f(vec3f(0.99), vec3f(0.86, 0.87, 0.89), vec3f(0.64, 0.57, 0.45), vec3f(0.38, 0.32, 0.22));
+fn phaseOf(sp: u32, c: f32) -> f32 {
+  if (sp == 0u) { return phWater(c); }
+  if (sp == 4u) { return 1.0; }
+  // (smoke and dust: their grains' single scattering, about 0.6 forward, and as much again scattered on through the
+  // dense core of a fresh plume, which has lost its direction: a thick trail of smoke is white from either side)
+  let g = select(vec2f(0.68, 0.32), vec2f(0.55, 0.25), sp == 1u);
+  return mix((${hg}(c, g.x) + 0.5 * ${hg}(c, g.y)) / 1.5, 0.0796, 0.4);
+}
+// Rear lamp i from p, out to 16 m: the direction to it, and in w how much of its intensity arrives (1 / m^2)
+fn rearLamp(i: i32, p: vec3f, soft2: f32) -> vec4f {
+  let d3 = ${u}.lamp[i * 3].xyz - p;
+  let d2 = dot(d3, d3);
+  let Ld = d3 * inverseSqrt(max(d2, 1e-6));
+  let ax = sat(dot(-Ld, ${u}.lamp[i * 3 + 2].xyz));
+  let win = max(1.0 - d2 * d2 / 65536.0, 0.0);
+  return vec4f(Ld, ax * ax * win * win / max(d2, soft2));
+}`;
+
+const WGSL_PLANCK = /* wgsl */`
+const PLANCK = ${planckTable()};
+fn planck(T: f32) -> vec3f {
+  let x = clamp((T - ${PLANCK_T0}.0) / ${PLANCK_DT}.0, 0.0, ${PLANCK_N - 1}.0);
+  let i = u32(floor(min(x, ${PLANCK_N - 2}.0)));
+  return select(exp(mix(log(PLANCK[i]), log(PLANCK[i + 1u]), x - f32(i))), vec3f(0.0), T < ${PLANCK_T0}.0);
+}`;
 const WGSL_PLIGHT = /* wgsl */`
+${WGSL_SHADOW_TAP}
 fn sunVis(p: vec3f) -> f32 {
   if (view.sunDir.w < 0.5 || pu.sun.x < 0.003 || cu.extra.z >= 1.0) { return 0.0; }
   let base = pu.sun.x * cloudShadow(p);
   if (base < 0.003) { return 0.0; }
-  for (var i = 0; i < 4; i++) {
-    let s = shadowU.sphere[i];
-    if (distance(p, s.xyz) < s.w * 0.92) {
-      let c = shadowU.vp[i] * vec4f(p + view.sunDir.xyz * 0.25, 1.0);
-      let uv = c.xy * vec2f(0.5, -0.5) + 0.5;
-      let r = 1.7 / shadowU.params.x;
-      var v = textureSampleCompareLevel(shadowTex, shadowCmp, uv + vec2f(r, r), i, c.z);
-      v += textureSampleCompareLevel(shadowTex, shadowCmp, uv + vec2f(-r, r), i, c.z);
-      v += textureSampleCompareLevel(shadowTex, shadowCmp, uv + vec2f(r, -r), i, c.z);
-      v += textureSampleCompareLevel(shadowTex, shadowCmp, uv + vec2f(-r, -r), i, c.z);
-      v *= 0.25;
-      if (i == 0 && shadowU.params.y > 0.0) {
-        // (the first cascade holds no tree crowns: those from the second, shadows.js)
-        let c1 = shadowU.vp[1] * vec4f(p + view.sunDir.xyz * shadowU.params.y, 1.0);
-        let uv1 = c1.xy * vec2f(0.5, -0.5) + 0.5;
-        if (all(uv1 > vec2f(0.0)) && all(uv1 < vec2f(1.0))) { v = min(v, textureSampleCompareLevel(shadowTex, shadowCmp, uv1, 1, c1.z)); }
-      }
-      return base * v;
-    }
-  }
-  return base;
+  return base * shadowTap(p + view.sunDir.xyz * 0.25, vec3f(0.0)).x;
 }
 fn phWater(c: f32) -> f32 { return mix((hg(c, 0.82) + 0.55 * hg(c, 0.38)) / 1.55, hg(c, -0.18), 0.16); }
-// (smoke and dust: their grains' single scattering, about 0.6 forward, and as much again scattered on through the
-// dense core of a fresh plume, which has lost its direction: a thick trail of smoke is white from either side)
-fn phSmoke(c: f32) -> f32 { return mix((hg(c, 0.55) + 0.5 * hg(c, 0.25)) / 1.5, 0.0796, 0.4); }
-fn phDust(c: f32) -> f32 { return mix((hg(c, 0.68) + 0.5 * hg(c, 0.32)) / 1.5, 0.0796, 0.4); }
-struct LampSum { w: vec3f, s: vec3f, d: vec3f, e: vec3f }
-fn lampAdd(sum: ptr<function, LampSum>, e: vec3f, c: f32) {
-  (*sum).w += e * phWater(c); (*sum).s += e * phSmoke(c); (*sum).d += e * phDust(c); (*sum).e += e;
-}
-fn lampsAt(p: vec3f, toCam: vec3f, soft2: f32) -> LampSum {
-  var sum: LampSum;
+${WGSL_MEDIA('hg', 'pu')}
+fn lampsAt(p: vec3f, toCam: vec3f, soft2: f32, sp: u32) -> vec3f {
+  var sum = vec3f(0.0);
   let cb = lampCell(p);
   var slots = cb.y;
   while (slots != 0u) {
@@ -132,7 +135,7 @@ fn lampsAt(p: vec3f, toCam: vec3f, soft2: f32) -> LampSum {
     let l = staticLights[id];
     let d3 = l.pos.xyz - p;
     let e = lightIrradiance(l, d3, dot(d3, d3), soft2) * lv;
-    if (any(e > vec3f(0.0))) { lampAdd(&sum, e, dot(-normalize(d3), toCam)); }
+    if (any(e > vec3f(0.0))) { sum += e * phaseOf(sp, dot(-normalize(d3), toCam)); }
   }
   var candidates = dynamicMask(p);
   while (candidates != 0u) {
@@ -140,31 +143,20 @@ fn lampsAt(p: vec3f, toCam: vec3f, soft2: f32) -> LampSum {
     candidates &= candidates - 1u;
     let l = lightU.dyn[i];
     let d3 = l.pos.xyz - p;
-    var e = lightIrradiance(l, d3, dot(d3, d3), soft2);
+    var e = movingIrradiance(i, l, d3, dot(d3, d3), soft2);
     if (any(e > vec3f(0.0))) {
       if (i < i32(lightU.head2.w)) { e *= beamVisibility(i, p, vec3f(0.0), false); }
-      lampAdd(&sum, e, dot(-normalize(d3), toCam));
+      sum += e * phaseOf(sp, dot(-normalize(d3), toCam));
     }
   }
   // Rear rain-lights and brake lamps lighting the spray plume bright crimson!
-  let nr = i32(pu.n.x);
-  for (var i = 0; i < nr; i++) {
-    let d3 = pu.lamp[i * 3].xyz - p;
-    let d2 = dot(d3, d3);
-    if (d2 > ${LAMP_RANGE * LAMP_RANGE}.0) { continue; }
-    let Ld = d3 * inverseSqrt(max(d2, 1e-6));
-    let ax = sat(dot(-Ld, pu.lamp[i * 3 + 2].xyz));
-    let win = 1.0 - d2 * d2 / ${LAMP_RANGE ** 4}.0;
-    lampAdd(&sum, pu.lamp[i * 3 + 1].rgb * (ax * ax * win * win / max(d2, soft2)), dot(-Ld, toCam));
+  for (var i = 0; i < i32(pu.n.x); i++) {
+    let l = rearLamp(i, p, soft2);
+    if (l.w > 0.0) { sum += pu.lamp[i * 3 + 1].rgb * l.w * phaseOf(sp, dot(-l.xyz, toCam)); }
   }
   return sum;
 }
-fn planck(T: f32) -> vec3f {
-  let x = clamp((T - ${PLANCK_T0}.0) / ${PLANCK_DT}.0, 0.0, ${PLANCK_N - 1}.0);
-  let i = u32(floor(min(x, ${PLANCK_N - 2}.0)));
-  let a = max(pu.planck[i].rgb, vec3f(1e-12)); let b = max(pu.planck[i + 1u].rgb, vec3f(1e-12));
-  return select(exp(mix(log(a), log(b), x - f32(i))), vec3f(0.0), T < ${PLANCK_T0}.0);
-}`;
+${WGSL_PLANCK}`;
 
 const WGSL_SPLASH = /* wgsl */`
 struct P { p: vec4f, v: vec4f, a: vec4f, b: vec4f }
@@ -198,6 +190,30 @@ fn splash(p: vec3f, worldVel: vec3f, surfaceVel: vec3f, d: f32, n: f32, nrm: vec
   }
   return true;
 }`;
+
+// The eddies of the wake as one flow that every puff is in (kinematic simulation: Kraichnan 1970; Fung, Hunt, Malik and
+// Perkins 1992): neighbours are carried together, so turbulence folds and draws out the spray, where a kick of its own for
+// each puff could only thin it to an even fog. A sum of plane waves, each with its velocity across its direction, so the
+// flow is free of divergence; wavelengths from the wake's width down to a hand's, with the k^-5/3 spectrum of the inertial
+// range (over octave bands a mode's speed goes as k^-1/3), each turning over at its own rate. Unit variance a component.
+const EDDY_MODES = 12;
+const EDDIES_WGSL = (() => {
+  const rnd = mulberry32(0x5eed1e), modes = [];
+  for (let n = 0; n < EDDY_MODES; n++) {
+    const y = 2 * rnd() - 1, a = 2 * Math.PI * rnd(), h = Math.sqrt(1 - y * y), d = [h * Math.cos(a), y, h * Math.sin(a)];
+    const k = 2 * Math.PI / (3 * (0.3 / 3) ** (n / (EDDY_MODES - 1))), b = 2 * Math.PI * rnd();
+    // two directions across d, turned by b
+    const e = Math.abs(y) < 0.9 ? [d[2], 0, -d[0]] : [0, -d[2], d[1]], l = Math.hypot(...e), u = e.map((v) => v / l);
+    const w = [d[1] * u[2] - d[2] * u[1], d[2] * u[0] - d[0] * u[2], d[0] * u[1] - d[1] * u[0]];
+    modes.push({ k: d.map((v) => v * k), speed: k ** (-1 / 3), rate: 1.6 * k ** (2 / 3), a: u.map((v, i) => v * Math.cos(b) + w[i] * Math.sin(b)), b: u.map((v, i) => w[i] * Math.cos(b) - v * Math.sin(b)) });
+  }
+  const norm = Math.sqrt(3 / modes.reduce((sum, m) => sum + m.speed ** 2, 0)), v = (q) => q.map((x) => x.toFixed(5)).join(', ');
+  return `fn eddies(p: vec3f, t: f32) -> vec3f {
+  var u = vec3f(0.0); var a = 0.0;
+${modes.map((m) => `  a = dot(p, vec3f(${v(m.k)})) + ${m.rate.toFixed(5)} * t; u += ${(m.speed * norm).toFixed(5)} * (vec3f(${v(m.a)}) * cos(a) + vec3f(${v(m.b)}) * sin(a));`).join('\n')}
+  return u;
+}`;
+})();
 
 const CODE = /* wgsl */`
 ${WGSL_VIEW}
@@ -238,9 +254,6 @@ ${WGSL_PLIGHT}
 ${WGSL_SPLASH}
 const NCPU = ${NCPU}u;
 const NQ = ${NQ}u;
-const ALB_SMOKE = vec3f(0.86, 0.87, 0.89);
-const ALB_DUSTL = vec3f(0.64, 0.57, 0.45);
-const ALB_DUSTD = vec3f(0.38, 0.32, 0.22);
 
 fn rnd(i: u32, k: u32) -> f32 { return rf(i * 0x9E3779B9u + k * 0x85EBCA6Bu + u32(pu.sim.y) * 0xC2B2AE35u); }
 fn rnd3(i: u32, k: u32) -> vec3f { return vec3f(rnd(i, k), rnd(i, k + 1u), rnd(i, k + 2u)); }
@@ -252,6 +265,7 @@ fn rnd3(i: u32, k: u32) -> vec3f { return vec3f(rnd(i, k), rnd(i, k + 1u), rnd(i
   skyUp.v = vec4f(0.8 * up, 0.0);
 }
 
+${EDDIES_WGSL}
 @compute @workgroup_size(64) fn emit(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x;
   if (f32(i) >= pu.sim.w) { return; }
@@ -362,12 +376,11 @@ fn rnd3(i: u32, k: u32) -> vec3f { return vec3f(rnd(i, k), rnd(i, k + 1u), rnd(i
       q.b = vec4f(0.0, 0.0, 0.0, 0.12 + 1500.0 * q.p.w * (0.5 + rnd(s, 12u)));
     }
     case 8u: {
-      // Exhaust pop flame
-      let k = e.a.w;
-      let back = 0.03 + k * 0.1; let uj = 4.0 + k * 3.0;
-      q.p = vec4f(e.p.xyz - f * back, 0.03 + k * 0.02);
-      q.v = vec4f(e.v.xyz - f * uj + vec3f(0.0, 0.3 * k, 0.0), 0.0);
-      q.a = vec4f(8.0, 0.045 + 0.04 * r.x, 1900.0 - 250.0 * k, q.a.w);
+      // The flame at an exhaust, for the one frame it is placed in: its axis and reach, how strong, which one, how far on.
+      q.p = vec4f(e.p.xyz, e.a.w);
+      q.v = vec4f(e.v.xyz, 0.0);
+      q.a = vec4f(8.0, 1.0, e.b.x, e.b.y);
+      q.b = vec4f(e.a.xyz, e.b.z);
     }
     case 10u, 11u, 12u, 13u, 14u: {
       // Volumetric spray mist (10), coarse tyre roostertail (11), tyre smoke (12), gravel dust (13), soil dust (14)
@@ -446,7 +459,9 @@ fn rnd3(i: u32, k: u32) -> vec3f { return vec3f(rnd(i, k), rnd(i, k + 1u), rnd(i
     }
     default: { return; }
   }
-  if (ek <= 3u || ek >= 10u) {
+  // (all but the exhaust's flame, which stays at its pipe: a car leaves over a metre of road behind it in a frame, and
+  // stones and sparks born at one point of it flew as a clump a frame)
+  if (ek != 8u) {
     q.p = vec4f(q.p.xyz - e.v.xyz * sweep, q.p.w);
     // step() advances a newly emitted parcel only for the part of this tick it existed.
     q.v.w = sweep - pu.sim.x;
@@ -456,13 +471,23 @@ fn rnd3(i: u32, k: u32) -> vec3f { return vec3f(rnd(i, k), rnd(i, k + 1u), rnd(i
 
 fn litSolid(p: vec3f, alb: vec3f, toCam: vec3f, facing: f32) -> vec3f {
   let irr = textureSampleLevel(irrCube, lin, normalize(vec3f(0.0, 1.0, 0.0) + toCam * 0.5), 0.0).rgb;
-  let ls = lampsAt(p, toCam, 0.3);
-  return alb * (irr + (view.sunColor.rgb * sunVis(p) * facing + ls.e * 0.5) / PI);
+  let ls = lampsAt(p, toCam, 0.3, 4u);
+  return alb * (irr + (view.sunColor.rgb * sunVis(p) * facing + ls * 0.5) / PI);
 }
 fn pushDraw(p: vec3f, w: f32, vel: vec3f, kind: f32, col: vec3f, op: f32, n: vec4f) {
   let k = atomicAdd(&ctl[1], 1u);
   if (k >= ${MAXD}u) { atomicSub(&ctl[1], 1u); return; }
   drawList[k] = D(vec4f(p, w), vec4f(vel, kind), vec4f(col, op), n);
+}
+
+// A stone or a spark meets the ground. In a bounce friction takes mu (1 + e) of the speed it lands with, once, off the
+// speed along the ground; at rest on it, mu g over the time.
+fn rebound(v: vec3f, e: f32, mu: f32, dt: f32) -> vec3f {
+  if (v.y >= 0.0) { return v; }
+  let vt = vec3f(v.x, 0.0, v.z);
+  let bounces = v.y < -0.3;
+  let loss = mu * select(9.81 * dt, -(1.0 + e) * v.y, bounces);
+  return vt * max(0.0, 1.0 - loss / max(length(vt), 1e-4)) + vec3f(0.0, select(0.0, -e * v.y, bounces), 0.0);
 }
 
 @compute @workgroup_size(64) fn step(@builtin(global_invocation_id) gid: vec3u) {
@@ -487,21 +512,14 @@ fn pushDraw(p: vec3f, w: f32, vel: vec3f, kind: f32, col: vec3f, op: f32, n: vec
   if (kind >= 10u) {
     let frac = sat(q.v.w / q.a.y);
     // Turbulent eddy dispersion driven by local wake velocity excess
-    q.b.w -= dt;
-    if (q.b.w <= 0.0) {
-      // the wake's turbulence: 18 per cent of its velocity excess, in eddies 0.35 m across that live one turnover
-      // (a diffusivity of sigma * 0.35 m, which spreads a plume about as fast as the wake itself widens), over the
-      // still air's 0.4 m/s
-      let wakeMag = length(ua - wind);
-      let sg = 0.18 * wakeMag + 0.4;
-      q.b = vec4f(vec3f(gauss2(seed), gauss2(seed + 3u).x) * sg, clamp(0.35 / sg, 0.04, 0.9));
-    }
+    // (the wake's turbulence: 18 per cent of its velocity excess, over the still air's 0.4 m/s)
+    let gusts = eddies(p - wind * view.camPos.w, view.camPos.w) * (0.18 * length(ua - wind) + 0.4);
     let wallDamp = sat((p.y - gr.x) / 0.8);
     // (smoke leaves the tyre a few hundred degrees hot and mixes with the air within a second: it rises a little)
     let buoy = select(0.0, 0.5 * exp(-q.v.w / 0.8), kind == 12u);
     // (over the road the wake's eddies are flattened: its gusts along the ground run about a third stronger than
     // those up and down, as in any flow beside a wall, so a plume spreads wider than it does tall)
-    let targetU = ua + q.b.xyz * vec3f(1.35, wallDamp, 1.35) + vec3f(0.0, buoy, 0.0);
+    let targetU = ua + gusts * vec3f(1.35, wallDamp, 1.35) + vec3f(0.0, buoy, 0.0);
     // A puff is air carrying its drops or grains, and moves as they do in that air: under their own drag and
     // weight. 40 um mist answers in 5 ms and falls at 5 cm/s, so it goes wherever the wake goes; a 250 um drop of
     // the roostertail carries about a metre at 250 km/h before the air has it, and falls at 1 m/s; smoke is the air
@@ -540,11 +558,13 @@ fn pushDraw(p: vec3f, w: f32, vel: vec3f, kind: f32, col: vec3f, op: f32, n: vec
     // The volume handles extinction. Near the tyres, resolve glints within a young
     // sheet as well. Their footprint travels and disperses with the parent parcel.
     let flecks = kind == 11u && dist < 16.0 && q.v.w < 0.18 && dot(-tc, view.camFwd.xyz) > 0.3;
-    if (pu.n.y > 0.5 && pu.n.w < 0.5 && !flecks) { return; }
+    var mirrored = pu.n.w > 0.5;
+    for (var k = 0; k < 5; k++) { mirrored = mirrored && dot(pu.mirror[k], vec4f(p, 1.0)) > -2.0 * rad; }
+    if (pu.n.y > 0.5 && !mirrored && !flecks) { return; }
 
-    // Frustum & distance cull before lighting (keep puffs within 120 m behind camera when mirrors are active)
+    // Frustum & distance cull before lighting (keep puffs within 120 m behind the camera that a mirror can see)
     let behind = dot(-tc, view.camFwd.xyz) < -0.15;
-    if (dist > 240.0 || (behind && (pu.n.w < 0.5 || dist > 120.0))) { return; }
+    if (dist > 240.0 || (behind && (!mirrored || dist > 120.0))) { return; }
     // Smooth fade-in and inverse-area optical dilution as the puff expands (prevents milky wall washout!)
     // (it fades in over a twentieth of a second, not over a share of its life: at 8 per cent of a dust puff's 2.2 s
     // the puff was 0.18 s old before it showed, and at racing speed the car that raised it, and the chase camera
@@ -574,20 +594,10 @@ fn pushDraw(p: vec3f, w: f32, vel: vec3f, kind: f32, col: vec3f, op: f32, n: vec
     // at three times the sky around it)
     let up = textureSampleLevel(irrCube, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
     let amb = 0.5 * (0.6 * up + min(textureSampleLevel(irrCube, lin, vec3f(0.0, -1.0, 0.0), 0.0).rgb, 0.12 * up));
-    let ls = lampsAt(p, tc, 1.2);
-    var col = vec3f(0.0);
-    if (kind == 10u || kind == 11u) {
-      // Water spray mist & roostertail (albedo ~ 0.98, bright forward scatter + glowing crimson tail/rain lights!)
-      let ph = phWater(cSun);
-      let power = max(ls.w.r, max(ls.w.g, ls.w.b));
-      let lit = ls.w / (1.0 + power * view.sunColor.w / 0.62);
-      col = (sunE * ph + amb + lit) * 0.99;
-    } else if (kind == 12u) {
-      col = ALB_SMOKE * (sunE * phSmoke(cSun) + amb + ls.s);
-    } else {
-      let alb = select(ALB_DUSTD, ALB_DUSTL, kind == 13u);
-      col = alb * (sunE * phDust(cSun) + amb + ls.d);
-    }
+    let sp = max(kind, 11u) - 11u;
+    var ls = lampsAt(p, tc, 1.2, sp);
+    if (sp == 0u) { ls /= 1.0 + max(ls.r, max(ls.g, ls.b)) * view.sunColor.w / 0.62; }
+    let col = ALB[sp] * (sunE * phaseOf(sp, cSun) + amb + ls);
     // Pack puff seed & age frac into n.xy for procedural animated billow in fragment shader
     let pattern = select(q.a.w, rf(i * 7919u), kind <= 11u);
     let glint = select(0.0, (1.0 - smoothstep(0.055, 0.18, q.v.w)) * (1.0 - smoothstep(6.0, 16.0, dist)), flecks);
@@ -634,8 +644,7 @@ fn pushDraw(p: vec3f, w: f32, vel: vec3f, kind: f32, col: vec3f, op: f32, n: vec
       if (carHit(p, &lq) >= 0) { parts[i].a.y = 0.0; return; }
       q.p = vec4f(p, d); q.v = vec4f(v, q.v.w); q.a.z = n;
       if (d > 2.5e-4 && dist < 35.0) {
-        let ls = lampsAt(p, tc, 0.3);
-        let col = ls.w + view.sunColor.rgb * sunVis(p) * phWater(dot(-view.sunDir.xyz, tc));
+        let col = lampsAt(p, tc, 0.3, 0u) + view.sunColor.rgb * sunVis(p) * phaseOf(0u, dot(-view.sunDir.xyz, tc));
         pushDraw(p, d, v, 1.0, col, min(n, 2.0), vec4f(0.0, 0.0, 0.0, q.a.w));
       }
     }
@@ -650,18 +659,7 @@ fn pushDraw(p: vec3f, w: f32, vel: vec3f, kind: f32, col: vec3f, op: f32, n: vec
         p.y = gr.x + r;
         let soft = gr.y > 1.5;
         let e = select(select(0.45, 0.2, soft), 0.1, kind == 6u);
-        let mu = select(0.4, 0.7, soft);
-        if (v.y < -0.3) {
-          let vn = -v.y;
-          var vt = vec3f(v.x, 0.0, v.z);
-          let lt = length(vt);
-          vt *= max(0.0, 1.0 - mu * (1.0 + e) * vn / max(lt, 1e-4));
-          v = vt + vec3f(0.0, e * vn, 0.0);
-        } else {
-          v.y = 0.0;
-          let lt = length(v);
-          v *= max(0.0, lt - mu * 9.81 * dt) / max(lt, 1e-4);
-        }
+        v = rebound(v, e, select(0.4, 0.7, soft), dt);
       }
       q.p = vec4f(p, d); q.v = vec4f(v, q.v.w);
       if (dist < 110.0) {
@@ -710,7 +708,7 @@ fn pushDraw(p: vec3f, w: f32, vel: vec3f, kind: f32, col: vec3f, op: f32, n: vec
       p += v * dt;
       if (p.y < gr.x + 0.001) {
         p.y = gr.x + 0.001;
-        if (v.y < 0.0) { v = vec3f(v.x * 0.7, -0.35 * v.y, v.z * 0.7); }
+        v = rebound(v, 0.35, 0.4, dt);
       }
       var T = q.a.z;
       q.b.w -= dt;
@@ -725,12 +723,10 @@ fn pushDraw(p: vec3f, w: f32, vel: vec3f, kind: f32, col: vec3f, op: f32, n: vec
       pushDraw(p, d, v, 7.0, planck(T) * 0.7, 0.0, vec4f(0.0, 0.0, 0.0, q.a.w));
     }
     case 8u: {
-      let s = q.v.w / q.a.y;
-      v = ua + (v - ua) * exp(-dt / 0.02);
-      p += v * dt;
-      let T = q.a.z * (1.0 - 0.35 * s);
-      q.p = vec4f(p, q.p.w); q.v = vec4f(v, q.v.w);
-      pushDraw(p, q.p.w * (1.0 + 0.7 * s), v, 8.0, planck(T) * (0.35 * (1.0 - s)), 0.0, vec4f(0.0));
+      // (the next frame places the flame afresh at the pipe; while time stands still it stays)
+      if (q.a.y < 0.9 && pu.sim.x > 0.0) { parts[i].a.y = 0.0; return; }
+      q.a.y = 0.8;
+      pushDraw(p, q.p.w, v, 8.0, q.b.xyz, 0.0, vec4f(q.b.w, q.a.z, q.a.w, 0.0));
     }
     default: { parts[i].a.y = 0.0; return; }
   }
@@ -750,10 +746,23 @@ fn pushDraw(p: vec3f, w: f32, vel: vec3f, kind: f32, col: vec3f, op: f32, n: vec
 @compute @workgroup_size(1) fn ctlReset() { atomicStore(&ctl[1], 0u); }
 `;
 
+const DRAW = /* wgsl */`
+${WGSL_VIEW}
+${WGSL_COMMON}
+${WGSL_PU}
+struct D { p: vec4f, a: vec4f, c: vec4f, n: vec4f }
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var<uniform> pu: PU;
+@group(0) @binding(2) var<storage, read> drawList: array<D>;
+@group(0) @binding(3) var skyCube: texture_cube<f32>;
+@group(0) @binding(4) var lin: sampler;
+@group(0) @binding(5) var depthTex: texture_depth_2d;
+@group(0) @binding(6) var cockpitGlass: texture_2d<f32>;
+@group(0) @binding(7) var<storage, read> skyUp: SkyUp;
+
 // Integrate the projected Gaussian footprint over a Gaussian shutter. Return the time
 // nearest the pixel, the normalized integral and its peak. Evaluating the residual there
 // avoids subtracting two large numbers for very thin streaks at speed.
-const WGSL_STREAK = /* wgsl */`
 fn streakIntegral(offset: vec3f, path: vec3f, ray: vec3f, invSigma2: f32, window: f32) -> vec3f {
   let q = offset - ray * dot(offset, ray);
   let d = path - ray * dot(path, ray);
@@ -763,10 +772,9 @@ fn streakIntegral(offset: vec3f, path: vec3f, ray: vec3f, invSigma2: f32, window
   let falloff = dot(residual, residual) * invSigma2 + (t * t) / (window * window);
   let peak = inverseSqrt(precisionT) / window;
   return vec3f(t, exp(-0.5 * falloff) * peak, peak);
-}`;
+}
 
-// Shared swept-body impostor helpers (water drops refract real skyCube now instead of blurry irrCube!)
-const WGSL_IMPOSTOR = /* wgsl */`
+// Swept-body impostors; a water drop refracts the sky cube
 fn dropAxis(d: f32) -> f32 { let D = d * 100.0; return clamp(1.0048 + 0.0057 * D - 2.628 * D * D + 3.682 * D * D * D - 1.677 * D * D * D * D, 0.5, 1.0); }
 fn sweptBody(o: vec3f, d: vec3f, c: vec3f, D: vec3f, rd: f32, ab: f32, tlo: f32, thi: f32) -> vec4f {
   let S = vec3f(1.0, 1.0 / ab, 1.0);
@@ -801,23 +809,7 @@ fn waterLook(d: vec3f, n: vec3f) -> vec3f {
   if (dot(t2, t2) < 0.5) { t2 = reflect(t1, -n2); }
   let F2 = 0.02 + 0.98 * pow(1.0 - sat(dot(t1, n2)), 5.0);
   return F1 * envL(reflect(d, n)) + (1.0 - F1) * (1.0 - F2) * envL(t2);
-}`;
-
-const DRAW = /* wgsl */`
-${WGSL_VIEW}
-${WGSL_COMMON}
-${WGSL_PU}
-struct D { p: vec4f, a: vec4f, c: vec4f, n: vec4f }
-@group(0) @binding(0) var<uniform> view: View;
-@group(0) @binding(1) var<uniform> pu: PU;
-@group(0) @binding(2) var<storage, read> drawList: array<D>;
-@group(0) @binding(3) var skyCube: texture_cube<f32>;
-@group(0) @binding(4) var lin: sampler;
-@group(0) @binding(5) var depthTex: texture_depth_2d;
-@group(0) @binding(6) var cockpitGlass: texture_2d<f32>;
-@group(0) @binding(7) var<storage, read> skyUp: SkyUp;
-${WGSL_IMPOSTOR}
-${WGSL_STREAK}
+}
 
 struct VOut {
   @builtin(position) pos: vec4f,
@@ -856,6 +848,7 @@ ${WGSL_CABIN('pu')}
     // noise-shaped fragments over the ones behind it: 8 ms of a frame. Together they are the wall of spray behind
     // pack. Thin only smoke and dust. Give each puff a fixed threshold so it cannot flicker with age.
     var puffA = d.c.a;
+    if (kind < 11.5 && view.pad.z < 0.5) { puffA *= chaseWater(rel, view.follow); }
     if (kind >= 11.5 && puffA < 0.045) {
       if (fract(d.n.x * 7.31) * 0.045 > puffA) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
       puffA = 0.045;
@@ -911,6 +904,18 @@ ${WGSL_CABIN('pu')}
 
   let toCam = -rel / max(dist, 1e-3);
   if (linZ < 0.25) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
+  if (kind > 7.5) {
+    // The exhaust flame's box: a card across its middle, facing the camera, that holds all of it from any side.
+    let mid = pc + d.c.xyz * (0.5 * d.p.w);
+    let look = normalize(mid - view.camPos.xyz);
+    let flat3 = d.c.xyz - look * dot(d.c.xyz, look); let slant = length(flat3);
+    let up = select(view.camUp.xyz, flat3 / max(slant, 1e-4), slant > 0.02);
+    let wide = FLAME_WIDE * d.p.w;
+    let wp = mid + up * (q.y * (0.5 * d.p.w * slant + wide) * 1.1) + normalize(cross(up, look)) * (q.x * wide * 1.1);
+    o.pos = view.viewProj * vec4f(wp, 1.0);
+    o.wp = wp; o.col = vec4f(d.c.xyz, d.p.w); o.c = vec4f(pc, kind); o.mv = d.n; o.uv = q;
+    return o;
+  }
   // Afterlight's detached beads light up for a fraction of the shutter. Keep one
   // duration per bead throughout its flight, also for secondary road splashes.
   let shutter = clamp(view.pad.x * view.camFwd.w, 1.0 / 480.0, 1.0 / 60.0);
@@ -938,6 +943,7 @@ ${WGSL_CABIN('pu')}
   o.pos = view.viewProj * vec4f(wp, 1.0);
   o.wp = wp;
   o.col = d.c;
+  if (kind < 1.5) { o.col.a *= chaseWater(rel, view.follow); }
   o.c = vec4f(pc, kind);
   o.mv = vec4f(path, r);
   o.rd = vec4f(rd, select(1.0, dropAxis(d.p.w), kind < 1.5), d.n.w, select(0.0, 1.0, flake));
@@ -970,6 +976,78 @@ fn sprayFlecks(uv: vec2f, seed: f32, cells: f32, pixels: f32) -> f32 {
   let var2 = radius * radius + blur * blur;
   let spot = exp(-0.5 * dot(d, d) / var2) * radius * radius / var2;
   return mix(0.0435, spot, smoothstep(1.25, 3.5, pixels));
+}
+
+${WGSL_PLANCK}
+// ---- The flame of fuel that lights behind an exhaust. A volume of burning gas, followed along each pixel's ray: a jet
+// that leaves the lip, opens, is torn into tongues by eddies carried along it, and lifts off the pipe as it dies.
+const FLAME_WIDE = 0.34;      // (its greatest radius, of its reach)
+fn corner(c: vec3i, f: vec3f) -> f32 {
+  var h = (u32(c.x) * 0x8da6b343u) ^ (u32(c.y) * 0xd8163841u) ^ (u32(c.z) * 0xcb1ab31fu);
+  h = (h ^ (h >> 15u)) * 0x2c1b3c6du; h = (h ^ (h >> 12u)) * 0x297a2d39u; h ^= h >> 15u;
+  let g = vec3f(vec3u(h, h >> 10u, h >> 20u) & vec3u(1023u)) / 511.5 - 1.0;
+  return dot(g, f);
+}
+// Gradient noise, about -1 to 1.
+fn curl3(p: vec3f) -> f32 {
+  let c = vec3i(floor(p)); let f = fract(p); let w = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  let o = vec2i(0, 1);
+  let a = mix(mix(corner(c, f), corner(c + o.yxx, f - vec3f(o.yxx)), w.x), mix(corner(c + o.xyx, f - vec3f(o.xyx)), corner(c + o.yyx, f - vec3f(o.yyx)), w.x), w.y);
+  let b = mix(mix(corner(c + o.xxy, f - vec3f(o.xxy)), corner(c + o.yxy, f - vec3f(o.yxy)), w.x), mix(corner(c + o.xyy, f - vec3f(o.xyy)), corner(c + o.yyy, f - vec3f(o.yyy)), w.x), w.y);
+  return 1.4 * mix(a, b, w.z);
+}
+// At q (across, across, along; metres): x how much fuel burns there, 0 to 1; y the distance off the axis over the jet's radius.
+fn burning(q: vec3f, reach: f32, age: f32, seed: f32) -> vec2f {
+  let x = q.z / reach;
+  let front = 1.0 - exp(-7.0 * (age + 0.05)); let lift = 0.75 * smoothstep(0.4, 1.0, age);
+  if (x > front || x < lift - 0.12) { return vec2f(0.0, 9.0); }
+  // (eddies ride with the gas at some 12 m/s, drawn out along it)
+  let ride = vec3f(q.xy, 0.5 * q.z - 0.7 * age) + vec3f(seed * 17.3, seed * 9.1, seed * 31.7);
+  let sway = vec2f(curl3(ride * vec3f(2.0, 2.0, 7.0)), curl3(ride * vec3f(2.0, 2.0, 7.0) + 41.0));
+  let off = q.xy - sway * (0.16 * reach * x);
+  let wide = 0.036 + reach * 0.24 * x * (1.0 - 0.45 * x);
+  let r = length(off) / (wide * sqrt(sat((front - x) / 0.3)) + 1e-4);
+  if (r > 2.2) { return vec2f(0.0, r); }
+  let warp = ride + 0.035 * vec3f(curl3(ride * 11.0 + 5.0), curl3(ride * 11.0 + 19.0), 0.0);
+  let eddy = 0.55 * curl3(warp * 13.0) + 0.3 * curl3(warp.yzx * 27.0) + 0.17 * curl3(warp.zxy * 55.0) + 0.09 * curl3(warp * 111.0);
+  let torn = 1.0 - r + eddy * (0.5 + 2.2 * x) - 0.35 * x;
+  return vec2f(smoothstep(0.0, 0.8, torn) * smoothstep(lift - 0.12, lift + 0.05, x + 0.1 * eddy + 1e-3), r);
+}
+fn flame(in: VOut) -> vec4f {
+  let axis = in.col.xyz; let reach = in.col.w; let age = in.mv.x; let power = in.mv.y; let seed = in.mv.z;
+  let ray = normalize(in.wp - view.camPos.xyz); let eye = view.camPos.xyz - in.c.xyz;
+  let ex = normalize(cross(axis, vec3f(0.0, 1.0, 0.0))); let ey = cross(ex, axis);
+  let o = vec3f(dot(eye, ex), dot(eye, ey), dot(eye, axis)); let d = vec3f(dot(ray, ex), dot(ray, ey), dot(ray, axis));
+  // the ray inside the cylinder round the jet, from the lip to its end, and in front of what stands there
+  let wide = FLAME_WIDE * reach;
+  let A = max(dot(d.xy, d.xy), 1e-6); let B = dot(o.xy, d.xy); let q = B * B - A * (dot(o.xy, o.xy) - wide * wide);
+  if (q <= 0.0) { return vec4f(0.0); }
+  let dz = select(d.z, 1e-5, abs(d.z) < 1e-5); let ends = vec2f(-o.z, reach - o.z) / dz;
+  let near = max(max((-B - sqrt(q)) / A, min(ends.x, ends.y)), 0.05);
+  var far = min((-B + sqrt(q)) / A, max(ends.x, ends.y));
+  let depth = textureLoad(depthTex, clamp(vec2i(in.pos.xy), vec2i(0), vec2i(textureDimensions(depthTex)) - 1), 0);
+  if (depth > 1e-6) { far = min(far, view.camRight.w / (depth * max(dot(ray, view.camFwd.xyz), 0.1))); }
+  if (far <= near) { return vec4f(0.0); }
+  const STEPS = 40;
+  let dt = (far - near) / f32(STEPS);
+  let start = fract(52.9829189 * fract(dot(floor(in.pos.xy), vec2f(0.06711056, 0.00583715))));
+  var light = vec3f(0.0); var through = 1.0;
+  for (var i = 0; i < STEPS; i++) {
+    let at = o + d * (near + (f32(i) + start) * dt);
+    let b = burning(at, reach, age, seed); let x = at.z / reach;
+    // the premixed gas at the lip burns blue, before there is any soot
+    let blue = exp(-3.0 * abs(b.y - 0.75)) * exp(-16.0 * x) * step(b.y, 2.0) * (1.0 - smoothstep(0.35, 0.6, age));
+    light += through * dt * power * blue * vec3f(900.0, 2600.0, 9000.0);
+    if (b.x <= 0.0) { continue; }
+    // glowing soot: hottest where most burns, cooler towards the ragged end
+    let soot = 3.6 * power * b.x * b.x * smoothstep(0.0, 0.12, x + 0.03);
+    let kept = exp(-soot * dt);
+    light += through * (1.0 - kept) * planck(1450.0 + 900.0 * b.x * b.x * (1.0 - 0.35 * x));
+    through *= kept;
+  }
+  // A camera's film: each colour rolls off on its own, so the thick of the flame turns yellow and white, its thin edges orange.
+  let film = 0.8 * log2(1.0 + light * view.sunColor.w) / view.sunColor.w;
+  return vec4f(film, 1.0 - through);
 }
 
 fn shadeFx(in: VOut) -> FOut {
@@ -1027,6 +1105,13 @@ fn shadeFx(in: VOut) -> FOut {
     return o;
   }
 
+  if (kind > 7.5) {
+    let f = flame(in);
+    if (max(f.r, f.b) * view.sunColor.w < 0.002) { discard; }
+    o.color = vec4f(hdr3(f.rgb * view.preExp.x), f.a);
+    o.mask = vec4f(sat(2.0 * luma(f.rgb) * view.sunColor.w + f.a), 0.0, 0.0, 0.0);
+    return o;
+  }
   let ray = normalize(in.wp - view.camPos.xyz);
   if (in.rd.w > 0.5) {
     let a = sat(in.col.a * (in.mv.w * 2.0 * in.rd.z) / (in.rd.x * 2.0 * max(length(in.mv.xyz) + 2.0 * in.mv.w, 2.0 * in.rd.x)) * 4.0);
@@ -1052,12 +1137,6 @@ fn shadeFx(in: VOut) -> FOut {
   if (hit.w <= 0.0) { discard; }
   let k = in.mv.w / in.rd.x;
   let cover = hit.w * k * k;
-  if (kind > 7.5) {
-    let e = in.col.rgb * cover * (sat(dot(hit.xyz, -ray)) * 1.5);
-    o.color = vec4f(hdr3(e * view.preExp.x), 0.0);
-    o.mask = vec4f(sat(luma(e) * view.sunColor.w), 0.0, 0.0, 0.0);
-    return o;
-  }
   var L: vec3f;
   if (kind < 1.5) {
     let mean = skyUp.v.rgb;
@@ -1085,7 +1164,7 @@ fn shadeFx(in: VOut) -> FOut {
 // ---- The puffs as a medium. Drawn one by one, a plume was a pile of soft discs with noise on them: their rims
 // showed, a few large ones outlined a dome with the clear road inside it, and each was lit as one colour, where the
 // light runs across a real plume. Here every spray, smoke and dust puff is splatted, as the Gaussian of the water (or
-// smoke, or dust) it carries, into a grid of the camera's froxels (half the volumetric light's width, its slices),
+// smoke, or dust) it carries, into a grid of the camera's froxels (the volumetric light's own),
 // and Volumetrics lights that grid froxel by froxel with the haze's sun, shadows, sky and lamps and integrates it with
 // the haze: one continuous medium, as even or as broken as the puffs themselves lie.
 // A puff wider than a few cells goes to a coarser level (cells 2, 4 or 8 times as wide, the slices the same), so no
@@ -1119,17 +1198,8 @@ fn crossSection(q: P, kind: u32) -> f32 {
   return q.a.z * fadeIn * (1.0 - smoothstep(0.7, 1.0, frac));
 }
 
-@compute @workgroup_size(64) fn splat(@builtin(global_invocation_id) gid: vec3u) {
-  let i = gid.x;
-  if (i >= arrayLength(&parts)) { return; }
-  let q = parts[i];
-  if (q.a.y <= 0.0 || q.v.w >= q.a.y) { return; }
-  let kind = u32(q.a.x + 0.5);
-  if (kind < 10u || kind > 14u) { return; }
-  let A = crossSection(q, kind);
-  if (A < 1e-6) { return; }
-  let sg = max(0.45 * q.p.w, 0.04);
-  let p = q.p.xyz;
+// A Gaussian of cross-section A (m^2) and width sg about p, into the grid.
+fn deposit(p: vec3f, sg: f32, A: f32, ch: u32) {
   let rel = p - view.camPos.xyz;
   let z = dot(rel, view.camFwd.xyz);
   let near = su.depth.x;
@@ -1153,7 +1223,7 @@ fn crossSection(q: P, kind: u32) -> f32 {
   // Prefilter the Gaussian in cell units. In particular a distant sheet can be 1/20th
   // of a depth slice. Point sampling erased it between slices and flashed it back at the centre.
   let width = vec3f(sg) / vec3f(pitch, zc * su.depth.w);
-  let variance = width * width + vec3f(0.16);
+  let variance = width * width + vec3f(0.22);
   let R = vec3i(clamp(ceil(2.4 * sqrt(variance)), vec3f(1.0), vec3f(3.0)));
   let inv = -0.5 / variance;
   let r = max(R.x, max(R.y, R.z));
@@ -1167,7 +1237,6 @@ fn crossSection(q: P, kind: u32) -> f32 {
     weights[3 + j] = w;
     sum += w;
   }
-  let ch = select(select(select(0u, 1u, kind == 12u), 2u, kind == 13u), 3u, kind == 14u);
   let norm = A * FIX / (sum.x * sum.y * sum.z * pitch.x * pitch.y);
   let lower = max(-R, -c0);
   let upper = min(R, vec3i(lv.xyz) - 1 - c0);
@@ -1186,6 +1255,21 @@ fn crossSection(q: P, kind: u32) -> f32 {
       }
     }
   }
+}
+
+@compute @workgroup_size(64) fn splat(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= arrayLength(&parts)) { return; }
+  let q = parts[i];
+  if (q.a.y <= 0.0 || q.v.w >= q.a.y) { return; }
+  let kind = u32(q.a.x + 0.5);
+  if (kind < 10u || kind > 14u) { return; }
+  let A = crossSection(q, kind);
+  if (A < 1e-6) { return; }
+  let ch = select(select(select(0u, 1u, kind == 12u), 2u, kind == 13u), 3u, kind == 14u);
+  let sg = max(0.45 * q.p.w, 0.04);
+  let p = q.p.xyz;
+  deposit(p, sg, A, ch);
 }
 
 fn cellOf(k: u32, x: i32, y: i32, z: u32) -> vec4f {
@@ -1228,9 +1312,10 @@ function rainLed(state, time) {
   }
 }
 
+// The colour (cd/m^2, linear RGB) of a black body every PLANCK_DT kelvin, as a WGSL array
 function planckTable() {
   const g = (x, m, s1, s2) => { const t = (x - m) / (x < m ? s1 : s2); return Math.exp(-0.5 * t * t); };
-  const out = new Float32Array(PLANCK_N * 4);
+  const out = [];
   for (let k = 0; k < PLANCK_N; k++) {
     const T = PLANCK_T0 + k * PLANCK_DT;
     let X = 0, Y = 0, Z = 0;
@@ -1242,11 +1327,10 @@ function planckTable() {
       Z += B * (1.217 * g(l, 437.0, 11.8, 36.0) + 0.681 * g(l, 459.0, 26.0, 13.8));
     }
     X *= 683; Y *= 683; Z *= 683;
-    out[k * 4] = Math.max(0, 3.2406 * X - 1.5372 * Y - 0.4986 * Z);
-    out[k * 4 + 1] = Math.max(0, -0.9689 * X + 1.8758 * Y + 0.0415 * Z);
-    out[k * 4 + 2] = Math.max(0, 0.0557 * X - 0.2040 * Y + 1.0570 * Z);
+    const rgb = [3.2406 * X - 1.5372 * Y - 0.4986 * Z, -0.9689 * X + 1.8758 * Y + 0.0415 * Z, 0.0557 * X - 0.2040 * Y + 1.0570 * Z];
+    out.push(`vec3f(${rgb.map((v) => Math.max(v, 1e-12))})`);
   }
-  return out;
+  return `array<vec3f, ${PLANCK_N}>(${out})`;
 }
 
 // Otxoterena et al. (2025): the mean drop size decreases with wheel speed. This is a
@@ -1258,16 +1342,32 @@ function spraySizeScale(treadSpeed) {
 
 const TIER_SCALE = { low: 0.45, medium: 0.72, high: 0.92, ultra: 1.0 };
 
+// The puffs of kinds 10 to 14, in the order of media's q: share of the count, half-width added (m), height scale and
+// height added (m), first radius (m), life (s), share of the reach behind the source. Each puff carries its share of the
+// cross-section (m^2) the source put out this frame, and is as opaque as that over its disc.
+const MEDIA = [
+  // Fine mist: at 40 um it settles at 5 cm/s and barely evaporates in rain, so it hangs over the track for a second or
+  // two, thinning as the wake's turbulence spreads it and the rain sweeps it down, and the car behind drives into what
+  // the one ahead threw up; at 3.4 s, a field of twenty left a fog over the whole track, a wall 150 m ahead
+  [0.40, 0.10, 1, 0.10, 0.34, 1.6, 1],
+  // Coarse roostertail: velocity-stretched, hugs the road and the rear wheel's wake
+  [0.42, 0.04, 0.78, 0, 0.22, 0.58, 0.75],
+  // Tyre smoke starts as wide as the tread and hangs until the air has spread it thin
+  [0.55, 0, 1, 0, 0.14, 5.0, 1],
+  // Gravel and soil dust start wider, from the ground the tyre throws up, and settle
+  [0.5, 0, 1, 0, 0.25, 4.0, 1],
+  [0.5, 0, 1, 0, 0.25, 3.5, 1],
+];
+
 class Particles {
   constructor() {
     this.u = new Float32Array(U_FLOATS);
-    this.u.set(planckTable(), U_PLANCK);
     this.em = new Float32Array(MAXE * EMF);
     this.ne = 0; this.spawn = 0; this.head = 0;
+    this._flames = [];
     this.wind = [0.9, 0, 0.6];
     this.camVel = [0, 0, 0];
     this.cam = [0, 0, 0, 0, 1];
-    this.focus = null;
     this.film = 0;
     this.humidity = 0.95;
     this.live = 0; this.mediaLife = 0;
@@ -1292,7 +1392,6 @@ class Particles {
 
   async init() {
     await this.air.init();
-    this.code = CODE;
     const names = ['emit', 'step', 'flush', 'ctlNext', 'ctlReset', 'skyUpConst'];
     const ps = await Promise.all(names.map((n) => computePassPipeline('fx-' + n, CODE, n)));
     this.p = Object.fromEntries(names.map((n, i) => [n, ps[i]]));
@@ -1329,11 +1428,10 @@ class Particles {
     this.skyUp = buffer('fx-sky', 16, GPUBufferUsage.STORAGE);
   }
 
-  // The froxel grid the puffs are splatted into: the finest level half the volumetric light's width and height, its
-  // slices; three coarser ones across and down. Volumetrics reads the summed grid (resolve) as sprayView.
+  // The froxel grid the puffs are splatted into: the volumetric light's own, and three coarser ones across and down. Volumetrics reads the summed grid (resolve) as sprayView.
   _allocVol(r, gx, gy, gz) {
     this.accBuf?.destroy(); this.sprayTex?.destroy();
-    const lv = [], x0 = Math.ceil(gx / 2), y0 = Math.ceil(gy / 2);
+    const lv = [], x0 = gx, y0 = gy;
     let base = 0;
     for (let k = 0; k < 4; k++) {
       const x = Math.max(1, Math.ceil(x0 / 2 ** k)), y = Math.max(1, Math.ceil(y0 / 2 ** k));
@@ -1412,18 +1510,15 @@ class Particles {
     if (kind >= 10) this.mediaLife = Math.max(this.mediaLife, h1 * 1.28 + 0.15);
   }
 
-  tyreWater(x, y, z, vx, vy, vz, f, u, r, R, w, vol, count, scale = 1) {
-    const n = Math.max(0, Math.round(count * this._tierScale));
-    if (n) this._e(1, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], R, u[0], u[1], u[2], w, r[0], r[1], r[2], vol / n, scale);
+  // Ballistic drops of kind 1, 2 or 3; a3 and b3 are the source's own sizes (emit)
+  _drops(kind, x, y, z, vx, vy, vz, f, u, r, a3, b3, vol, count, scale) {
+    // (never rounded away: the callers count in whole drops, one a frame when they are few)
+    const n = count > 0 ? Math.max(1, Math.round(count * this._tierScale)) : 0;
+    if (n) this._e(kind, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], a3, u[0], u[1], u[2], b3, r[0], r[1], r[2], vol / n, scale);
   }
-  floorWater(x, y, z, vx, vy, vz, f, u, r, hw, vol, count) {
-    const n = Math.max(0, Math.round(count * this._tierScale));
-    if (n) this._e(2, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw, u[0], u[1], u[2], 0, r[0], r[1], r[2], vol / n);
-  }
-  lockWater(x, y, z, vx, vy, vz, f, u, r, vol, count) {
-    const n = Math.max(0, Math.round(count * this._tierScale));
-    if (n) this._e(3, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], 0, u[0], u[1], u[2], 0, r[0], r[1], r[2], vol / n);
-  }
+  tyreWater(x, y, z, vx, vy, vz, f, u, r, R, w, vol, count, scale = 1) { this._drops(1, x, y, z, vx, vy, vz, f, u, r, R, w, vol, count, scale); }
+  floorWater(x, y, z, vx, vy, vz, f, u, r, hw, vol, count) { this._drops(2, x, y, z, vx, vy, vz, f, u, r, hw, 0, vol, count); }
+  lockWater(x, y, z, vx, vy, vz, f, u, r, vol, count) { this._drops(3, x, y, z, vx, vy, vz, f, u, r, 0, 0, vol, count); }
   // mode: 0 squeeze or dry media, 1 rotating tyre, 2 diffuser. The sheet and individual
   // glints are two representations of the same water, with only the sheet contributing to extinction.
   media(x, y, z, vx, vy, vz, f, u, r, hw, ht, back, q, count, mode = 0, scale = 1, volume = 0, travel = 0) {
@@ -1439,65 +1534,39 @@ class Particles {
       this._e(15, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw, u[0], u[1], u[2], Math.min(ht, 0.32),
         r[0], r[1], r[2], area / n, 0.47, mode === 1 ? 0.26 : 0.32, back * 0.45, source);
     }
-    const qFine = q[0] || 0, qCoarse = q[1] || 0, qSmoke = q[2] || 0, qDustL = q[3] || 0, qDustD = q[4] || 0;
-    // Fine mist plume (wispy rising wake plume — avoids milky whiteout while keeping atmosphere & rain-light glow)
-    if (qFine > 1e-4) {
-      const n = Math.max(1, Math.round(count * 0.40 * sc));
-      const op = qFine / n;                                 // the cross-section each puff carries (m^2)
-      // (40 um mist settles at 5 cm/s and barely evaporates in rain: it hangs over the track for a second or two,
-      // thinning as the wake's turbulence spreads it and the rain sweeps it down, and the car behind drives into what
-      // the one ahead threw up; at 3.4 s, a field of twenty left a fog over the whole track, a wall 150 m ahead)
-      this._e(10, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw + 0.10, u[0], u[1], u[2], ht + 0.10, r[0], r[1], r[2], op, 0.34, 1.6, back, source);
-    }
-    // Coarse roaring tyre spray roostertail (sculpted, velocity-stretched, hugs road & rear wheel wake)
-    if (qCoarse > 1e-4) {
-      const n = Math.max(1, Math.round(count * 0.42 * sc));
-      const op = qCoarse / n;
-      this._e(11, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw + 0.04, u[0], u[1], u[2], ht * 0.78, r[0], r[1], r[2], op, 0.22, 0.58, back * 0.75, source);
-    }
-    // Tyre smoke, gravel dust and soil dust: like the water, each puff carries its share of the cross-section (m^2)
-    // the source put out this frame, and is as opaque as that over its disc. Smoke starts as wide as the tread and
-    // hangs until the air has spread it thin; dust starts wider, from the ground the tyre throws up, and settles.
-    if (qSmoke > 1e-4) {
-      const n = Math.max(1, Math.round(count * 0.55 * sc));
-      this._e(12, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw, u[0], u[1], u[2], ht, r[0], r[1], r[2], qSmoke / n, 0.14, 5.0, back);
-    }
-    if (qDustL > 1e-4) {
-      const n = Math.max(1, Math.round(count * 0.5 * sc));
-      this._e(13, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw, u[0], u[1], u[2], ht, r[0], r[1], r[2], qDustL / n, 0.25, 4.0, back);
-    }
-    if (qDustD > 1e-4) {
-      const n = Math.max(1, Math.round(count * 0.5 * sc));
-      this._e(14, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw, u[0], u[1], u[2], ht, r[0], r[1], r[2], qDustD / n, 0.25, 3.5, back);
+    for (let k = 0; k < MEDIA.length; k++) {
+      if (!(q[k] > 1e-4)) continue;
+      const [share, dw, kh, dh, rad, life, kb] = MEDIA[k];
+      const n = Math.max(1, Math.round(count * share * sc));
+      this._e(10 + k, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw + dw, u[0], u[1], u[2], ht * kh + dh,
+        r[0], r[1], r[2], q[k] / n, rad, life, back * kb, k < 2 ? source : 0);
     }
   }
   // Stones, clods and cuttings off a tyre at (x, y, z): its radius R, the tread's speed round it wr (m/s, w R) and
   // its width tw
   bits(x, y, z, vx, vy, vz, f, u, r, surface, count, R = 0.33, wr = 0, tw = 0.35, m = 1) {
-    const n = Math.max(0, Math.round(count * this._tierScale));
+    const n = count > 0 ? Math.max(1, Math.round(count * this._tierScale)) : 0;
     if (n) this._e(6, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], wr, u[0], u[1], u[2], surface, r[0], r[1], r[2], R, tw, m * count / n);
   }
   sparks(x, y, z, vx, vy, vz, n, spread, up) {
     this._e(7, n, x, y, z, vx, vy, vz, spread, up, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
   }
-  flash(x, y, z, vx, vy, vz, fx, fy, fz) {
-    for (let k = 0; k < 3; k++) this._e(8, 1, x, y, z, vx, vy, vz, fx, fy, fz, k, 0, 0, 0, 0, 0, 0, 0, 0);
+  // An exhaust's flame, for this frame: from the lip along the unit axis a, its reach (m), strength, seed and age, 0 to 1
+  flame(x, y, z, vx, vy, vz, a, reach, power, seed, age) {
+    this._flames.push([8, 1, x, y, z, vx, vy, vz, a[0], a[1], a[2], reach, power, seed, age, 0, 0, 0, 0, 0]);
   }
-  // Distant cars (50-140 m): emit wide soft plume puffs along their path so straights have realistic spray haze
-  farSource(x0, y0, z0, x1, y1, z1, sl, sy, q, f, u, r) {
-    const qW = q[0] || 0, qS = q[1] || 0, qL = q[2] || 0, qD = q[3] || 0;
-    const tot = qW + qS + qL + qD;
-    if (tot < 0.002) return;
+  // A distant car's plume: wide soft puffs, so straights have realistic spray haze. plumeRate: how many a second; area:
+  // the cross-section of one (m^2, as near), of water, smoke, gravel dust and soil dust.
+  get plumeRate() { return 60 * Math.max(1, Math.round(2 * this._tierScale)); }
+  farSource(x, y, z, v, f, u, r, n, area, [qW, qS, qL, qD]) {
     const kind = qS > qW && qS >= qL && qS >= qD ? 12 : qL > qW && qL >= qD ? 13 : qD > qW ? 14 : 10;
-    const n = Math.max(1, Math.round(2 * this._tierScale));
-    const vx = (x1 - x0) * 15, vy = (y1 - y0) * 15, vz = (z1 - z0) * 15;
-    const op = tot / n;                                     // (m^2 of cross-section a puff, as near)
-    this._e(kind, n, x1, y1 - 0.8, z1, vx, vy, vz, f[0], f[1], f[2], sl * 0.55, u[0], u[1], u[2], sy * 0.6, r[0], r[1], r[2], op, 0.95, kind === 10 ? 1.6 : 1.8, 1.2);
+    this._e(kind, n, x, y, z, v[0] / 4, v[1] / 4, v[2] / 4, f[0], f[1], f[2], 1.375, u[0], u[1], u[2], 0.72, r[0], r[1], r[2], area, 0.95, kind === 10 ? 1.6 : 1.8, 1.2);
   }
 
   setCars(list) { this.air.setCars(list); }
 
   update(dt) {
+    this._flames.length = 0;         // (the flames of an update that was never drawn)
     this.dt = dt;
     this._hasDt = true;
   }
@@ -1563,6 +1632,8 @@ class Particles {
     r._fx = this;
     const dev = gpu.device, sh = r.shadows, Li = r.lights;
     if (!this.groups || this.bound.sky !== (r.atmo.cubeView ?? r.atmo.irrView) || this.bound.cloud !== r.clouds.shadowView || this.bound.sh !== sh.arrayView || this.bound.irr !== r.atmo.irrView || this.bound.lv !== Li.version || this.bound.cell !== Li.cellBuf || this.bound.beam !== Li.projectors.depthView || this.bound.rainOcc !== r.textures.rainOccView) this._bind(r, rain);
+    for (const f of this._flames) this._e(...f);
+    this._flames.length = 0;
     const rawDt = this._hasDt ? this.dt : (Number.isFinite(r.dt) ? r.dt : 1 / 60);
     this._hasDt = false;
     const dt = rawDt > 0 ? Math.min(rawDt, 1 / 20) : 0;
@@ -1599,7 +1670,7 @@ class Particles {
     }
     this.sprayData[2] += this.wind[0] * dt;
     this.sprayData[3] += this.wind[2] * dt;
-    this.air.update(this.cam, this.focus, this.wind, this.track);
+    this.air.update(this.cam, this.wind, this.track);
     const u = this.u;
     u[0] = dt; u[1] = this.frame; u[2] = this.head; u[3] = this.spawn;
     u[4] = r.camLit; u[5] = this.film; u[6] = this.humidity; u[7] = this.ne;
@@ -1610,7 +1681,8 @@ class Particles {
     // numbers so the random streams and collisions stay identical.
     const start = this.live > 0 ? 0 : NCPU;
     u[U_N] = this._rearLamps(r); u[U_N + 1] = this._usesGrid(r) ? 1 : 0;
-    u[U_N + 2] = start; u[U_N + 3] = r.mirrors?.count ? 1 : 0;
+    u[U_N + 2] = start; u[U_N + 3] = r.mirrors?.rendering ? 1 : 0;
+    if (u[U_N + 3]) u.set(r.mirrors.union.planes.subarray(0, 20), U_MIRROR);
     if (this.ne) dev.queue.writeBuffer(this.emitBuf, 0, this.em, 0, this.ne * EMF);
     dev.queue.writeBuffer(this.ubo, 0, u);
 
@@ -1656,4 +1728,4 @@ class Particles {
   }
 }
 
-export { Particles, rainLed, rearLampScale, tailLampCd, spraySizeScale, WGSL_DROP, WGSL_SPLASH, WGSL_IMPOSTOR, WGSL_STREAK, NQ, REAR_LAMPS };
+export { Particles, rainLed, rearLampScale, tailLampCd, spraySizeScale, WGSL_DROP, WGSL_SPLASH, WGSL_MEDIA, NQ, REAR_LAMPS };

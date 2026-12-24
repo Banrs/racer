@@ -10,6 +10,8 @@ import { AID_KEYS, assistsOf, circuitOf, lapsText, raceLength, lengthText, carsT
 import { DIAL_SVG, placeSun, buildLegend, navGuard, createMenu } from './menu.js';
 import { createMinimap } from './minimap.js';
 import { createCareer } from './career.js';
+import { browseHtml, createBrowse } from './browse.js';
+import { createGarage } from './garage.js';
 import { startSetting } from '../game/game.js';
 import { MEDALS } from '../game/profile.js';
 import { clamp } from '../core/math.js';
@@ -93,6 +95,7 @@ function createUI(root, handlers) {
     ${bootHtml}
     <section class="ag-sec ag-error" role="alert"><div class="bt-sky" aria-hidden="true"><canvas></canvas></div>${wordmark}<div class="er-in"><h1 data-r="errT"></h1><p data-r="errD"></p></div></section>
     ${titleHtml}
+    ${browseHtml}
     <section class="ag-sec ag-intro"><div class="in-card"><div class="ag-cap in-kick" data-r="inKick"></div><h1 data-r="inName"></h1>
     <div class="in-facts" data-r="inFacts"></div><div class="in-cond">${DIAL_SVG}<span data-r="inCond"></span></div>
     <div class="in-skip ag-cap" data-r="inSkip" role="button" tabindex="0"><kbd>Enter</kbd><kbd class="pad">A</kbd><span>Skip</span></div></div><div class="in-map" data-r="inMap"></div></section>
@@ -110,7 +113,7 @@ function createUI(root, handlers) {
   const R = {};
   ag.querySelectorAll('[data-r]').forEach((n) => { R[n.dataset.r] = n; });
   const secs = {};
-  for (const k of ['hud', 'boot', 'error', 'title', 'intro', 'pause', 'results']) secs[k] = ag.querySelector('.ag-' + k);
+  for (const k of ['hud', 'boot', 'error', 'title', 'browse', 'intro', 'pause', 'results']) secs[k] = ag.querySelector('.ag-' + k);
   const sun = secs.hud.querySelector('.sun');
   const introSun = secs.intro.querySelector('.sun');
   const startLampEls = Array.from(R.startLights.children);
@@ -294,7 +297,7 @@ function createUI(root, handlers) {
   const circuitRow = () => canSet()
     ? { label: 'Circuit', page: 'circuits', detail: () => circuitOf(settings.circuit).shortName, hint: 'Select a circuit to load it.' }
     : roomRow('circuit');
-  const carRow = { key: 'car', hint: classText };
+  const carRow = { label: 'Car', page: 'garage', detail: () => carOf().name, hint: classText };
   const weatherHints = {
     clear: 'Dry track and full grip.', drying: 'Follow the dry line for more grip.',
     rain: 'Standing water and spray reduce visibility.', storm: 'Heavy rain, lightning and reduced grip.',
@@ -416,6 +419,7 @@ function createUI(root, handlers) {
   ui.showLobby = (view) => {
     const wasConnected = lobbyView.connected;
     lobbyView = view;
+    browse.refresh();
     if (ui.screen !== 'title') return;
     titleTag();
     if (!LOBBY_PAGES.includes(titleMenu.page)) return;
@@ -426,12 +430,17 @@ function createUI(root, handlers) {
     }
     titleMenu.show(titleMenu.page, Math.min(titleMenu.index, Math.max(0, titleMenu.rows.length - 1)));
   };
+  // the garage and the track selector: a screen of their own beside the title menu, which waits where it was
+  const browse = createBrowse(secs.browse, R, api, () => { if (ui.screen === 'browse') { setScreen('title'); titleTag(); titleMenu.show(titleMenu.page, titleMenu.index); } });
+  const browsePage = (page) => ({ title: page.title, open: () => { setScreen('browse'); browse.open(page); } });
+  const garage = createGarage({ settings, setSetting, call });
   const career = createCareer({ settings, setSetting, call, menu: titleMenu, back });
   const titlePages = Object.assign({
     main: { items: [
       { label: 'Singleplayer', page: 'single', hint: 'Set up a race against AI or drive solo.' },
       ...career.mainRows.slice(0, 2),
       ...(SINGLE_PLAYER ? [] : [{ label: 'Multiplayer', page: 'online', hint: 'Host a race or join a server.' }]),
+      { label: 'Garage', page: 'garage', horizontal: true, hint: 'See and choose your car.' },
       { ...career.mainRows[2], horizontal: true },
       { label: 'Settings', page: 'settings', horizontal: true, hint: 'Driving, display, sound and controls.' },
     ] },
@@ -480,6 +489,7 @@ function createUI(root, handlers) {
         back,
       ];
     } },
+    garage: browsePage(garage),
     online: onlinePage,
     host: hostPage,
   }, career.pages, subPages);
@@ -888,8 +898,9 @@ function createUI(root, handlers) {
     const toHud = name === 'hud' || name === 'pause', t = banners.toast, left = (t.until - performance.now()) / 1000;
     if (toHud) stopBanner(t); else dropWaiting();
     ui.screen = name;
+    if (name !== 'browse') browse.closed();
     ag.dataset.screen = name;
-    secs.title.inert = name !== 'title';
+    secs.title.inert = name !== 'title'; secs.browse.inert = name !== 'browse';
     for (const k in secs) secs[k].classList.toggle('on', k === name || (k === 'hud' && name === 'pause'));
     if (toHud && left > 0.3) ui.message(t.shown[0], t.shown[1], left, t.shown[2]);
     refreshSky();
@@ -1036,6 +1047,7 @@ function createUI(root, handlers) {
     const sc = ui.screen;
     if (a === 'pause') { if (sc === 'hud') pause(); else if (sc === 'pause') resume(); return; }
     if (sc === 'intro') { if (a === 'accept' || a === 'back') skipIntro(); return; }
+    if (sc === 'browse') { browse.nav(a); return; }
     const m = sc === 'title' ? titleMenu : sc === 'pause' ? pauseMenu : sc === 'results' ? resultsMenu : null;
     if (m) m.nav(a, key, repeat);
   };
@@ -1056,7 +1068,8 @@ function createUI(root, handlers) {
       if (k === 'Escape') { e.preventDefault(); return; }
     }
     if (e.target?.closest?.('.ag-model-credits a') && (k === 'Enter' || k === 'NumpadEnter')) return;
-    if (sc === 'title' || sc === 'pause' || sc === 'results') {
+    if (sc === 'browse') { if (!browse.key(e)) return; }
+    else if (sc === 'title' || sc === 'pause' || sc === 'results') {
       const a = sc === 'pause' && k === 'KeyP' ? 'pause' : KEYNAV[k];
       if (!a) return;
       if (!(e.repeat && (a === 'accept' || a === 'back' || a === 'pause'))) ui.nav(a, k, e.repeat);

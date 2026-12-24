@@ -385,6 +385,21 @@ class Renderer {
     this.rt = rt; this.signTex = signTex;
     if (this.targets) this._bindLighting();
   }
+  // The garage: a closed room (faces: atmosphere.js setRoom) with its own drawables, reflection scene and exposure instead
+  // of the circuit, which stays in memory untouched; null goes back to it. The sky, the sun and the probes that follow
+  // the land rest meanwhile.
+  setRoom(room) {
+    if (!room === !this.room) return;
+    if (room) { this._outside = { drawables: this.drawables, rt: this.rt, signTex: this.signTex }; this.drawables = room.drawables; }
+    else this.drawables = this._outside.drawables;
+    this.room = room; this.post.fixed = !!room;
+    this.atmo.setRoom(room ? room.faces : null);
+    const { rt, signTex } = room || this._outside;
+    if (!room) this._outside = null;
+    this.setScene(rt, signTex);
+    this.shadows.invalidate();
+    this.resetHistory = true; this._scaleChanged = false; this.ddgiReset = true;
+  }
   // The plants' culling, all in one compute pass: a second one right behind it kept the GPU from overlapping the passes
   // around them: with one, the frame's median fell from 15.1 to 14.4 ms in the Nordschleife's woods (M4 Pro, ten runs each).
   cull(enc, drawables) {
@@ -599,6 +614,7 @@ class Renderer {
     // a high sun: the meter asks for more than the band around this estimate allowed, which left the road and the
     // verges a stop too dark under a bright sky. A quarter of a stop more by day, none toward dusk.
     this.exposure *= 1 + 0.22 * saturate((sy - 0.12) / 0.3);
+    if (this.room) this.exposure = this.room.exposure;
     vd.set(this.sunDir, V.sunDir); vd[V.sunDir + 3] = sunUp ? 1 : 0;
     vd[V.sunColor] = sunC[0] * (1 - over); vd[V.sunColor + 1] = sunC[1] * (1 - over); vd[V.sunColor + 2] = sunC[2] * (1 - over); vd[V.sunColor + 3] = this.exposure;
     vd.set(this.fog, V.fog); vd[V.fog + 3] = sy; vd[V.pad + 1] = this.moonlit ? 1 : 0;
@@ -731,7 +747,7 @@ class Renderer {
     this.ssr.run(enc, latest, this.resetHistory, cut, view.pos, this.wetness, this.sunSin);
     // the cars' rays, this frame's band of probes, then the light at every pixel (gi.run)
     const traced = !!this.gi.raw && this.ssr.runGI(enc, latest, this.gi.raw);
-    this.ddgi.update(enc, view.pos, this.sunDir);
+    if (!this.room) this.ddgi.update(enc, view.pos, this.sunDir);
     this.gi.run(enc, this.resetHistory, traced, latest);
     // (the lighting pass also starts FSR's masks: the composition share of moving reflections, lighting.js)
     drawFullscreen(enc, this.lighting.pipeline, this._litAtt, this.lightGroups[this.ssao.current], 'lighting', [0, 0, 0, 1]);

@@ -32,6 +32,7 @@ import { loadDriverBody } from './world/people/assets.js';
 import { buildFigure } from './world/people/figure.js';
 import { DriverRig } from './world/people/rig.js';
 import { Game, raceSeed } from './game/game.js';
+import { Studio } from './game/studio.js';
 import { Input } from './game/input.js';
 import { Vibration } from './game/vibration.js';
 import { CAMERA_MODES } from './game/camera.js';
@@ -273,13 +274,14 @@ const STEER_KEYS = new Set(AID_KEYS);
 const ASSIST_SET = new Set(ASSIST_KEYS);
 
 // Audio plays again on a title, a race's start or its results, unless the tab is hidden or the GPU is lost (app.paused).
-function wakeAudio() { app.audio?.setPaused(document.hidden || !!app.paused); }
+function wakeAudio() { app.audio?.setPaused(document.hidden || !!app.paused || !!app.studio?.on); }
 // o: the race as the menus set it (ui.js start, ui/career.js): car, cars, playerSlot, difficulty, assists, field, start,
 // weather, timeOfDay, laps or duration (a timed race) in place of the circuit's own laps, hotlap (a time trial),
 // season ({ index, name, rounds }: a season's round, with its grid order and seed; qualified: the grid is one the
 // driver qualified for), qualify ({ rivals }: with hotlap, the round's qualifying lap), net (a network race).
 function startRace(o) {
   const g = app.game, ui = app.ui, def = app.world.def;
+  app.studio.hide();
   app.lastOptions = o; app.session = null;
   const weather = o.weather ?? ui.settings.weather;
   g.haloInCockpit = ui.settings.haloInCockpit;
@@ -369,9 +371,15 @@ const handlers = {
   onLobbyStart() { app.online.start(); },
   onLeave() { app.online.leave(); toTitle('online'); },
   hdrNote: () => app.renderer?.post?.hdrNote || '',   // why HDR output is not on, for the Graphics menu
+  // the garage: a car on show in the studio (resolves to its camera), or none: back to the title's race
+  onStudio(id) {
+    if (id !== null) return app.flow === 'title' && !app.switching ? app.studio.show(id).then((camera) => { wakeAudio(); return camera; }) : null;
+    if (app.studio.hide() && app.flow === 'title' && !app.switching) { startDemo(); wakeAudio(); }
+    return null;
+  },
   onSetting(key, value) {
     if (app.ui.screen === 'pause') pausedFrames.invalidate();
-    const g = app.game, canDemo = app.flow === 'title' && !app.switching && app.world && g;
+    const g = app.game, canDemo = app.flow === 'title' && !app.studio.on && !app.switching && app.world && g;
     if (key === 'camera' && g) { g.camera.mode = Math.max(0, CAMERA_MODES.indexOf(value)); g.camera.reset(); }
     else if (key === 'haloInCockpit' && g) g.haloInCockpit = value;
     else if (QUALITY_KEYS.has(key)) applyQuality();
@@ -511,7 +519,8 @@ const isUp = (id) => app.world?.id === id && (app.world.planned === null || app.
 async function switchCircuit(id) {
   switchWanted = id;
   if (switching) return switching;
-  const wasAudioPaused = app.audio?.paused;
+  const wasAudioPaused = app.audio?.paused && !app.studio.on;
+  app.studio.hide();
   app.audio?.setPaused(true);
   let failed = false;
   switching = (async () => {
@@ -661,11 +670,19 @@ function flowTick(dt) {
   return onHud && ui.screen === 'hud' && !g.paused && pl ? inp.state : null;
 }
 
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
 // One rendered frame. With a game running the car camera drives the view unless a developer view (freeCam) is active.
 function frame(dt, inp = null) {
   resize();
   const g = app.game;
   app.renderer.chaseTarget = null;
+  if (app.studio.on) {
+    const post = app.renderer.post;
+    app.renderer.simDt = dt; app.behindGlass = false;
+    post.glass.set(null); post.lensWater.set(0); post.focus.set(0);
+    app.studio.frame(dt, app.input.keys, app.input.pad, calm.matches);
+    return;
+  }
   app.renderer.simDt = dt;                            // game time this frame: 0 while a race is paused (cars.js wipers)
   app.lightning.update(dt, app.renderer, wxNow.rate || 0);   // (the flashes of strikes before this frame's)
   if (g && g.race) {
@@ -751,8 +768,8 @@ function startFrame(t) {
   // Keep menu navigation live. A pad action may also have switched worlds.
   if (!canRun() || pausedFrames.reuse(app, cssSize, window.devicePixelRatio)) return;
   frame(dt, inp);
-  feedAudio(dt);
-  if (!pausedFrames.active) adaptScale(dt);
+  if (!app.studio.on) feedAudio(dt);
+  if (!pausedFrames.active && !app.studio.on) adaptScale(dt);
   inflight++;
   const sub = lastSubmit = performance.now();
   const done = () => {
@@ -872,7 +889,7 @@ async function boot() {
     };
     app.renderer.onTransparent.hasWork = hasTransparentDraws;
     app.renderer.post.onAfterAA = (enc, target) => app.rainFx.drawPost(enc, target, app.renderer);
-    app.input = new Input(); app.vibration = new Vibration();
+    app.studio = new Studio(app); app.input = new Input(); app.vibration = new Vibration();
     app.audio = new GameAudio(); await mark('renderer', 0.25, 'Loading circuit data');
     const w = await loadWorld(id, (p, label) => mark('world', 0.25 + p * 0.7, label), async () => {
       await mark('cars', 0.8, 'Loading the cars');
@@ -904,7 +921,7 @@ async function boot() {
       // (title, intro and results keep the demo engines running otherwise; the pause menu stays silent when shown again)
       // (before the audio starts too: a page opened in a background tab is paused at its title)
       // (a circuit being built keeps its silence: switchCircuit starts the audio again when the new world is up)
-      app.audio?.setPaused(document.hidden || app.paused || app.switching || app.ui.screen === 'pause');
+      app.audio?.setPaused(document.hidden || app.paused || app.switching || app.studio?.on || app.ui.screen === 'pause');
     });
     window.addEventListener('pagehide', settleSession);      // (results still coming in go on record as they stand)
     requestAnimationFrame(loop);

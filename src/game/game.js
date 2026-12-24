@@ -6,9 +6,9 @@ import { Flashback } from './flashback.js';
 import { Race, DEFAULT_ASSISTS, modelClass } from '../sim/race.js';
 import { makeRenderState } from '../sim/vehicle.js';
 import { CarCamera, cameraSubject } from './camera.js';
-import { quat, clamp, damp, mulberry32, srgbToLinear, srgbHex, smoothstep, DEG } from '../core/math.js';
+import { quat, clamp, damp, mulberry32, srgbHex, smoothstep, DEG } from '../core/math.js';
 import { TIME_OF_DAY } from '../core/sun.js';
-import { TEAMS, DRIVERS, teamLivery, regionLivery, tyreColor } from './teams.js';
+import { TEAMS, DRIVERS, paintCar, tyreColor } from './teams.js';
 import { medalTimes, medalFor } from './trial.js';
 import { rivalLaps, classify } from './qualifying.js';
 import { rivalOf } from './rivals.js';
@@ -229,12 +229,7 @@ class Game {
     this.entries.forEach((e, i) => {
       const mdl = this.carModels[i];
       if (this.cars.setModel) this.cars.setModel(i, e.modelIdx);
-      this.cars.setLivery(i, srgbHex(e.color), srgbHex(e.accent), e.pattern);
-      if (this.cars.setLiveryColors && (mdl.textures?.livery || mdl.livery?.regions || modelClass(mdl) === 'f1')) {
-        const colors = e.factory && mdl.livery?.colors ? mdl.livery.colors.map((rgb) => rgb.map(srgbToLinear)) : (mdl.livery?.regions ? regionLivery : teamLivery)(e.color, e.accent);
-        this.cars.setLiveryColors(i, colors, modelClass(mdl) === 'f1' ? tyreColor(i, e.isPlayer, opts.weather, r.cars[i].tyres?.compound.id) : NO_TYRE_COLOR);
-      }
-      this.cars.setNumber?.(i, e.number);
+      paintCar(this.cars, i, mdl, e, modelClass(mdl) === 'f1' ? tyreColor(i, e.isPlayer, opts.weather, r.cars[i].tyres?.compound.id) : NO_TYRE_COLOR);
       this.cars.resetMotion(i);
       if (this.people) {
         const pr = driverProfile(e.id);

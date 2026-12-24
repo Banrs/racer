@@ -404,6 +404,9 @@ struct IrrOut { @location(0) all: vec4f, @location(1) sky: vec4f }
     // (the sky-only target leaves the lower hemisphere to the ground-bounce pass)
     sum += c; sumSky += c * smoothstep(-0.04, 0.02, d.y);
   }
+  // (a room, alpha 2, has no such pass: what the rays meet there is lit by all of it, and in full: rtscene.js openAmbient
+  // leaves 0.15 of a sky to the landscape's own shade)
+  if (textureSampleLevel(src, samp, N, 0.0).a > 1.5) { sumSky = sum / 0.85; }
   return IrrOut(vec4f(sum / f32(SQ * SQ), 1.0), vec4f(sumSky / f32(SQ * SQ), 1.0));
 }`;
 
@@ -497,6 +500,7 @@ class Atmosphere {
   async init() {
     const d = gpu.device;
     const RT_USE = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC;
+    this.room = null; this._roomDirty = false;
     this.transTex = texture('atmo-trans', 'rgba16float', TRANS_SIZE[0], TRANS_SIZE[1], { usage: RT_USE });
     this.msTex = texture('atmo-ms', 'rgba16float', MS_SIZE, MS_SIZE, { usage: RT_USE });
     this.skyTex = texture('atmo-skyview', 'rgba16float', SKY_VIEW_SIZE[0], SKY_VIEW_SIZE[1], { usage: RT_USE });
@@ -504,7 +508,7 @@ class Atmosphere {
     this.msView = this.msTex.createView();
     this.skyView = this.skyTex.createView();
     this.cube = texture('probe', 'rgba16float', PROBE_SIZE, PROBE_SIZE, { usage: RT_USE, layers: 6, mips: PROBE_MIPS });
-    this.rawCube = texture('probe-raw', 'rgba16float', PROBE_SIZE, PROBE_SIZE, { usage: RT_USE, layers: 6, mips: PROBE_MIPS });
+    this.rawCube = texture('probe-raw', 'rgba16float', PROBE_SIZE, PROBE_SIZE, { usage: RT_USE | GPUTextureUsage.COPY_DST, layers: 6, mips: PROBE_MIPS });
     this.irr = texture('probe-irr', 'rgba16float', IRR_SIZE, IRR_SIZE, { usage: RT_USE, layers: 6 });
     this.cubeView = this.cube.createView({ dimension: 'cube' });
     this.irrView = this.irr.createView({ dimension: 'cube' });
@@ -621,8 +625,36 @@ class Atmosphere {
     out[o + 16] = this._skyBeta; out[o + 17] = this._skyAzX; out[o + 18] = this._skyAzZ; out[o + 19] = preSlot;
   }
 
+  // A closed room in place of the sky (the garage: studioroom.js roomCube): six faces of PROBE_SIZE, RGBA half floats in
+  // nits (alpha 2), or null for the sky again. It is filtered once; there is no sun in it.
+  setRoom(faces) {
+    this.room = faces; this._roomDirty = !!faces;
+    if (!faces) { this._probeDirty = true; this._irrSeeded = false; this._skyReady = false; }
+  }
+  _updateRoom(encoder) {
+    this.sunColor.fill(0);
+    if (!this._roomDirty) return;
+    this._roomDirty = false;
+    this._packU(this.uData, 0, 0, 0); this.uData.fill(0, 12, 15);           // (what the passes work the sun and the sky out from)
+    gpu.device.queue.writeBuffer(this.ubo, 0, this.uData);
+    const pass = (pipe, view, groups, label) => drawFullscreen(encoder, pipe, [].concat(view), groups, label, [0, 0, 0, 0]);
+    this.room.forEach((data, f) => gpu.device.queue.writeTexture({ texture: this.rawCube, origin: [0, 0, f] }, data, { bytesPerRow: PROBE_SIZE * 8 }, [PROBE_SIZE, PROBE_SIZE]));
+    const fd = this.faceData;
+    for (let f = 0; f < 6; f++) {
+      this._packU(fd, f * 64, f, 0);
+      for (let m = 0; m < PROBE_MIPS; m++) this._packU(fd, (6 + f * PROBE_MIPS + m) * 64, f, Math.max(m / (PROBE_MIPS - 1), 0.02), 0, m);
+    }
+    gpu.device.queue.writeBuffer(this.faceBuf, 0, fd);
+    for (let f = 0; f < 6; f++) for (let m = 1; m < PROBE_MIPS; m++) pass(this.pDown, this.rawViews[f][m], [this.downGroups[f][m - 1]], 'probe-down');
+    for (let f = 0; f < 6; f++) {
+      for (let m = 0; m < PROBE_MIPS; m++) pass(this.pPre, this.faceViews[f][m], [this.preGroups[f][m]], 'probe-prefilter');
+      pass(this.pIrr, this.irrViews[f], [this.irrGroups[f]], 'probe-irr');
+    }
+  }
+
   // Encodes the per-frame sky work. camY in metres (world), sunDir world-space unit vector, reset forces a full 6-face probe rebuild.
   update(encoder, sunDir, camY, reset = false, probeInterval = 1) {
+    if (this.room) { this._updateRoom(encoder); return; }
     this.sunDir = sunDir;
     this.camAltKm = clamp(this.hazeBase + camY / 1000, 0.02, 20);
     {
@@ -720,4 +752,4 @@ class Atmosphere {
   }
 }
 
-export { PROBE_MIPS, WGSL_ATMO, WGSL_DOME_UV, WGSL_SUN_AT, WGSL_SKY_RAD, Atmosphere };
+export { PROBE_SIZE, PROBE_MIPS, WGSL_ATMO, WGSL_DOME_UV, WGSL_SUN_AT, WGSL_SKY_RAD, Atmosphere };

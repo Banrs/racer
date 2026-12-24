@@ -2,6 +2,7 @@
 // a fluid unit derived from the viewport, so one layout serves phones through 4K. --ub is the base unit (menus,
 // touch pads); the HUD runs on a larger --u of its own where the screen has room for it (see .ag-hud).
 import { FRONT_CSS } from './frontStyles.js';
+import { BROWSE_CSS } from './browseStyles.js';
 
 // the timing tower's header where the tower itself is left out: on touch screens and in small windows
 const COMPACT_HEADER = '--twg:0px;--head:calc(var(--u)*1.95);--ses:calc(var(--u)*.95);--dial:calc(var(--u)*1.9);--lap:calc(var(--u)*1.16);--clock:var(--fs-s);--gap:calc(var(--u)*.35);--edge:calc(var(--u)*.7)';
@@ -504,6 +505,7 @@ const UI_CSS = /* css */`
 @keyframes agup{0%{color:var(--green);opacity:0;transform:translateY(55%)}24%{opacity:1;transform:none}75%{color:var(--green)}}
 @keyframes agdn{0%{color:var(--amber);opacity:0;transform:translateY(-55%)}24%{opacity:1;transform:none}75%{color:var(--amber)}}
 ${FRONT_CSS}
+${BROWSE_CSS}
 @media (prefers-reduced-motion:reduce){
   .ag *,.ag *::before,.ag *::after{animation:none!important;transition:none!important}
 }

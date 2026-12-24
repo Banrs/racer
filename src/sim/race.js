@@ -142,6 +142,8 @@ function physicsDims(model) {
   }
   return dims;
 }
+// The parameters a model drives with alone (the garage's figures).
+const carParams = (model) => makeCarParams(classParams(modelClass(model)), physicsDims(model));
 
 // Maps driver skill (0..1) and field difficulty (0..1) to the AI's limits: the share of the car's cornering limit and
 // of its AI braking limit (params aiLimit) it uses. Every car has the same engine, so skill shows there only.
@@ -1513,4 +1515,4 @@ class Race {
   }
 }
 
-export { DEFAULT_ASSISTS, START_GRID_SIZE, STARTS, LEMANS, startGridSlot, modelClass, aiLimits, Race };
+export { DEFAULT_ASSISTS, START_GRID_SIZE, STARTS, LEMANS, startGridSlot, modelClass, carParams, aiLimits, Race };

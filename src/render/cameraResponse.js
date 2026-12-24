@@ -21,7 +21,7 @@ ${WGSL_VIEW}
 ${WGSL_COMMON}
 ${WGSL_LIGHT_TYPES}
 ${METER}
-struct MeterU { v: vec4f }   // x the goal's upper clamp (times the guide), y dt (s), z 1 in the cockpit
+struct MeterU { v: vec4f }   // x the goal's upper clamp (times the guide), y dt (s), z 1 in the cockpit, w 1: the guide is the exposure
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var image: texture_2d<f32>;
 @group(0) @binding(2) var lin: sampler;
@@ -103,7 +103,7 @@ fn readLight(uv: vec2f) -> f32 {
   // (by day white paint in the sun belongs just under the display's white. The local exposure in the final pass holds the
   // sky and the clouds, which used to be what kept the whole picture down)
   let daylight = smoothstep(-0.04, 0.14, view.fog.w);
-  let goal = guide * clamp(gain * exp2(mix(0.45, 0.845, daylight)), 0.03, params.v.x);
+  let goal = guide * select(clamp(gain * exp2(mix(0.45, 0.845, daylight)), 0.03, params.v.x), 1.0, params.v.w > 0.0);
   var ev = log2(goal);
   var coverage = sum.w;
   var lag = 0.0;

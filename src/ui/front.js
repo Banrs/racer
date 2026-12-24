@@ -2,6 +2,7 @@
 // the same course data for both screens and the in-race map.
 const wordmark = '<div class="ap-brand"><svg viewBox="0 0 67 38" aria-hidden="true"><use href="#ap-summit"/></svg>Alpenglow</div>';
 const tools = {
+  garage: '<path d="M3 21V9l9-6 9 6v12M7 21v-9h10v9M7 15h10M7 18h10"/>',
   driver: '<path d="M2 17v-5a9 9 0 0 1 9-9h1c5.7 0 9 4 9 10l1 5-9 3-11-4Z M20 9H9l4 6 8-1M5 12h1"/>',
   settings: '<path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="18" r="2"/>',
 };

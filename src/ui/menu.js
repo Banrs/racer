@@ -199,7 +199,8 @@ function createMenu(host, hintEl, api) {
     else if (it.page) m.enter(it.page);
     else if (it.run) it.run();
   };
-  m.enter = (name) => { m.stack.push([m.page, m.index]); m.show(name, m.pages[name].start?.() ?? 0); };
+  // (a page with an open() of its own is a screen beside the menu, which stays where it is: ui/browse.js)
+  m.enter = (name) => { if (m.pages[name].open) { m.pages[name].open(); return; } m.stack.push([m.page, m.index]); m.show(name, m.pages[name].start?.() ?? 0); };
   m.back = () => {
     if (m.stack.length) { const top = m.stack.pop(); m.show(top[0], top[1]); return; }
     const def = m.pages[m.page];

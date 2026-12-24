@@ -20,7 +20,7 @@ const FRONT_CSS = /* css */`
 /* Race modes are type on the world. The second line of actions uses a smaller
    scale and shares a row. Keep every hit target still when switching modes. */
 .ap-content:has([data-page="main"]){width:min(100%,77vh);gap:clamp(12px,2.65vh,42px)}
-.ap-content [data-page="main"]{display:grid;grid-template-columns:max-content minmax(0,1fr);align-content:start;
+.ap-content [data-page="main"]{display:grid;grid-template-columns:repeat(3,max-content) minmax(0,1fr);align-content:start;
   column-gap:clamp(20px,4.6vmin,94px);padding:0}
 .ap-content [data-page="main"] .ag-row{border:none;color:#dadfe5;background:none;padding:0;justify-content:flex-start;
   min-height:0;text-shadow:0 2px 12px #01060e70;transition:color .12s}

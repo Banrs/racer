@@ -341,7 +341,7 @@ test('the season page: sets a season up, then races its rounds on their own circ
   const { c, log, back, row } = career();
   assert.deepEqual(c.mainRows.map((r) => [r.label, r.page]), [['Season', 'season'], ['Time trial', 'trial'], ['Driver', 'driver']]);
   assert.equal(c.mainRows[0].detail(), 'The Long Day');
-  assert.deepEqual(c.pages.season.items.filter((it) => !it.node).map((it) => it.label || it.key || 'back'), ['Start season', 'car', 'difficulty', 'gridSize', 'Rivals', 'back']);
+  assert.deepEqual(c.pages.season.items.filter((it) => !it.node).map((it) => it.label || it.key || 'back'), ['Start season', 'Car', 'difficulty', 'gridSize', 'Rivals', 'back']);
   assert.match(row('season', 'Start season').hint, /Qualify first/);
   assert.match(c.pages.season.items[0].node().textContent, /^Circuit du Val d.Arvenne · 3 laps · Morning sun$/);
   // a season opens with round one's qualifying: one flying lap alone, in the dry, in the round's light

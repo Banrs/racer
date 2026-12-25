@@ -7,13 +7,12 @@
 //   node tools/screens.mjs [--only spa,sarthe] [--frames 10]   (software WebGPU: ~11 s a frame on a CI runner)
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import { chromium } from 'playwright';
+import { openGame } from './gamepage.mjs';
 
 const arg = (k, d) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : d; };
 const only = arg('--only', '')?.split(',').filter(Boolean);
 const FRAMES = +arg('--frames', 10);
 const t0 = Date.now(), log = (...a) => console.log(`[${Math.round((Date.now() - t0) / 1000)}s]`, ...a);
-const MIN = 60000;
 const v = (s, d, h, ahead, d2, h2) => ({ s, d, h, ahead, d2, h2 });
 // [s, d, h, ahead, d2, h2]: camera at (s, d) raised h, looking at (s + ahead, d2) raised h2
 const SHEETS = {
@@ -32,28 +31,13 @@ const port = 8650 + Math.floor(Math.random() * 300);
 const server = spawn(process.execPath, ['tools/devserver.mjs', '--port', String(port)], { stdio: 'inherit' });
 await new Promise((r) => setTimeout(r, 1500));
 process.on('exit', () => server.kill());
-const browser = await chromium.launch({
-  args: ['--enable-unsafe-webgpu', '--enable-unsafe-swiftshader', '--enable-features=Vulkan', '--use-vulkan=swiftshader',
-    '--use-webgpu-adapter=swiftshader', '--use-angle=swiftshader', '--ignore-gpu-blocklist'],
-});
-const page = await browser.newPage({ viewport: { width: 960, height: 540 } });
-await page.addInitScript(() => {
-  try { localStorage.setItem('alpenglow.settings.v1', JSON.stringify({ quality: 'low', renderScale: 1, motionBlur: false, hdr: false })); } catch { /* no storage */ }
-});
-page.setDefaultTimeout(30 * MIN);
-const errors = [];
-let pageErrors = 0;
-page.on('pageerror', (e) => { pageErrors++; errors.push(e.message); });
+const { browser, page, errors } = await openGame({ url: `http://127.0.0.1:${port}/Alpenglow.html`, software: true, settings: { quality: 'low', renderScale: 1, motionBlur: false } });
+log('booted');
 // a sheet that reports render errors, or the game's error banner after a switch, fails the job (black frames)
 const check = async (id, r) => {
   if (/errors:\s*[1-9]/.test(String(r)) || await page.$('.ag-error.on')) { log('FAILED', id, 'render errors'); process.exitCode = 1; }
 };
-page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 try {
-  await page.goto(`http://127.0.0.1:${port}/Alpenglow.html`);
-  await page.waitForFunction(() => window.__ag?.ready || document.querySelector('.ag-error.on'), null, { timeout: 30 * MIN, polling: 1000 });
-  if (await page.$('.ag-error.on')) throw new Error('the game showed an error: ' + await page.textContent('.ag-error'));
-  log('booted');
   for (const [id, views] of Object.entries(SHEETS)) {
     if (only.length && !only.includes(id)) continue;
     try {
@@ -71,13 +55,8 @@ try {
       }
     } catch (e) { log('FAILED', id, e.message.split('\n')[0]); process.exitCode = 1; }
   }
-} catch (e) {
-  log('FAILED', e.message.split('\n')[0]);
-  await page.screenshot({ path: 'shots/failure.png' }).catch(() => {});
-  process.exitCode = 1;
 } finally {
-  if (errors.length) log('page errors:\n' + errors.slice(0, 20).join('\n'));
-  if (pageErrors) process.exitCode = 1;
+  if (errors.length) { log('page errors:\n' + errors.slice(0, 20).join('\n')); process.exitCode = 1; }
   await browser.close();
   server.kill();
 }

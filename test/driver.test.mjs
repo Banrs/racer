@@ -1,15 +1,18 @@
-// The driver: the stored body (MakeHuman CC0), the figure built from it, per-driver profiles, and the 22-bone IK/FK rig.
+// The driver: the stored body (MakeHuman CC0), the figure built from it, per-driver profiles, and the 73-joint rig and its solve.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PZONE, loadDriverBody } from '../src/world/people/assets.js';
+import { PZONE } from '../src/world/people/assets.js';
 import { buildFigure } from '../src/world/people/figure.js';
 import { FLEX_AT, HELMET_SLOT } from '../src/world/people/skeleton.js';
 import { DRIVER_COUNT, PROFILES, driverProfile } from '../src/world/people/profiles.js';
 import { BONE_COUNT, BONE, DriverRig, makeDriverPose } from '../src/world/people/rig.js';
 import { solveTwoBoneIK, steerWheelInfo } from '../src/world/people/rigmath.js';
-import { People, distantFigure } from '../src/render/people.js';
+import { People } from '../src/render/people.js';
+import { distantFigure } from '../tools/bake/driver.mjs';
+import { readDriverBody } from '../tools/bake/driverbody.mjs';
 import { CAR_FERRARI_499P } from '../src/world/cars/ferrari_499p.js';
 import { CAR_FERRARI_SF26 } from '../src/world/cars/ferrari_sf26.js';
+import { decodeCarGeometry } from '../src/world/carassets.js';
 import { CarCamera } from '../src/game/camera.js';
 import { Race } from '../src/sim/race.js';
 import { circuitById, DEFAULT_CIRCUIT } from '../src/world/circuits/index.js';
@@ -17,7 +20,7 @@ import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack } from '../src/world/track/track.js';
 import { course, posedVertex } from './helpers.mjs';
 
-const body = await loadDriverBody(), figure = buildFigure(body);
+const body = readDriverBody(), figure = buildFigure(body);
 const soles = Array.from(figure.zones.keys()).filter((i) => figure.zones[i] === PZONE.SOLE);
 const rig = new DriverRig(body);
 
@@ -37,7 +40,7 @@ function skinPoint(pose, p, joints, weights) {
 
 const minSoleY = (pose, build = 0) => Math.min(...soles.map((i) => posedVertex(figure, pose, i, build)[1]));
 
-test('the stored body decodes with 22 bones, whole skin weights, a build morph and two draped shapes of the overall', () => {
+test('the stored body decodes with 73 joints, whole skin weights, a build morph and two draped shapes of the overall', () => {
   assert.equal(body.bones.length, BONE_COUNT);
   const nv = body.zones.length;
   for (const k of ['positions', 'normals', 'buildDelta']) assert.equal(body[k].length, nv * 3);
@@ -137,7 +140,8 @@ test('Analytic 2-bone IK preserves exact segment lengths and reaches target alon
 });
 
 test('Le Mans start choreography produces finite matrices and grounded soles across wait, run, enter, fire, away', async () => {
-  const pose = makeDriverPose();
+  const poses = Array.from({ length: 4 }, makeDriverPose);      // (each remembers where its driver's boots stand)
+  let pose = poses[0];
   const check = (label, soles, build) => {
     assert.ok(pose.bones.every(Number.isFinite), `${label}: finite bone matrices`);
     assert.ok(pose.helmet.every(Number.isFinite), `${label}: finite helmet matrix`);
@@ -148,34 +152,41 @@ test('Le Mans start choreography produces finite matrices and grounded soles acr
   // On foot: the live runners of an AI-only Le Mans start, from the mark to the door (the ground at y = 0)
   await prepareCircuit(circuitById(DEFAULT_CIRCUIT));
   const race = new Race({ track: getTrack(DEFAULT_CIRCUIT), carCount: 4, playerSlot: -1, start: 'lemans', models: Array(4).fill(CAR_FERRARI_499P), seed: 7 });
-  const dCar = { model: CAR_FERRARI_499P, wheelSteer: 0, throttle: 0, brake: 0 };
-  const seen = new Set();
+  const model = await decodeCarGeometry(CAR_FERRARI_499P), dCar = { model, wheelSteer: 0, throttle: 0, brake: 0 };
+  const seen = new Set(), joints = [];
   for (let f = 0; f < 13 * 30; f++) {
     race.step(1 / 30, { throttle: 0, brake: 0, steer: 0 });
     race.clearEvents();
     race.cars.forEach((c, i) => {
       const st = race.boardStage(c), pr = driverProfile(i);
-      if (st.stage !== 'wait' && st.stage !== 'run' && (f % 10 || st.stage === 'away')) return;
+      if (st.stage === 'fire' && f % 10 || st.stage === 'away') return;
       dCar.pos = [c.pos[0], 0, c.pos[2]]; dCar.quat = c.quat;
+      pose = poses[i];
       rig.pose(pose, { profile: pr, mode: st.stage, t: st.t, time: f / 30, runner: c.runner, doorOpen: race.doorOpen(c), groundY: () => 0, car: dCar });
       seen.add(st.stage);
+      if (st.stage === 'enter') {                   // from the stride the run ended in, no joint is anywhere faster than 9 m/s
+        const now = rig._posePos.map((p) => [...p]);
+        joints[i]?.forEach((q, b) => assert.ok(Math.hypot(...q.map((x, k) => x - now[b][k])) < 0.3, `car ${i} enter t=${st.t.toFixed(2)}: joint ${b} jumps`));
+        joints[i] = now;
+      }
       check(`car ${i} ${st.stage} t=${st.t.toFixed(2)}`, st.stage === 'wait' || st.stage === 'run', pr.build);
     });
   }
   assert.ok(seen.has('wait') && seen.has('run') && seen.has('enter'), `the start reaches the door (${[...seen]})`);
   // In the car: climbing in, pulling the door shut, driving away
   const pr = driverProfile(0);
-  const car = { pos: [0.94, 0, 0.34], quat: [0, 0, 0, 1], model: CAR_FERRARI_499P, wheelSteer: 0, throttle: 0, brake: 0 };
+  const car = { pos: [0.94, 0, 0.34], quat: [0, 0, 0, 1], model, wheelSteer: 0, throttle: 0, brake: 0 };
   for (const [mode, t] of [['enter', 0.2], ['enter', 0.5], ['enter', 0.85], ['fire', 0.3], ['fire', 0.9], ['away', 1]]) {
     rig.pose(pose, { profile: pr, mode, t, time: 1.5, doorOpen: mode === 'enter' ? 1 : 0.4, car });
     check(`${mode} t=${t}`, false);
   }
 });
 
-test('Seated driving locks both gloved palms onto rotating 499P and SF-26 steering wheel grips', () => {
+test('Seated driving locks both gloved palms onto rotating 499P and SF-26 steering wheel grips', async () => {
   const pose = makeDriverPose();
   const pr = driverProfile(0);
-  for (const carModel of [CAR_FERRARI_499P, CAR_FERRARI_SF26]) {
+  for (const meta of [CAR_FERRARI_499P, CAR_FERRARI_SF26]) {
+    const carModel = await decodeCarGeometry(meta);
     const wheel = steerWheelInfo(carModel);
     for (const ws of [-0.14, 0, 0.14]) {
       rig.pose(pose, {
@@ -184,20 +195,20 @@ test('Seated driving locks both gloved palms onto rotating 499P and SF-26 steeri
       });
       assert.ok(pose.bones.every(Number.isFinite));
       assert.ok(pose.helmet.every(Number.isFinite));
-      // Check posed palmL & palmR distances from wheel pivot equal the wheel's grip radius within 2 cm
+      // Posed palms lie on the outside of the grips: half a bar and the pressed leather beyond the middle of them, within 2 cm
+      const grip = wheel.grip.r + wheel.grip.half[0] + 0.005;
       const pL = skinPoint(pose, body.anchors.palmL, [BONE.handL, 0, 0, 0], [255, 0, 0, 0]);
       const pR = skinPoint(pose, body.anchors.palmR, [BONE.handR, 0, 0, 0], [255, 0, 0, 0]);
       const dL = Math.hypot(pL[0] - wheel.pivot[0], pL[1] - wheel.pivot[1], pL[2] - wheel.pivot[2]);
       const dR = Math.hypot(pR[0] - wheel.pivot[0], pR[1] - wheel.pivot[1], pR[2] - wheel.pivot[2]);
-      assert.ok(Math.abs(dL - (wheel.gripR + 0.011)) < 0.018, `${carModel.id} ws=${ws}: left palm locked on grip (${dL.toFixed(4)}m)`);
-      assert.ok(Math.abs(dR - (wheel.gripR + 0.011)) < 0.018, `${carModel.id} ws=${ws}: right palm locked on grip (${dR.toFixed(4)}m)`);
+      assert.ok(Math.abs(dL - grip) < 0.018, `${carModel.id} ws=${ws}: left palm locked on grip (${dL.toFixed(4)}m)`);
+      assert.ok(Math.abs(dR - grip) < 0.018, `${carModel.id} ws=${ws}: right palm locked on grip (${dR.toFixed(4)}m)`);
       // Verify steering turn actually rotates left hand higher/lower than right hand cleanly
       if (Math.abs(ws) > 0.1) assert.ok(Math.abs(pL[1] - pR[1]) > 0.14, `${carModel.id} ws=${ws}: hands rotate with wheel`);
-      if (carModel === CAR_FERRARI_499P) {
-        // Verify helmet crown clears the 499P roofline (~1.02 m) and seated eye aligns with raised cockpit cam (+8.5 cm)
+      if (meta === CAR_FERRARI_499P) {
+        // Verify helmet crown clears the 499P roofline (~1.02 m) and the seated eye is the cockpit camera's
         assert.ok(pose.helmet[7] + 0.13 < 0.99, `499P helmet clears roofline (top=${(pose.helmet[7] + 0.13).toFixed(3)}m)`);
-        const cp = carModel.anchors.cockpit;
-        assert.ok(Math.hypot(pose.eye[0] - cp[0], pose.eye[1] - (cp[1] + 0.085), pose.eye[2] - (cp[2] - 0.01)) < 0.015, 'seated driver eye aligns with raised cockpit cam');
+        assert.ok(Math.hypot(...carModel.anchors.driverEye.map((v, k) => pose.eye[k] - v)) < 0.015, 'the seated driver looks from where the cockpit camera is');
       }
     }
   }
@@ -251,21 +262,28 @@ test('Live WASD Le Mans start: jump-start triggers DSQ, sprint to door requires 
   assert.ok(r2.player.speed > 4, `car launches after live Le Mans boarding (speed=${r2.player.speed.toFixed(2)} m/s)`);
 });
 
-test('the chase camera keeps the car in the middle of the picture through a corner, under power and under braking', () => {
+// a car at rest at the origin on level ground, as cameraSubject() tells of it
+const standing = () => ({ pos: [0, 0, 0], quat: [0, 0, 0, 1], wheels: Array.from({ length: 4 }, () => ({ pos: [0, 0, 0] })), headPose: [0, 0, 0, 0], speed: 0, forwardSpeed: 0, yawRate: 0, slip: 0, vy: 0 });
+
+test('the chase camera keeps the car in the middle of the picture and turns with it, without lagging in a corner', () => {
   const cam = new CarCamera(CAR_FERRARI_499P.anchors, CAR_FERRARI_499P.dims, 'lmh'), dt = 1 / 60, speed = 55; cam.mode = 0;
   let yaw = 0, x = 0, z = 0, v = speed;
   for (let i = 0; i < 600; i++) {
     const rate = i < 100 ? 0 : i < 350 ? 0.6 : -0.6; yaw += rate * dt; v += (i % 200 < 100 ? 8 : -8) * dt;
     x -= Math.sin(yaw) * v * dt; z -= Math.cos(yaw) * v * dt;
-    cam.update(dt, { pos: [x, 0, z], quat: [0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)], speed: v, yawRate: rate, slip: 0, vy: 0, lateralG: v * rate / 9.81, rumble: 0, forwardSpeed: v });
+    cam.update(dt, { ...standing(), pos: [x, 0, z], quat: [0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)], speed: v, forwardSpeed: v, yawRate: rate });
     const dx = x - cam.eye[0], dz = z - cam.eye[2], off = (dx * cam.world[0] + dz * cam.world[2]) / Math.hypot(dx, dz);      // along the picture's right
     if (i > 5) assert.ok(Math.abs(off) < 1e-3, `frame ${i}: the car is ${(off * 57.3).toFixed(2)} degrees off the middle`);
+    const behind = yaw - Math.atan2(cam.world[8], cam.world[10]);
+    // (a moment's smoothing where the turn begins or changes sides, and nothing left of it in the corner itself)
+    const settled = i > 140 && i < 350 || i > 390;
+    assert.ok(Math.abs(behind) < (settled ? 0.002 : 0.04), `frame ${i}: the camera is ${(behind * 57.3).toFixed(2)} degrees behind the car`);
   }
 });
 
 test('CarCamera raises driving cockpit cam, reflects active rear-view, limits sprint to chase & eye cam, and hands over cleanly', () => {
   const cam = new CarCamera(CAR_FERRARI_499P.anchors, CAR_FERRARI_499P.dims, 'lmh');
-  const car = { pos: [0, 0, 0], quat: [0, 0, 0, 1], speed: 0, yawRate: 0, slip: 0, vy: 0, lateralG: 0, rumble: 0, forwardSpeed: 0 };
+  const car = standing();
 
   // Driving cockpit cam sits +8.5 cm above raw anchor for clear road visibility over the steering wheel
   assert.ok(cam.rig.cockpit[1] > CAR_FERRARI_499P.anchors.cockpit[1] + 0.08, `raised 499P cockpit cam (y=${cam.rig.cockpit[1].toFixed(3)})`);
@@ -323,7 +341,7 @@ test('CarCamera raises driving cockpit cam, reflects active rear-view, limits sp
 
   // The car sits at the origin unrotated, so its model frame is the world frame. The body box: |x| < 1.05, |z| < 2.6, y < 1.32.
   const inBox = (e) => Math.abs(e[0]) < 1.05 && Math.abs(e[2]) < 2.6 && e[1] < 1.32 && e[1] > -0.3;
-  const seated = [-0.143, 0.80, -0.37];
+  const seated = CAR_FERRARI_499P.anchors.driverEye;
   const board = (stage, t, over = {}) => ({ stage, t, driverPos: [seated[0], 0, seated[2]], eyePos: seated, headFwd: [0, 0, -1], headUp: [0, 1, 0], markPos: [-10, 0, 0], dDoor: 0, yaw: null, ...over });
   const doorAt = (t) => 1 - Math.min(1, Math.max(0, (t - 0.06) / 0.42)) ** 2 * (3 - 2 * Math.min(1, Math.max(0, (t - 0.06) / 0.42)));
   // drive a hand-over: the end of 'enter', then 'fire'; returns the eye path with the door's opening at each sample

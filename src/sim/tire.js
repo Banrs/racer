@@ -8,6 +8,7 @@
 // ~0.30 and gravel ~0.37 of the tyre's asphalt mu.
 import { PI, saturate } from '../core/math.js';
 import { gripOf } from './weather.js';
+import { wetShare } from './compound.js';
 
 const REF_MU = 1.88;                      // real-world slick on dry asphalt, the reference the multipliers use
 const REAL_GRASS = { mu: 0.45, rr: 0.04, sink: 0 };
@@ -57,25 +58,16 @@ const surfaceSink = (sp, v) => sp.sink * Math.exp(-Math.abs(v) / 12);
 //  - its own water, for the rubber (at most 3 % more: the rivals keep the track's one grip) and for the compound: a
 //    slick comes back to life on a dry line;
 //  - wet paint: a kerb keeps about 0.7 of the wet asphalt's grip;
-//  - aquaplaning where the water is deeper than the track's (whose wet grip has its own share of it): from ~200 km/h,
-//    earlier the deeper it is, and on slick or worn tyres.
-const WATER_W = [0, 0.15, 0.3, 0.55, 0.85, 1];      // the water at each entry of a compound's wet[] (compound.js)
-function compoundWet(c, w) {
-  let i = 1;
-  while (i < WATER_W.length - 1 && w > WATER_W[i]) i++;
-  return c.wet[i - 1] + (c.wet[i] - c.wet[i - 1]) * (w - WATER_W[i - 1]) / (WATER_W[i] - WATER_W[i - 1]);
-}
+//  - aquaplaning in standing water, from the speed its tread no longer clears. A tyre without tread floats from 6.35 km/h
+//    times the root of its pressure in kPa (Horne, NASA TN D-2056: ~85 km/h), tread raises that and wear takes it back:
+//    grip goes from 110 to 145 km/h on a slick, from 185 to 220 on an Inter, from 235 to 270 on a Wet, by the depth.
 function wetRoadGrip(water, here, set, i, surface, v) {
   if (surface === 2 || surface === 3) return 1;
   let k = Math.min(1.03, gripOf(here) / gripOf(water));
-  if (set) k *= compoundWet(set.compound, here) / compoundWet(set.compound, water);
+  if (set) k *= wetShare(set.compound, here) / wetShare(set.compound, water);
   if (surface === 1) k *= 1 - 0.28 * saturate(here / 0.3);
-  const film = saturate((here - Math.max(0.3, water)) / 0.7);
-  if (film > 0) {
-    const from = 60 - 18 * film - (set ? (set.compound.squirm ? 0 : 8) + 6 * set.wear[i] : 0);
-    k *= 1 - 0.35 * film * saturate((v - from) / 40);
-  }
-  return k;
+  const depth = saturate((here - 0.5) / 0.5), tread = set ? set.compound.squirm * (1 - set.wear[i]) : 0.5;
+  return k * (1 - 0.35 * depth * saturate((v - 40 - 70 * tread + 10 * depth) / 40));
 }
 
 // wet: the grip now as a share of the dry tyre's (mu is that share of t.mu; Race moves both with the weather).
@@ -89,11 +81,12 @@ function makeTire(t, wet = 1) {
   };
 }
 
+// The powers of the load below, as the exponential of a logarithm: a third of Math.pow's time, and each wheel needs two a step.
+const logLoad = (T, Fz) => Math.log(Math.max(Fz / T.refLoad, 0.05));
+
 // Peak friction coefficient at a vertical load: mu = mu_ref (Fz / Fz_ref)^-loadExp,
 // the degressive load sensitivity of a slick (grip force grows less than in proportion to load: Fy,max ~ Fz^(1-n)).
-function tireMu(T, Fz) {
-  return T.mu * Math.pow(Math.max(Fz, 0.05 * T.refLoad) / T.refLoad, -T.loadExp);
-}
+const tireMu = (T, Fz) => T.mu * Math.exp(-T.loadExp * logLoad(T, Fz));
 
 // Longitudinal peak over the lateral one while the tyre drives the car (kappa > 0), at Fz = the driven axle's mean load
 // per tyre (weight, weight transfer and aero: not the corner-to-corner split, so a fast corner's light inside wheel is
@@ -103,33 +96,34 @@ function tireMu(T, Fz) {
 // traction-limited launches, so the drive peak is calibrated there on its own (see params) and the cars are unchanged
 // in cornering, in braking and once the aero load is on the rear tyres.
 function driveRatio(T, Fz) {
-  const [a, b] = T.driveLoad;
-  return T.muDriveRatio + (T.muLongRatio - T.muDriveRatio) * Math.min(1, Math.max(0, (Fz - a) / (b - a)));
+  const a = T.driveLoad[0], b = T.driveLoad[1];
+  return T.muDriveRatio + (T.muLongRatio - T.muDriveRatio) * saturate((Fz - a) / (b - a));
 }
 
-// Drive force a driven wheel w can transmit now (N): its longitudinal peak on its surface, at the axle's mean load
-// per tyre (Car._autoDeploy and traction control).
-const driveLimit = (T, w, mean) => tireMu(T, w.load) * wheelSurface(w).mu * w.gripScale * (w.wetK ?? 1) * driveRatio(T, mean) * w.load;
+// The share of the front tyres' drive peak the controller of a motor on their axle uses: it keeps clear of wheelspin by itself.
+const MOTOR_GRIP = 0.9;
 
 // Peak-slip scale at a vertical load: the carcass and the longer patch of a loaded tyre reach their peak at larger
 // slip (cornering stiffness grows less than load).
-function slipLoadScale(T, Fz) {
-  return T.slipLoadExp ? Math.pow(Math.max(Fz, 0.05 * T.refLoad) / T.refLoad, T.slipLoadExp) : 1;
-}
+const slipLoadScale = (T, Fz) => Math.exp(T.slipLoadExp * logLoad(T, Fz));
 
-// Tyre forces for slip states (kappa = slip ratio, beta = tan(slip angle)) at load Fz.
-// Writes o.fx, o.fy (N, in the contact frame: + forward, + left), o.dfx (dFx/dkappa >= 0, for the implicit
-// wheel solver), o.rho (normalised combined slip, 1 = peak), o.lim (friction limit, N) and o.ratio (the longitudinal peak
-// over the lateral one in use: driveRatio() while the tyre drives the car, kappa > 0, muLongRatio while it brakes).
-// Fd: the axle's mean load per tyre for driveRatio (default Fz).
-function tireForce(T, kappa, beta, Fz, muScale, slipScale, o, Fd = Fz) {
-  const mu = tireMu(T, Fz) * muScale;
-  const Fm = mu * Fz;
-  const ls = slipLoadScale(T, Fz);
-  const kp = T.kPeak * slipScale * ls, bp = T.bPeak * slipScale * ls;
+// Past its peak slip the tread slides over the road, and rubber sliding fast heats at its face and holds less. The curve
+// alone keeps 88 % of the peak however fast that is; locked road tyres keep 60 to 75 % on a dry road (peak 1.2, locked 0.7
+// to 0.9: Lambourn and Wesley, SAE 2010-01-0054). So up to SLIDE_LOSS more goes, half of it at SLIDE_HALF (m/s), little of it
+// near the peak, where part of the patch still holds.
+const SLIDE_LOSS = 0.3, SLIDE_HALF = 15;
+
+// Tyre forces for slip states (kappa = slip ratio, beta = tan(slip angle)) under a load Fz with a peak friction mu and
+// the peak slip scaled by peak, the patch moving over the road at slide (m/s). Writes o.fx, o.fy (N, in the contact frame:
+// + forward, + left), o.dfx (dFx/dkappa >= 0, for the implicit wheel solver), o.rho (normalised combined slip, 1 = peak),
+// o.lim (friction limit, N) and o.ratio (the longitudinal peak over the lateral one in use: driveRatio() while the tyre
+// drives the car, kappa > 0, muLongRatio while it brakes). Fd: the axle's mean load per tyre for driveRatio.
+function tireForce(T, kappa, beta, Fz, mu, peak, slide, Fd, o) {
+  const kp = T.kPeak * peak, bp = T.bPeak * peak;
   const kn = kappa / kp, bn = beta / bp;
   const rho = Math.sqrt(kn * kn + bn * bn);
   const lr = o.ratio = kappa > 0 ? driveRatio(T, Fd) : T.muLongRatio;
+  const Fm = mu * Fz * (rho > 1 ? 1 - SLIDE_LOSS * (1 - 1 / rho) ** 2 * slide / (slide + SLIDE_HALF) : 1);
   o.lim = Fm * lr;
   if (rho < 1e-7) {
     o.fx = 0; o.fy = 0; o.rho = 0;
@@ -149,4 +143,4 @@ function tireForce(T, kappa, beta, Fz, muScale, slipScale, o, Fd = Fz) {
   return o;
 }
 
-export { SURFACE, wheelSurface, surfaceSink, wetRoadGrip, makeTire, tireMu, driveRatio, driveLimit, slipLoadScale, tireForce };
+export { MOTOR_GRIP, SURFACE, wheelSurface, surfaceSink, wetRoadGrip, makeTire, tireMu, driveRatio, slipLoadScale, tireForce };

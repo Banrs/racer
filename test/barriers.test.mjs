@@ -2,11 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SM } from '../src/render/static.js';
 import { CIRCUITS } from '../src/world/circuits/index.js';
-import { prepareCircuit } from '../src/world/track/surveyedroad.js';
-import { getTrack, BARRIER } from '../src/world/track/track.js';
+import { BARRIER } from '../src/world/track/track.js';
 import { Car } from '../src/sim/vehicle.js';
 import { makeCarParams, classParams, SIM_HZ } from '../src/sim/params.js';
 import { buildBarriers } from '../src/world/trackside/trackside.js';
+import { course } from './helpers.mjs';
 
 // Independently marked accesses in the current orthophotos, per side.
 const gates={
@@ -22,10 +22,37 @@ function inside(v,i,{x,z,dx,dz,kind}) {
   return at(v,i,x+t*dx,z+t*dz)<=pad*pad;
 }
 
+// Check the actual lower edges of the solid faces. A chord can pass
+// above a dip between posts even if both its ends intersect the surface.
+function checkFootings(road,mb,indices) {
+  const v=mb.f32, out={};
+  let front=0, rear=0;
+  for (let i=0;i<indices.length;i+=3) {
+    const m=mb.u8[indices[i]*32+31];
+    if (m!==SM.BARRIER && m!==SM.PIT && m!==SM.BELT) continue;
+    const back=m===SM.BELT ? 1.2 : 2.55;
+    const bottom=[];
+    for (let j=i;j<i+3;j++) {
+      const k=indices[j]*8;
+      if (v[k+6]<0 || v[k+6]>back) bottom.push(k);
+    }
+    if (bottom.length!==2) continue;
+    const [a,b]=bottom;
+    if (v[a+5]===v[b+5]) continue; // end cap
+    if (v[a+6]<0) front++; else rear++;
+    for (let j=0;j<=12;j++) {
+      const mix=k=>v[a+k]+(v[b+k]-v[a+k])*j/12;
+      const ground=road.sample(mix(0),mix(2),out).y;
+      if (mix(1)>ground) assert.fail('daylight under barrier at '+mix(0)+', '+mix(2));
+    }
+  }
+  assert.equal(front,rear);
+  return front;
+}
+
 for (const def of CIRCUITS) {
-  test(def.id+' matches the visible barriers and collision segments with no cross-gate connectors', async () => {
-    await prepareCircuit(def);
-    const track=getTrack(def.id), road=track.surveyRoad;
+  test(def.id+' barriers: what is seen is what is hit, gates are open, and the footings reach the ground', async () => {
+    const track=await course(def.id), road=track.surveyRoad;
     if (!road) {
       for (const side of [0,1]) assert.ok(track.barLink[side].every(b=>b===1));
       return;
@@ -37,11 +64,16 @@ for (const def of CIRCUITS) {
       assert.ok(!near.some(line=>inside([x,0,z],0,line)), 'open gate at '+i);
     }
     const seen=new Set(), walls=road.data.walls;
-    let total=0;
+    let total=0, footings=0;
     // Test triangle positions in metres, independently of mesh UVs,
     // phase of the posts and the lap coordinate nearest the corner.
-    buildBarriers(track,{add(mb, shadow, label) {
+    buildBarriers(track,{add(mb, shadow, label, lod) {
       if (label==='boards') return;
+      if (label==='barrier' && lod) {
+        const faces=checkFootings(road,mb,mb.idx.subarray(0,mb.icount));
+        assert.equal(faces,checkFootings(road,mb,lod.distant),'at reduced detail');
+        footings+=faces;
+      }
       const v=mb.f32, idx=mb.idx;
       for (let k=0; k<mb.icount; k+=3) {
         const a=idx[k]*8, b=idx[k+1]*8, c=idx[k+2]*8;
@@ -63,6 +95,7 @@ for (const def of CIRCUITS) {
         if (!ok) assert.fail(label+' crosses a gap at '+v[a]+', '+v[a+2]);
       }
     }});
+    assert.ok(footings>50,'missing footings');
     for (const {first,size,building} of road.runs) {
       for (let i=first; i<first+size-1; i++) {
         const k=i*2, x=walls[k], z=walls[k+1];
@@ -83,8 +116,7 @@ for (const def of CIRCUITS) {
 // between different types of wall. Steep, constant grades are legitimate.
 for (const def of CIRCUITS.filter(c=>gates[c.id])) {
   test(def.id+' barrier grades follow the verge and meet at shared ends', async () => {
-    await prepareCircuit(def);
-    const track=getTrack(def.id), road=track.surveyRoad, surface={}, ends=new Map();
+    const track=await course(def.id), road=track.surveyRoad, surface={}, ends=new Map();
     const { walls:v,wallBase:y }=road.data;
     assert.equal(y.length*2,v.length);
     let checked=0, grandstand=0;
@@ -143,49 +175,6 @@ for (const def of CIRCUITS.filter(c=>gates[c.id])) {
   });
 }
 
-// Check the actual lower edges of the solid faces. A chord can pass
-// above a dip between posts even if both its ends intersect the surface.
-function checkFootings(road,mb,indices) {
-  const v=mb.f32, out={};
-  let front=0, rear=0;
-  for (let i=0;i<indices.length;i+=3) {
-    const m=mb.u8[indices[i]*32+31];
-    if (m!==SM.BARRIER && m!==SM.PIT && m!==SM.BELT) continue;
-    const back=m===SM.BELT ? 1.2 : 2.55;
-    const bottom=[];
-    for (let j=i;j<i+3;j++) {
-      const k=indices[j]*8;
-      if (v[k+6]<0 || v[k+6]>back) bottom.push(k);
-    }
-    if (bottom.length!==2) continue;
-    const [a,b]=bottom;
-    if (v[a+5]===v[b+5]) continue; // end cap
-    if (v[a+6]<0) front++; else rear++;
-    for (let j=0;j<=12;j++) {
-      const mix=k=>v[a+k]+(v[b+k]-v[a+k])*j/12;
-      const ground=road.sample(mix(0),mix(2),out).y;
-      if (mix(1)>ground) assert.fail('daylight under barrier at '+mix(0)+', '+mix(2));
-    }
-  }
-  assert.equal(front,rear);
-  return front;
-}
-
-test('surveyed barriers remain seated on both sides at full and reduced detail',async()=>{
-  for (const def of CIRCUITS.filter(c=>gates[c.id])) {
-    await prepareCircuit(def);
-    const track=getTrack(def.id), road=track.surveyRoad;
-    let count=0;
-    buildBarriers(track,{add(mb,shadow,label,lod) {
-      if (label!=='barrier' || !lod) return;
-      const faces=checkFootings(road,mb,mb.idx.subarray(0,mb.icount));
-      assert.equal(faces,checkFootings(road,mb,lod.distant));
-      count+=faces;
-    }});
-    assert.ok(count>50,def.id+' missing footings');
-  }
-});
-
 // The speed kept 8 steps after a hit on a straight stretch of barrier, one car every 23 m along both sides.
 function glance(track, deg, speed) {
   const car = new Car(track, makeCarParams(classParams('lmh')), 0, []), a = deg*Math.PI/180, n = track.n, kept = [];
@@ -211,9 +200,9 @@ function glance(track, deg, speed) {
 
 test('a glancing hit keeps its speed wherever along a barrier it lands: no snag on the joints',async()=>{
   for (const id of ['spa','sarthe']) {
-    await prepareCircuit(CIRCUITS.find(c=>c.id===id));
+    const track=await course(id);
     for (const [deg,speed] of [[5,60],[15,50],[25,40]]) {
-      const hits=glance(getTrack(id),deg,speed), median=hits[hits.length>>1].k;
+      const hits=glance(track,deg,speed), median=hits[hits.length>>1].k;
       assert.ok(hits.length>100,id+' hits '+hits.length);
       const snagged=hits.filter(h=>h.k<.8*median).map(h=>`s ${h.s} side ${h.side} kept ${h.k.toFixed(2)}`);
       assert.deepEqual(snagged,[],`${id} at ${deg} degrees (median ${median.toFixed(2)})`);

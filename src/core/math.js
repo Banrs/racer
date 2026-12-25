@@ -15,6 +15,23 @@ const wrapAngle = (a) => { a = (a + PI) % TAU; if (a < 0) a += TAU; return a - P
 // Frame-rate independent exponential approach: moves `a` toward `b` with time constant ~1/rate.
 const damp = (a, b, rate, dt) => b + (a - b) * Math.exp(-rate * dt);
 
+// Critically damped follower: x'' = w^2 (T - x) + 2w (tv - x'), where T is the target (moving linearly from its last
+// value to `target` over this frame) and tv the rate the target is known to move at. On a steady ramp of rate v it
+// trails by 2 (v - tv) / w: with tv = 0 by a time of 2 / w, with the target's own rate not at all.
+// angle: wrap differences to +-pi.
+function track(s, target, tv, w, dt, angle = false) {
+  if (!(dt > 0)) return;
+  const T1 = angle ? s.T + wrapAngle(target - s.T) : target;
+  const sl = (T1 - s.T) / dt, c = 2 * (tv - sl) / w;
+  let h0 = s.x - (s.T + c);
+  if (angle) h0 = wrapAngle(h0);
+  const hv0 = s.v - sl, ex = Math.exp(-w * dt), k = (hv0 + w * h0) * dt;
+  s.x = T1 + c + (h0 + k) * ex; s.v = sl + (hv0 - w * k) * ex;
+  s.T = T1;
+  if (angle) { s.x = wrapAngle(s.x); s.T = wrapAngle(s.T); }
+}
+const spring = () => ({ x: 0, v: 0, T: 0 });
+
 const srgbToLinear = (s) => (s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4));
 // sRGB hex colour ('#rrggbb') to linear [r, g, b] in 0..1.
 function srgbHex(hex) {
@@ -193,4 +210,4 @@ function hash2(x, y) {
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
-export { PI, TAU, DEG, clamp, saturate, lerp, smoothstep, mod, wrapAngle, damp, srgbToLinear, srgbHex, boxSmooth, v3, quat, m4, frustumPlanes, sphereInFrustum, aabbInFrustum, mulberry32, hash2 };
+export { PI, TAU, DEG, clamp, saturate, lerp, smoothstep, mod, wrapAngle, damp, spring, track, srgbToLinear, srgbHex, boxSmooth, v3, quat, m4, frustumPlanes, sphereInFrustum, aabbInFrustum, mulberry32, hash2 };

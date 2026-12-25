@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CarCamera } from '../src/game/camera.js';
+import { mountsClear } from './helpers.mjs';
 import { buildRB17Car } from '../src/world/cars/rb17.js';
 import { ZONE } from '../src/world/carslot.js';
 import { makeCarParams } from '../src/sim/params.js';
@@ -342,6 +343,10 @@ test('the driving camera uses the fitted RB17 eye without a second seat lift', (
   const { rig } = new CarCamera(car.anchors, car.dims, car.class);
   assert.deepEqual(rig.cockpit, car.anchors.driverEye);
   assert.equal(rig.cockpitPitch, car.anchors.cockpitPitch);
+});
+
+test('the cameras bolted to the RB17 stand clear of its bodywork', () => {
+  for (const [view, gap] of mountsClear(car)) assert.ok(gap > .05, `${view}: ${mm(gap)} mm`);
 });
 
 test('the display and all 15 shift lights map to the rotating controls', () => {

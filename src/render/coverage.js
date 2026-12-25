@@ -4,6 +4,7 @@
 import { gpu, buffer, bindGroup, computePassPipeline } from '../gpu/device.js';
 import { WGSL_VIEW } from './common.js';
 import { LOD_COUNT, PACK_LOD } from './carlod.js';
+import { WGSL_TYRE } from './tyreshape.js';
 
 // Scratch indices are only useful for the nearest full-resolution bodies.
 // Bound the extra allocation regardless of car asset size or field mix.
@@ -38,13 +39,13 @@ fn covers(a: vec4f, b: vec4f, c: vec4f, lm: f32, hm: f32, pad: f32) -> bool {
   return all(edge >= -pads) || all(edge <= pads);
 }`;
 
-// Car bodies (filterMain: the car's pose rows in rows) and wheels (filterWheel: each wheel's matrix and contact patch
+// Car bodies (filterMain: the car's pose rows in rows) and wheels (filterWheel: each wheel's matrix and its tyre's load
 // in rows, wheelBuf), compacted into one indirect draw each.
 const FILTER = /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COVER}
 struct Draw { indices: atomic<u32>, instances: u32, start: u32, base: i32, first: u32 }
-struct WheelU { base: u32, tyre: u32, pad0: u32, pad1: u32 }
+struct WheelU { base: u32, pad0: u32, pad1: u32, pad2: u32 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<storage, read> vertex: array<vec4f>;   // 32-byte vertices: first vec4 holds position.xyz
 @group(0) @binding(2) var<storage, read> source: array<u32>;
@@ -57,14 +58,7 @@ fn clip(x: vec4f, y: vec4f, z: vec4f, p: vec3f) -> vec4f {
   let world = vec3f(dot(x.xyz, p) + x.w, dot(y.xyz, p) + y.w, dot(z.xyz, p) + z.w);
   return view.viewProj * vec4f(world, 1.0);
 }
-fn tyrePos(p: vec3f, plane: vec4f, tyre: bool) -> vec3f {
-  if (!tyre) { return p; }
-  let up = plane.xyz;
-  let h = dot(p, up) + plane.w;
-  if (h >= 0.002) { return p; }
-  let t = max(0.0, (h + 0.002) * 250.0);
-  return p + up * (0.002 * t * t - h);
-}
+${WGSL_TYRE}
 var<workgroup> count: atomic<u32>;
 var<workgroup> base: u32;
 // Appends the kept triangles to dest with one reservation per workgroup (called from uniform control flow).
@@ -100,13 +94,12 @@ fn filterWheel(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocat
   let j = gid.x * 3u;
   var keep = false; var tri = vec3u(0);
   let m = (wu.base + draw.first) * 12u;
-  let r0 = rows[m]; let r1 = rows[m + 1u]; let r2 = rows[m + 2u]; let plane = rows[m + 10u];
+  let r0 = rows[m]; let r1 = rows[m + 1u]; let r2 = rows[m + 2u]; let load = rows[m + 8u]; let plane = rows[m + 10u];
   if (j + 2u < arrayLength(&source)) {
     tri = vec3u(source[j], source[j + 1u], source[j + 2u]);
-    let tyre = wu.tyre > 0u;
-    let a = tyrePos(vertex[tri.x * 2u].xyz, plane, tyre);
-    let b = tyrePos(vertex[tri.y * 2u].xyz, plane, tyre);
-    let c = tyrePos(vertex[tri.z * 2u].xyz, plane, tyre);
+    let a = tyreShape(vertex[tri.x * 2u].xyz, plane, load);
+    let b = tyreShape(vertex[tri.y * 2u].xyz, plane, load);
+    let c = tyreShape(vertex[tri.z * 2u].xyz, plane, load);
     keep = covers(clip(r0, r1, r2, a), clip(r0, r1, r2, b), clip(r0, r1, r2, c), 0.52, 0.48, 0.02);
   }
   emit(keep, tri, lid);
@@ -238,7 +231,7 @@ class CarCoverage {
   }
 }
 
-// Wheel meshes are rigid per wheel instance (wheel matrix + contact patch in wheelBuf); the same pixel-centre
+// Wheel meshes take their shape per wheel instance (wheel matrix + tyre load in wheelBuf); the same pixel-centre
 // filter removes their subpixel triangles (most of a 47k-triangle RB17 wheel at distance).
 const WHEEL_LIMIT = 48, WHEEL_MIN_INDEX = 30000;
 class WheelCoverage {
@@ -272,7 +265,6 @@ class WheelCoverage {
         const mesh = lm[part];
         if (!mesh?.coverable || mesh.indexCount < WHEEL_MIN_INDEX) continue;
         const axle = part === 2 ? 1 : 0;
-        const tyre = this.cars.models[mi]?.dims?.tyreContact ? 1 : 0;
         for (let i = runs[r + 1]; i < runs[r + 1] + runs[r + 2] && slot < WHEEL_LIMIT; i++) {
           if (i === this.cars.cabinCar) continue;
           for (let side = 0; side < 2 && slot < WHEEL_LIMIT; side++) {
@@ -285,10 +277,9 @@ class WheelCoverage {
             this.frame[axle][i * 2 + side] = target;
             this.args[4] = i * 2 + side;
             gpu.device.queue.writeBuffer(target.draw, 0, this.args);
-            const key = axle * 2 + tyre;
-            if (target.key !== key) {
-              target.key = key;
-              this.uni[0] = axle * 2 * count; this.uni[1] = tyre; this.uni[2] = 0; this.uni[3] = 0;
+            if (target.key !== axle) {
+              target.key = axle;
+              this.uni[0] = axle * 2 * count;
               gpu.device.queue.writeBuffer(target.wu, 0, this.uni);
             }
             if (target.mesh !== mesh) {

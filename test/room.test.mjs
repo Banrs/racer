@@ -9,7 +9,7 @@ import { PROTOCOL, KIND, decode, encodeJSON, encodeCarMsg } from '../src/net/pro
 import { POS, VEL, S, makeRecord, readCar } from '../src/net/carstate.js';
 import { Race } from '../src/sim/race.js';
 import { SURFACE } from '../src/sim/tire.js';
-import { course } from './helpers.mjs';
+import { course, recorder, said } from './helpers.mjs';
 
 const track = await course('arvenne'), L = track.length;
 
@@ -20,8 +20,6 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (what, ok, ms = 3000) => {
   for (const t0 = Date.now(); !ok();) { if (Date.now() - t0 > ms) throw new Error('timed out waiting for ' + what); await sleep(10); }
 };
-const recorder = () => { const got = []; return { got, send(b) { got.push(decode(b)); }, close() {}, buffered: 0 }; };
-const said = (sock, type) => sock.got.filter((m) => m?.kind === KIND.JSON && m.msg.type === type).map((m) => m.msg);
 const handovers = (sock) => said(sock, 'handover').map((m) => m.to);
 
 // A room whose race has begun, its ticks left to the test: `drivers` people (the first plays on the host machine),
@@ -282,7 +280,7 @@ test('a name keeps its letters’ marks; nothing that could upset the lobby gets
 });
 
 // A raw connection to the race server: what it reads back (rx) and whether it is closed. A stubborn one keeps its own
-// side open when the server closes the other. (shut: the test is over)
+// side open when the server closes the other; first: bytes in the same packet as the upgrade. (shut: the test is over)
 const frame = (op, fin, body) => {
   const mask = Buffer.from([9, 8, 7, 6]), m = Buffer.from(body), n = m.length;
   for (let i = 0; i < n; i++) m[i] ^= mask[i & 3];
@@ -292,35 +290,44 @@ const frame = (op, fin, body) => {
 const say = (msg) => frame(2, true, encodeJSON(msg));
 const hello = (name, more) => say({ type: 'hello', protocol: PROTOCOL, name, ...more });
 const raw = [];
-async function connect(server, stubborn = false) {
+async function connect(server, { stubborn = false, path = '/net', first = '' } = {}) {
   const s = net.connect({ port: server.port, host: '127.0.0.1', allowHalfOpen: stubborn }), c = { s, closed: false, rx: Buffer.alloc(0) };
   raw.push(s);
   s.on('data', (d) => { c.rx = Buffer.concat([c.rx, d]); });
   s.on('close', () => { c.closed = true; });
   s.on('error', () => {});
-  s.write('GET /net HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n');
+  s.write(Buffer.concat([Buffer.from(`GET ${path} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`), Buffer.from(first)]));
   await until('the handshake', () => c.rx.includes('\r\n\r\n') || c.closed);
   return c;
 }
 const shut = (server) => { for (const s of raw.splice(0)) s.destroy(); return server.close(); };
 const times = (buf, text) => buf.toString('latin1').split(text).length - 1;
 
-test('the WebSocket server drops a peer that sends one message in frames without end', async () => {
+test('the WebSocket server reads a message in pieces, and drops a peer that breaks the protocol or never ends one', async () => {
   const server = await startServer({ port: 0, bind: '127.0.0.1', quiet: true });
   try {
-    // a hello cut into twenty frames is still a hello
-    const whole = Buffer.from(encodeJSON({ type: 'hello', protocol: PROTOCOL, name: 'Pieces' }));
-    const ok = await connect(server), n = Math.ceil(whole.length / 20);
-    for (let i = 0; i < 20; i++) ok.s.write(frame(i ? 0 : 2, i === 19, whole.subarray(i * n, (i + 1) * n)));
-    await until('the welcome', () => ok.rx.includes('welcome'));
-    assert.equal(server.room.players.find((p) => p.greeted)?.name, 'Pieces');
-    // empty frames of a message that never ends: each would be kept until its last
-    const flood = await connect(server);
-    assert.equal(server.room.players.length, 2);
-    flood.s.write(frame(2, false, []));
-    flood.s.write(Buffer.concat(Array.from({ length: 2000 }, () => frame(0, false, []))));
-    await until('the endless message to drop the connection', () => flood.closed);
-    await until('its player to leave the room', () => server.room.players.length === 1);
+    // an upgrade to an address that is none is refused; a hello in the same packet as the upgrade counts
+    const lost = await connect(server, { path: '/net%ZZ' });
+    await until('the refusal', () => lost.closed);
+    const c = await connect(server, { first: hello('Early') });
+    await until('the welcome', () => c.rx.includes('welcome'));
+    // a hello in three frames with a ping between, one with a 16-bit length, dribbled seven bytes at a time
+    const whole = Buffer.from(encodeJSON({ type: 'hello', protocol: PROTOCOL, name: 'N'.repeat(300) }));
+    const pieces = Buffer.concat([frame(2, false, whole.subarray(0, 20)), frame(9, true, 'hi'), frame(0, false, whole.subarray(20, 220)), frame(0, true, whole.subarray(220))]);
+    const slow = await connect(server);
+    for (let i = 0; i < pieces.length; i += 7) slow.s.write(pieces.subarray(i, i + 7));
+    await until('the welcome', () => slow.rx.includes('welcome'));
+    assert.ok(slow.rx.includes(Buffer.from('\x8a\x02hi', 'latin1')), 'the ping is answered');
+    assert.deepEqual(server.room.players.map((p) => p.name), ['Early', 'N'.repeat(18)]);
+    // a frame without a mask, one over the 64 KB limit, and a message in empty frames that never ends (each would be kept until its last)
+    const ping = encodeJSON({ type: 'ping', t: 1 });
+    for (const [what, bytes] of [['unmasked', Buffer.concat([Buffer.from([0x82, ping.length]), ping])], ['oversize', Buffer.from([0x82, 0x80 | 127, 0, 0, 0, 0, 0, 1, 0, 1])],
+      ['endless', Buffer.concat([frame(2, false, []), ...Array.from({ length: 2000 }, () => frame(0, false, []))])]]) {
+      const bad = await connect(server);
+      bad.s.write(bytes);
+      await until(`the ${what} message to drop the connection`, () => bad.closed);
+    }
+    await until('their players to leave the room', () => server.room.players.length === 2);
   } finally { await shut(server); }
 });
 
@@ -375,7 +382,7 @@ test('a peer turned away is not listened to again, and one that never says hello
   const server = await startServer({ port: 0, bind: '127.0.0.1', quiet: true }), logs = [];
   server.room.log = (line) => logs.push(line);
   try {
-    const other = await connect(server, true), silent = await connect(server), player = await connect(server), refusals = () => times(other.rx, '"type":"error"');
+    const other = await connect(server, { stubborn: true }), silent = await connect(server), player = await connect(server), refusals = () => times(other.rx, '"type":"error"');
     player.s.write(hello('Player'));
     const again = Buffer.concat(Array.from({ length: 1000 }, () => hello('Other', { protocol: PROTOCOL + 1 })));
     other.s.write(again);

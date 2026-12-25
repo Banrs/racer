@@ -16,7 +16,6 @@ import cv2
 from scipy import ndimage as ndi
 from scipy.spatial import cKDTree
 
-from sources import SURVEY
 from stations import transform
 from alignment import SURVEY as PAIRS
 from orthophoto import sample

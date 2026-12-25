@@ -57,14 +57,18 @@ fn aoTap(spf: vec2f, mip: i32, mScale: f32, invMScale: f32, mdim: vec2i,
          center: vec4f, z0: f32, Pxy: vec2f, r3sq: f32, invR3: f32, V: vec3f) -> f32 {
   let full = view.size.xy;
   if (spf.x < 0.0 || spf.y < 0.0 || spf.x >= full.x || spf.y >= full.y) { return -1.0; }
-  let mp = clamp(vec2i(spf * invMScale), vec2i(0), mdim - 1);
+  // A texel holds the depth of its first pixel, or in the levels above of one near its middle: half a pixel short of that
+  // middle on average. So the nearest texel is taken from there, and its depth put back there. Taken for the middle itself,
+  // taps to the right and below met the pixel's own depth or a neighbour's in the wrong place, and every ceiling and
+  // every wall on the left stood a third darker than a wall on the right, and grainy.
+  let mp = clamp(vec2i((spf + 1.0) * invMScale), vec2i(0), mdim - 1);
   let zs = textureLoad(zPyr, mp, mip).r;
   if (zs >= 5.5e4) { return -1.0; }
   let dz = z0 - zs;
   let dz2 = dz * dz;
   if (dz2 >= r3sq) { return -1.0; }
-  let dx = ((f32(mp.x) + 0.5) * mScale - center.x) * center.z * zs - Pxy.x;
-  let dy = (center.y - (f32(mp.y) + 0.5) * mScale) * center.w * zs - Pxy.y;
+  let dx = ((f32(mp.x) + 0.5) * mScale - 0.5 - center.x) * center.z * zs - Pxy.x;
+  let dy = (center.y - (f32(mp.y) + 0.5) * mScale + 0.5) * center.w * zs - Pxy.y;
   let dl2 = dx * dx + dy * dy + dz2;
   if (dl2 >= r3sq) { return -1.0; }
   let c = (dx * V.x + dy * V.y + dz * V.z) * inverseSqrt(max(dl2, 1e-8));

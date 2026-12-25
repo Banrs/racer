@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { chromium } from 'playwright';
+import { openGame } from './gamepage.mjs';
 
 const [file = 'Alpenglow.html', dir] = process.argv.slice(2);
 const sizes = [[1920, 1080], [1440, 900], [1280, 800], [1024, 768], [768, 1024], [667, 375], [1366, 768], [1024, 576], [844, 390], [390, 844], [320, 568], [1280, 720]];
@@ -31,7 +31,7 @@ function menuCheck({ which, paths }) {
     if (host.scrollWidth > host.clientWidth + 1) problem('Horizontal overflow');
     if (host.querySelector('.ag-model-credits') && !path.includes('Credits')) problem('Credits visible');
     if (path.includes('Credits')) {
-      for (const expected of ['OpenStreetMap', 'IGN', 'GeoBasis', 'Cars & drivers']) {
+      for (const expected of ['OpenStreetMap', 'IGN', 'GeoBasis', 'Cars, drivers & surfaces']) {
         if (!host.textContent.includes(expected)) problem('Missing ' + expected);
       }
     }
@@ -165,32 +165,23 @@ async function mouseCheck(page) {
   return before.length;
 }
 
-const browser = await chromium.launch({ channel: 'chrome', args: ['--enable-unsafe-webgpu', '--ignore-gpu-blocklist'] });
+// Every step the loading screen shows.
+function watchLoading() {
+  window.steps = [];
+  const observe = () => {
+    const screen = document.querySelector('.ag-boot.on');
+    if (!screen) return;
+    const circuit = screen.querySelector('h1').textContent;
+    const p = parseInt(screen.querySelector('[data-r=bootPct]').textContent, 10);
+    const map = !!screen.querySelector('.ap-trace');
+    if (window.steps.at(-1)?.p !== p) window.steps.push({ circuit, p, map });
+  };
+  new MutationObserver(observe).observe(document, { childList: true, subtree: true });
+}
+
+const { browser, page, errors } = await openGame({ file, page: { reducedMotion: 'reduce' }, scripts: [[watchLoading]],
+  settings: { quality: 'high', circuit: 'sarthe', car: 'redbull_rb17', weather: 'storm', timeOfDay: 'night' } });
 try {
-  const page = await browser.newPage({ reducedMotion: 'reduce' });
-  const errors = [], url = 'http://127.0.0.1:8756/';
-  page.on('pageerror', e => errors.push(e.message));
-  page.on('console', e => { if (e.type() === 'error') errors.push(e.text()); });
-  await page.route('**/*', r => r.request().url() === url
-    ? r.fulfill({ path: file, contentType: 'text/html' }) : r.fulfill({ status: 204 }));
-  await page.addInitScript(() => localStorage.setItem('alpenglow.settings.v1', JSON.stringify({
-    quality: 'high', circuit: 'sarthe', car: 'redbull_rb17', hdr: false, weather: 'storm', timeOfDay: 'night',
-  })));
-  await page.addInitScript(() => {
-    window.steps = [];
-    const observe = () => {
-      const screen = document.querySelector('.ag-boot.on');
-      if (!screen) return;
-      const circuit = screen.querySelector('h1').textContent;
-      const p = parseInt(screen.querySelector('[data-r=bootPct]').textContent, 10);
-      const map = !!screen.querySelector('.bt-trace');
-      if (window.steps.at(-1)?.p !== p) window.steps.push({ circuit, p, map });
-    };
-    new MutationObserver(observe).observe(document, { childList: true, subtree: true });
-  });
-  await page.goto(url);
-  await page.waitForFunction(() => window.__ag?.ready || document.querySelector('.ag-error.on'), null, { timeout: 120000 });
-  if (await page.$('.ag-error.on')) throw Error(await page.textContent('.ag-error'));
   await page.evaluate(async () => { window.__ag.paused = true; await document.fonts.ready; });
   let checks = 0, maxMove = 0;
   const header = page.locator('.ag-title .ag-menu'), screen = page.locator('.ag');
@@ -225,7 +216,7 @@ try {
   assert.equal(await page.evaluate(() => window.__ag.world ?? null), null, 'The title holds a circuit');
   await choose('Singleplayer');
   await choose('Circuit');
-  const original = await page.locator('.ap-plan .ap-outline').getAttribute('d');
+  const original = await page.locator('.ap-course .ap-outline').getAttribute('d');
   // the track selector: a screen of its own, which only shows until Select, and then goes back to the page it came from
   const item = name => page.locator('.br-item').filter({ hasText: name });
   await item('Spa').click();
@@ -240,7 +231,7 @@ try {
   await page.locator('.br-go').click();
   assert.equal(await page.evaluate(() => window.__ag.world ?? null), null, 'Selecting a circuit built it');
   assert.equal(await header.getAttribute('data-page'), 'single');
-  assert.notEqual(await page.locator('.ap-plan .ap-outline').getAttribute('d'), original);
+  assert.notEqual(await page.locator('.ap-course .ap-outline').getAttribute('d'), original);
   assert.equal(await page.locator('.ap-course b').textContent(), spa);
   await page.keyboard.press('Escape');
   await choose('Garage');
@@ -279,9 +270,9 @@ try {
       assert.ok(movement < .05, [which, width, height, movement].join(' '));
       if (which === 'title') assert.ok(await page.evaluate(() => {
         window.__ag.ui.message('No race server found: enter an address or host a race', 'warn', 1);
-        const toast = document.querySelector('[data-r=toast]');
-        return toast.scrollWidth <= toast.clientWidth + 1;
-      }), 'Clipped toast at ' + width + 'x' + height);
+        const banner = document.querySelector('[data-r=msg]');
+        return banner.scrollWidth <= banner.clientWidth + 1;
+      }), 'Clipped banner at ' + width + 'x' + height);
     }
   }
   console.log(checks + ' menu focus checks, maximum movement ' + maxMove + ' px');

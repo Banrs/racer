@@ -6,7 +6,7 @@ import { Weather } from '../src/sim/weather.js';
 import { Car, makeRenderState } from '../src/sim/vehicle.js';
 import { buildRB17Car } from '../src/world/cars/rb17.js';
 import { ZONE } from '../src/world/carslot.js';
-import { buildCarLods } from '../src/render/carlod.js';
+import { buildCarLods } from '../tools/bake/lods.mjs';
 
 test('rebuilding the forebody preserves the headlamp housings and lenses', () => {
   const first = buildRB17Car({ sections: ['forebody'] });

@@ -12,7 +12,7 @@
 // closed), scores nothing. Drivers' and teams' tables are worked out from the rounds' finishing orders: a saved season
 // holds those, and the grid qualified for the round to come.
 //
-// Plain data and pure functions; only loadSeason / saveSeason / clearSeason touch storage.
+// Plain data and pure functions; only loadSeason / saveSeason / clearSeason touch storage, which holds what they wrote.
 import { clamp, mulberry32 } from '../core/math.js';
 import { loadJSON, saveJSON } from '../core/store.js';
 import { TEAMS, DRIVERS } from './teams.js';
@@ -35,30 +35,18 @@ const CALENDAR = [
 const newSeason = ({ car, difficulty = 0.62, cars = 20, seed = (Math.random() * 0x7fffffff) | 0 }) =>
   ({ v: 1, seed: seed >>> 0, car, difficulty, cars: clamp(Math.round(cars), MIN_CARS, DRIVERS.length), rounds: [] });
 
-// A whole field in some order: every driver id of n cars, once.
-const wholeField = (order, n) => Array.isArray(order) && order.length === n && new Set(order).size === n && order.every((id) => Number.isInteger(id) && id >= 0 && id < n);
-
-// A saved season as far as it can be trusted: null unless every round is a whole finishing order of its field. A
-// qualified grid is kept only if it is a whole field and for the round to come.
-function sanitizeSeason(s) {
-  if (!s || typeof s !== 'object' || s.v !== 1 || typeof s.car !== 'string' || !Array.isArray(s.rounds) || s.rounds.length > CALENDAR.length) return null;
-  const n = Math.round(s.cars);
-  if (!(n >= MIN_CARS && n <= DRIVERS.length) || !(s.seed >= 0) || !(s.difficulty > 0 && s.difficulty <= 1)) return null;
-  const whole = (r) => r && wholeField(r.order, n)
-    && Array.isArray(r.dsq) && r.dsq.every((id) => r.order.includes(id)) && (r.fl === -1 || r.order.includes(r.fl))
-    && (r.nc === undefined || (Array.isArray(r.nc) && r.nc.every((id) => r.order.includes(id))));
-  if (!s.rounds.every(whole)) return null;
-  const out = { v: 1, seed: s.seed >>> 0, car: s.car, difficulty: s.difficulty, cars: n, rounds: s.rounds.map((r) => ({ order: r.order.slice(), dsq: r.dsq.slice(), nc: (r.nc || []).slice(), fl: r.fl })) };
-  if (s.grid && s.grid.index === out.rounds.length && wholeField(s.grid.order, n)) out.grid = { index: s.grid.index, order: s.grid.order.slice() };
-  return out;
+// The saved season, or null. (A round saved before cars could go unclassified has no nc.)
+function loadSeason() {
+  const s = loadJSON(SEASON_KEY);
+  s?.rounds.forEach((r) => { r.nc ??= []; });
+  return s;
 }
-const loadSeason = () => sanitizeSeason(loadJSON(SEASON_KEY));
 const saveSeason = (s) => saveJSON(SEASON_KEY, s);
 const clearSeason = () => saveJSON(SEASON_KEY, null);
 
 const seasonOver = (s) => s.rounds.length >= CALENDAR.length;
-// a driver who scores nothing in a round: disqualified, or not classified (nc; a round saved before it has none)
-const scoreless = (round, id) => round.dsq.includes(id) || !!round.nc?.includes(id);
+// a driver who scores nothing in a round: disqualified, or not classified (nc)
+const scoreless = (round, id) => round.dsq.includes(id) || round.nc.includes(id);
 
 // The next round to race: its place in the calendar, the race's seed, the rivals in the order of their pace on the
 // day (driver ids, quickest first: what qualifying works their laps out from) and the grid (driver ids, pole first)
@@ -70,17 +58,12 @@ function nextRound(s) {
   const n = s.cars, pace = mulberry32(s.seed), form = mulberry32((s.seed ^ Math.imul(index + 1, 0x9e3779b1)) >>> 0);
   const score = Array.from({ length: n }, () => pace() + 0.3 * (form() - 0.5));
   const rivals = score.map((_, id) => id).slice(1).sort((a, b) => score[b] - score[a]);
-  const qualified = s.grid?.index === index && wholeField(s.grid.order, n);
+  const qualified = s.grid?.index === index;
   const order = qualified ? s.grid.order.slice() : [...rivals, 0];
   return { index, ...CALENDAR[index], seed: (s.seed + Math.imul(index + 1, 7919)) >>> 0, rivals, order, playerSlot: order.indexOf(0), qualified };
 }
-// Enters a qualifying session's grid (driver ids, pole first) for the round to come (in place). False, and nothing
-// changes, unless it is a whole field and the season has a round left.
-function setGrid(s, order) {
-  if (seasonOver(s) || !wholeField(order, s.cars)) return false;
-  s.grid = { index: s.rounds.length, order: order.slice() };
-  return true;
-}
+// Enters a qualifying session's grid (driver ids, pole first) for the round to come (in place).
+function setGrid(s, order) { s.grid = { index: s.rounds.length, order: order.slice() }; }
 
 // The points a round paid: Map of driver id to points.
 function roundPoints(round) {
@@ -99,7 +82,6 @@ function roundPoints(round) {
 // name, place, points, fastest, over }.
 function recordRound(s, classification) {
   const index = s.rounds.length;
-  if (index >= CALENDAR.length) return null;
   const rows = classification.slice().sort((a, b) => a.place - b.place);
   const dsq = rows.filter((r) => r.dsq).map((r) => r.id), nc = rows.filter((r) => r.nc && !r.dsq).map((r) => r.id);
   // (the fastest lap's point goes to a classified top-ten finisher only)
@@ -111,7 +93,7 @@ function recordRound(s, classification) {
   const round = { order: rows.map((r) => r.id), dsq, nc, fl };
   s.rounds.push(round);
   delete s.grid;
-  return { index, name: CALENDAR[index].name, place: round.order.indexOf(0) + 1, points: roundPoints(round).get(0) || 0, fastest: fl === 0, over: seasonOver(s) };
+  return { index, name: CALENDAR[index].name, place: round.order.indexOf(0) + 1, points: roundPoints(round).get(0), fastest: fl === 0, over: seasonOver(s) };
 }
 
 // The tables after the rounds raced so far: drivers [{ id, name, team (index), points, wins, results (places,
@@ -150,4 +132,4 @@ function seasonSummary(s) {
   return { place: me.place, points: me.points, wins: me.wins, car: s.car, difficulty: s.difficulty };
 }
 
-export { POINTS, LAST_LIGHT, CALENDAR, newSeason, sanitizeSeason, loadSeason, saveSeason, clearSeason, seasonOver, nextRound, setGrid, roundPoints, recordRound, standings, seasonSummary };
+export { POINTS, LAST_LIGHT, CALENDAR, newSeason, loadSeason, saveSeason, clearSeason, seasonOver, nextRound, setGrid, roundPoints, recordRound, standings, seasonSummary };

@@ -29,7 +29,7 @@ All parts use the car frame `[s aft, w right, h up]`, in metres or, where a file
 
 | File | Contents |
 | --- | --- |
-| [arete.js](../src/world/cars/arete.js) | `ARETE_META`, and `buildAreteCar()`, which puts the car together |
+| [arete.js](../src/world/cars/arete.js) | `buildAreteCar()`, which puts the car together for `tools/bake.mjs`; `ARETE_META` is in [coded.js](../src/world/cars/coded.js) |
 | `form.js` | the form: the lines of nose, doors, tail, front face and canopy, and the sheets through them |
 | `cuts.js` | cut lines on a sheet, and the panels between them |
 | `body.js` | the panels of the skin and how their edges are rolled |

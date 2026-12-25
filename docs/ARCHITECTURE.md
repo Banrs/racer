@@ -3,9 +3,9 @@
 Read this before changing something you do not know yet. It says what runs in which order, who owns what, and which
 odd-looking code is there on purpose. The code is the truth: when this file and the code differ, fix this file.
 
-Other guides, not repeated here: [lighting, rain and water](LIGHTING.md), [wet-weather checks](RENDER_AUDIT.md),
-[performance](PERFORMANCE.md), [multiplayer](MULTIPLAYER.md), [the RB17 model](RB17.md), [the Arête GT3](ARETE.md),
-[circuit reconstruction](../tools/reconstruction/README.md) and the [README](../README.md) for play and tools.
+Other guides, not repeated here: [lighting, rain and water](LIGHTING.md), [performance](PERFORMANCE.md),
+[multiplayer](MULTIPLAYER.md), [the RB17 model](RB17.md), [the Arête GT3](ARETE.md), [the tools](../tools/README.md),
+[circuit reconstruction](../tools/reconstruction/README.md) and the [README](../README.md) for play.
 
 ## 1. The project
 
@@ -14,31 +14,37 @@ Alpenglow is a WebGPU racing game in plain ES modules, without a framework or a 
 The same file carries the race server.
 
 ```sh
-npm run build                                # src/ -> Alpenglow.html
-npm run check                                # fails if Alpenglow.html is out of date
+npm run build                                # stale models -> src/assets/, src/ -> Alpenglow.html
+npm run check                                # fails if a model's asset or Alpenglow.html is out of date
+node tools/bake.mjs                          # the first half of the build: cars and driver (up to 2 minutes)
 npm test                                     # node --test: races in Node, GPU classes on mock devices, no browser
 node tools/build.mjs --split <dir>           # split build
 npm run serve                                # race server on http://localhost:8642
 ```
 
-- **Bundle.** Each module becomes a function in a registry. Runs of modules are deflated into blocks by reader: `core`
-  (page, car worker, server), `car` (page, worker), `shared` (page, server), `client` (page). Blocks and assets are
+- **Bundle.** Each module becomes a function in a registry. Runs of modules are deflated into blocks by reader: `shared`
+  (page, server) and `client` (page). Blocks and assets are
   printable base-85 text. The assets are compressed already, so the build does not deflate them again.
 - **Version.** The page shows when it was built, as day/month/year/hour/minute, while loading and in the menus. A build that
   changes nothing keeps the old date, `--check` ignores it, and `--date` gives two builds the same one.
 - **Module rules.** Imports are single lines at column 0 with named imports. A module has at most one `export { … };`,
   as its last line. No top-level `await` and no `import.meta`. The build rejects anything else. `src/core/assets.js`
-  and `src/core/worker.js` are the exceptions: the page gets generated replacements.
+  is the exception: the page gets a generated replacement.
 - **Assets.** `assetBytes('name.bin')` reads a file of `src/assets/`. The build embeds only files that a module names in
   quotes, so a computed name is not found. In the single file each asset can be read once; its reader keeps the result.
+- **Baked models.** What is the same at every start is worked out once, by `tools/bake.mjs`: it runs the generators of the cars
+  drawn in code and of the driver's figure, reads the scanned cars (`tools/cars/`), and writes one asset each. `stamps.json` in
+  `tools/bake/` holds a hash of each model's sources (a generator or scan and all that it and the tool import), so a change
+  to any of them, even to a comment, asks for a new bake; the build does it. The page has no generator in it: nothing that
+  `main.js` reaches may import one. A new number per car goes in the generator's model; `bake.mjs` keeps every key it does not know.
 - **Split build.** `--split <dir>` writes a small `index.html` and `assets/NAME.txt` beside it. It is single-player, needs
   a web server, and does not go with `--check`.
 - **Browser checks** need Playwright and Chrome: `tools/smoke.mjs`, `screens.mjs`, `menucheck.mjs`, `lenscheck.mjs`,
   `glasscheck.mjs`, `spraycheck.mjs`, `graphicsbench.mjs`. CI runs `check` and `test`; smoke and screens start by hand.
 - **Developer hooks.** On localhost `window.__ag` is the `app` object, with free camera, contact sheets, GPU timing,
-  `devRace` and `tick` from `src/devhooks.js`.
+  `devRace` and `tick` from `src/devhooks.js`. For a capture set `renderer.post.tweak.rateUp` and `rateDown` to 500: the exposure settles at once.
 
-No Node test runs `main.js`, `input.js` or `trees.js` (some only read their text), and none compiles WGSL. After a change to a shader or to the
+No Node test runs `main.js`, `input.js` or `trees.js`, and none compiles WGSL. After a change to a shader or to the
 main loop, run the game.
 
 ## 2. Map of `src/`
@@ -47,30 +53,30 @@ main loop, run the game.
 | --- | --- |
 | `main.js` | Boot, worlds, the frame loop, weather to sky, the audio feed, game flow |
 | `devhooks.js`, `index.html` | Localhost hooks; the page shell, CSS variables and pre-boot screen |
-| `core/` | Maths, base-85 and inflate, assets, storage (`store.js`), sun path (`sun.js`), worker script |
+| `core/` | Maths, base-85 and inflate, assets, storage (`store.js`), sun path (`sun.js`), long work in pieces (`pieces.js`), the reader of baked meshes (`mesh.js`) |
 | `gpu/device.js` | Device, limits, cached shaders, pipelines and samplers, pass helpers, allocation scope |
-| `sim/` | Race and rules (`race.js`), car physics (`vehicle.js`, `tire.js`, `params.js`), aids, rivals (`ai.js`), racing line, tyres, weather |
+| `sim/` | Race and rules (`race.js`), the Le Mans start (`lemans.js`), car against car (`contact.js`), car physics (`vehicle.js`, `tire.js`, `params.js`), aids, rivals (`ai.js`), racing line, tyres, weather |
 | `game/` | `game.js` joins race, cars, lights, particles and camera; also input, gamepad vibration, cameras, season, profile, trial, engineer, online flow; the studio (`studio.js`, `studiocamera.js`), the ways out of it and onto the grid (`driveout.js`, `openingshot.js`; `shot.js` has the camera place where the one hands over to the other), what the garage says of a car (`carfacts.js`) |
 | `net/` | Wire format, car-state codec, client. The server is in `server/` at the repository root |
 | `audio/` | `audio.js` packs parameters, `kernel.js` synthesises every sound |
-| `ui/` | Menus, HUD, map, wheel display, settings table, CSS as strings; `browse.js` with its two pages `garage.js` and `tracks.js`, `relief.js` draws the circuits there |
+| `ui/` | `ui.js` the screens, menus' pages, banner and keys; `hud.js` the HUD, `minimap.js` its map, `onboard.js` the wheel's display; `lobby.js` Multiplayer; `settings.js` the settings table; `browse.js` with its two pages `garage.js` and `tracks.js`, `relief.js` draws the circuits there; CSS as strings, sized in rem |
 | `world/track/` | `Track` queries, surveyed roads, road mesh and shader, ground pages |
 | `world/terrain/` | GPU land generation, erosion, the CPU sampler, the terrain renderer; `grounds.js` levels and paves the land around the venues |
 | `world/vegetation/` | Tree growth, foliage atlas, placement, culling, impostors; `grass.js` for the verges, `meadow.js` for the open ground behind the barriers |
 | `world/trackside/` | Barriers, stands, bridges, signs, crews. `placing.js` says where the venue's buildings stand (the terrain reads it too), `pitbuilding.js`, `garages.js` and `pitwall.js` make the pits, `stadium.js` the rest of the stadium section, `venuelife.js` the car parks and the paddock, `lodge.js` the house planned at Eau Rouge, `kit.js` the shared modern parts |
 | `world/circuits/` | One definition per circuit: environment, venue, signs, and Val d'Arvenne's layout; `shape.js` reads the outlines of all of them (`outlines.js`, written by `tools/outlines.mjs`) |
-| `world/people/` | The driver's figure (cloth, gear, helmet, harness), rig, inverse kinematics, run and climb-in |
-| `world/cars/` | Ferrari definitions, the RB17 generator and its worker |
-| `world/carslot.js`, `carassets.js` | The car model contract (`ZONE`, rig and aero channels); loading of all models |
+| `world/people/` | The driver's figure (cloth, gear, helmet, harness: baked), rig, inverse kinematics, run and climb-in |
+| `world/cars/` | Definitions of the scanned cars and (`coded.js`) of those drawn in code; the generators of the latter, which only `tools/bake.mjs` runs |
+| `world/carslot.js`, `carassets.js` | The car model contract (`ZONE`, rig and aero channels); loading of all baked models |
 | `world/geom.js` | Vector helpers and `GeomBuilder` for trackside meshes |
 | `render/renderer.js` | The frame: view uniforms, pass order, shadow drawing, quality switches |
 | `render/common.js` | Formats, view layout (`V`), `MODEL` ids, vertex layout, shared WGSL |
 | `render/quality.js` | Tiers, pixel budgets, Auto |
-| `render/` light | `lighting.js`, `lights.js`, `headlights.js`, `shadows.js`, `carProfile.js`, `carshade.js`, `reflectance.js`, `ssao.js`, `gi.js`, `ddgi.js`, `ssr.js`, `surroundings.js`, `rtscene.js` |
+| `render/` light | `lighting.js`, `lights.js`, `headlights.js`, `shadows.js`, `carProfile.js`, `carshade.js`, `reflectance.js`, `ssao.js`, `gi.js`, `ddgi.js`, `ssr.js`, `surroundings.js`, `rtscene.js` with `bvh.js` |
 | `render/` sky, air | `atmosphere.js`, `clouds.js`, `farfield.js`, `volumetrics.js`, `airflow.js`, `lightning.js` |
-| `render/` water, particles | `rain.js`, `rainPhysics.js`, `windscreen.js`, `particles.js`, `tracks.js` |
-| `render/` objects | `cars.js`, `carlivery.js`, `heattint.js`, `tyremarks.js`, `carlod.js`, `coverage.js`, `cabinMotion.js`, `people.js`, `static.js`, `crowdatlas.js`, `mirrors.js`, `textures.js`, `fardepth.js`, `studioroom.js` |
-| `render/` display | `post.js`, `fsr3.js`, `heat.js`, `focus.js`, `localexposure.js`, `cameraResponse.js`, `paused.js` |
+| `render/` water, particles | `world/track/drainage.js`, `rain.js`, `rainPhysics.js`, `windscreen.js`, `particles.js`, `tracks.js` |
+| `render/` objects | `cars.js`, `carsurface.js`, `carlivery.js`, `heattint.js`, `tyremarks.js`, `tyreshape.js` (a loaded tyre), `carlod.js`, `coverage.js`, `cabinMotion.js`, `people.js`, `static.js`, `crowdatlas.js`, `mirrors.js`, `textures.js`, `fardepth.js`, `studioroom.js` |
+| `render/` display | `post.js`, `fsr3.js`, `heat.js`, `localexposure.js`, `cameraResponse.js`, `paused.js` |
 
 ## 3. One frame
 
@@ -112,7 +118,7 @@ driver, camera, car instances and dirt, dynamic lamps, marshal flag, time of day
 | Probe update, diffuse light at half resolution | `ddgi.js`, `gi.js` | |
 | `lighting`, then `atmosphere` | `lighting.js` | Lit surfaces; then sky, lake, haze, clouds, froxels |
 | Rain field | `rain.js` | `onBeforeTransparent` hook |
-| `transparent` | hooks in `main.js` | Mirror glass, fences, glazing, rain (TAA only), lightning, particles |
+| `transparent` | hooks in `main.js` | Mirror glass, fences, glazing, lightning, particles |
 | Post chain | `post.js` | See section 10 |
 
 **Drawables.** The renderer knows them only by what they implement: `prepare`, `draw(pass, kind, viewIndex, view)`, and
@@ -134,9 +140,27 @@ world: `renderer.setRoom` puts its drawables, ray-tracing tree and light in the 
 once in JavaScript, separately for each panel (`roomCube`), so panels can be lit one by one (`relit`). There is one room: the slide
 from car to car moves the camera out at one side and in at the other, behind a dark band.
 
-**To the grid** (`goRacing`). The car leaves through the garage door while the circuit is built. `DriveOut` lights a panel for
-each part of the work done and opens the door only when all of it is. The picture goes white, `startRace` cuts to the grid and
-`OpeningShot` leads to the driving view. Both can be skipped. With reduced motion there is a loading screen in their place.
+**One scale.** The garage's lens and distance follow from the screen and the longest car (`StudioCamera`), and a circuit's relief
+is drawn in the scale it fits in whichever way it is turned (`Relief`). So nothing grows or shrinks while either is turned, nor
+from car to car.
+
+**To the grid** (`goRacing`). The car leaves through the garage door while the circuit is built, and the race's card (`raceCard`)
+stands there to be read meanwhile. The film covers the work and does not add to it: `DriveOut` lights a panel for each part done,
+and the shutter and the car start as soon as what is left, at the pace so far, fits into the way out. `progress` in `buildWorld`
+therefore gives shares of the time, as measured. The picture goes white, `startRace` cuts to the grid and `OpeningShot` leads to
+the driving view, with the instruments on after a second. A time trial and qualifying show a card with the times to beat over that
+shot, as those are only known by then; the run waits for it. A restart opens in the driver's own view at once. Film and shot can
+be skipped. With reduced motion there is a loading screen in their place.
+
+**Room for the pictures** (`core/pieces.js`). The long steps of a build are jobs, generators that yield every millisecond or so,
+and `inPieces` lets the browser draw after each `pace.piece` of work: 5 ms while a film runs or the title is up, no limit where
+nothing moves. A new step that takes longer than a few milliseconds should be one too. What the next race needs in any case is
+made the same way while the title stands still (`readAhead`): the way out of the garage, the trees as they grow, and the survey of
+the circuit selected, which is let go again if another is raced on.
+
+**From scene to scene.** The film out of the garage is the only transition with a length of its own, and it covers the loading. A new
+race without it and the way back to the title are covered in the dark (`ui.cover`) until the first pictures stand (`uncover`). A
+restart, a put-back and the change to the driver's own view cut. `app.flash` lets the light the car drives out into fall again.
 
 `buildWorld(id)` makes everything that belongs to a circuit: survey data, `Track`, map, terrain, road, trackside and its ray
 tracing tree, lamps, signs, trees, grass. While it runs, `gpu.scope` is an array that records every new buffer and
@@ -144,7 +168,8 @@ texture; `disposeWorld` destroys that list. So anything created during a build t
 through `unscoped()`.
 
 `installWorld` orders the drawables and makes a new `Game`. `switchCircuit` keeps only the latest request. The renderer, cars, people, particles, rain, input, audio and
-UI live for the whole page. Car models load once, before the title.
+UI live for the whole page. `boot` starts them side by side: none may wait for another in its `init`. The world's own parts
+wait only for what they read (`together`).
 
 ## 5. Simulation and race
 
@@ -157,8 +182,10 @@ UI live for the whole page. Car models load once, before the title.
 - **Aids and tyre.** The steering limit and stability control take their grip from `_latGrip`, which follows the fitted set (`car.tyres.k`) and the water
   under the wheels (`wetK`).
 - **Tyre lag.** The lateral relaxation length shortens as the tyre slides, so a slide answers the wheel sooner.
+- **Sliding grip.** Past its peak a tyre holds less the faster it slides over the road, down to about 0.72 of the peak for a locked
+  wheel at speed (`SLIDE_LOSS` in `tire.js`).
 - **Grip in the wet.** Each wheel has the water of its own place on the road (`waterAt` in `weather.js`): the dry line grips, painted
-  kerbs are slippery, and fast tyres aquaplane in standing water (`wetRoadGrip`).
+  kerbs are slippery, and in standing water a tyre aquaplanes from a speed that its tread sets (`wetRoadGrip`).
 - **Car against car.** Two boxes in plan with round corners (`CORNER_R`), so a corner glances off a corner. The rebound shrinks
   as the closing speed grows (`rebound`), and friction stops the sliding at most, so contact never adds energy. Walls follow the
   same law (`wallRebound`); a tyre wall gives back less.
@@ -169,7 +196,9 @@ UI live for the whole page. Car models load once, before the title.
   tests four corners against the wall offset at each station.
 - **Phases.** `formation`, `grid`, `racing`, `finished`. Starts: `standing`, `rolling`, `formation`, `lemans`.
 - **Rivals.** One `RacingLine` per car class. Every driver's speed plan is blended from profiles at the ends of the field's
-  range of grip and braking. `AIDriver.update` picks a lateral plan and the lowest safe speed.
+  range of grip and braking. `AIDriver` works in three stages: `_look` (whom it follows, who is alongside, what is in the way),
+  `_race` (pass, go round, defend, give way) and `_drive` (steering and pedals, every tick; the first two at a third of that).
+  A car's path is the racing line moved over by one `offset`; cars side by side bound each other's.
 - **Weather** is a function of seed and clock (`Weather.sample`). The race takes its grip from it; `applySky` in `main.js`
   turns the same sample into cloud, haze, rain and wetness.
 - **Not in the game:** pit stops, a safety car, damage. The pit road can be driven.
@@ -189,37 +218,51 @@ The server holds one room. Each machine simulates the car it drives; the server 
 
 ## 7. Cars and people
 
-**Models.** The Ferrari SF-26, 499P and 296 GT3 come from packed assets (the 296's holds geometry only, its paint is `LIVERIES` in `carlivery.js`), the RB17 and the Arête GT3 from code, the Prototype stand-in from
-`prototypeCar()`. The comment at the top of `carslot.js` is the contract. Each vertex carries a material zone (`ZONE`) and
+**Models.** The Ferrari SF-26, 499P and 296 GT3 are scans (of the 296 the shape only, its paint is `LIVERIES` in `carlivery.js`), the RB17 and the Arête GT3
+are drawn by code; all are baked. The comment at the top of `carslot.js` is the contract. Each vertex carries a material zone (`ZONE`) and
 a rig part. `Cars` generates one shader module per model, because each rig has its own vertex code.
 
-**Detail.** `carlod.js` builds a medium mesh of 45,000 triangles and a far one of 12,000. Bodies over 500,000 triangles also get a pack
-mesh. Changes cross-fade by dither. `coverage.js` drops triangles of dense meshes that touch no pixel centre; it needs
+**Detail.** The bake (`tools/bake/lods.mjs`) makes a medium mesh of 45,000 triangles and a far one of 12,000. Bodies over 500,000
+triangles also get a pack mesh. `carlod.js` picks among them, and changes cross-fade by dither. `coverage.js` drops triangles
+of dense meshes that touch no pixel centre; it needs
 `indirect-first-instance`. Mirrors and lamp depth maps choose detail by their own picture size.
 
 **Liveries** (`carlivery.js`). A model either has a paint map or gets its colours from regions laid out in metres. Numbers and
 sponsor names (all invented) are laid over both from one sheet; `setNumber` gives each car its own. Keep real marks out.
+Bare carbon is a dark grey metal under a thin clear skin, as graphite is, with its weave only within reach of it; what a part of a scan
+is made of is read back from the colour in its picture (`carsurface.js`).
 The exhausts take their straw and bronze from the thickness of the oxide on a hot nickel-chromium alloy (`heattint.js`), a table
 worked out from measured optical constants. A model's `anchors.exhausts` must lie on the lips of its pipes.
 A pop's flame is a volume of glowing soot torn by noise that rides with the gas, followed along each pixel's ray (`particles.js`,
 kind 8). `Game._flame` places it anew at the pipe every frame, and one placed in an update that is never drawn is dropped.
 
-**The RB17** is built in a Web Worker at boot, or on the main thread if the worker fails. Parts are authored in
-`[s, w, h]` (aft, right, up). Vertex and triangle order matter to its regression hash and to code that reads a mesh
-back. [RB17.md](RB17.md) has the module map. The **Arête GT3** is built the same way in a worker of its own (`BUILDERS` in
-`rb17worker.js`); [ARETE.md](ARETE.md) has its design, its modules and where its physics values come from.
+**A baked car** (`tools/bake.mjs`, read by `carassets.js`) holds its meshes on a grid of 1/16 mm (wheels 1/64 mm, a scan its own), as
+a walk over the surface (`core/mesh.js`; `tools/bake/meshcode.mjs` writes it): one byte says how the next triangle joins, and each
+number of a vertex is its difference from what the neighbours foretell. Vertices and triangles come out in another order than the
+generator's, so nothing after the bake may count on it: moving parts, belts and pedals are known by part number. With the
+meshes come their levels, the plan of the traced-ray tree (`bvh.js`: only where each node is cut, the tree is built by it at load),
+the shade on the road, and the cabin and wiper read off the glass (`tools/bake/cabin.mjs`).
 
-**Drivers.** `figure.js` builds one skinned mesh in the rest pose at load: a stored body for the hands and the joints, the overall
+**The RB17** is drawn by code. Parts are authored in
+`[s, w, h]` (aft, right, up). Vertex and triangle order matter to its regression hash and to code that reads a mesh
+back. [RB17.md](RB17.md) has the module map. So is the **Arête GT3**; [ARETE.md](ARETE.md) has its design, its
+modules and where its physics values come from.
+
+**Drivers.** `figure.js` builds one skinned mesh in the rest pose, for the bake: a stored body for the hands and the joints, the overall
 that `tools/tailor_driver.mjs` cuts and drapes offline, and gear made in code (`gear.js`, `helmet.js`). The overall has two shapes,
-standing and seated; each vertex moves from one to the other by how far the joints it creases with are bent (`flex`). There are 22
-bones; the helmet is a 23rd entry in the palette (`HELMET_SLOT`). Three index lists share the vertices: near (152,000 triangles),
-far (34,000) and distant (8,500). Each starts with the harness, left out until the driver has buckled up.
+standing and seated; each vertex moves from one to the other by how far the joints it creases with are bent (`flex`). There are 73
+joints (`skeleton.js`: a five-joint spine, moving shoulder blades, twist joints along the limbs, every finger); the helmet is one
+more entry in the palette (`HELMET_SLOT`). `tools/bake/driverskin.mjs` spreads the stored body's weights over them. Three index
+lists share the vertices: near (152,000 triangles), far (34,000) and distant (8,500). Each starts with the harness, left out until
+the driver has buckled up.
 
 `DriverRig.pose` places every driver of all three cars each frame, and each camera sees the same figure; the driver's own view
-leaves out head and collar. On foot (`gait.js`) a planted boot stays where the road is and hinges at the toe joint. The climb-in
-(`board.js`) samples one table per car (`rb17entry.js`, `lmhentry.js`): a palm's place, the surface's normal, the fingers' and the
-elbow's direction. Keep an elbow's or knee's direction well off the limb's own line, or the limb flips. Marshals and pit crews are
-static meshes.
+leaves out head and collar. On foot (`gait.js`), climbing in (`board.js`) and at the wheel (`seat.js`), code only writes a `Goal`
+(`goal.js`): the pelvis, the spine's bend, the gaze, and what each hand and boot is on. `DriverRig.solve` makes the body from it: a
+hand out of reach draws on shoulder blade, spine and pelvis, each within its range, in a fixed number of rounds. The climb is one
+table per car of holds, in the car's frame, with the time each limb comes and goes. Keep an elbow's or knee's direction well off the
+line from shoulder to wrist or hip to ankle, and that line longer than 0.2 m, or the limb flips. Marshals and pit crews are static
+meshes.
 
 **Mirrors** draw the scene again from each visible mirror, through the same G-buffer and lighting, without ambient occlusion,
 screen reflections, froxels or grass. Falling rain is not drawn in them.
@@ -231,10 +274,13 @@ screen reflections, froxels or grass. Falling rain is not drawn in them.
 - **Road mesh** (`roadmesh.js`). Chunks with a near and a distant index list, and a per-station data texture for line, rubber and
   kerbs. Its shader holds asphalt, kerbs, verges, paint and wet film. The road reads the rain-occlusion map, so it
   stays damp, not soaked, under bridges. Stripes and blocks of paint are averaged over the pixel (`halfWave`), or they strobe.
+- **Rubber.** `line.js` lays the line's rubber where the cars brake, corner and drive hardest (`laid`), and the road shader keeps
+  it faint: about 12 % darker than the bare road at its strongest.
 - **Tyre marks** (`tracks.js`) grow with the work a sliding tyre does on each metre of road (`RUBBER_WORK`).
 - **Terrain** (`terraingen.js`). Baked on the GPU at load: base land, erosion, near and far heights, normals, forest mask. It is read
   back for `TerrainSampler`, which serves cameras, planting and buildings. `terrain.js` draws it as one quadtree.
-- **Vegetation.** Plants are grown on the CPU once per environment and placed once per world. A compute pass sorts visible
+- **Vegetation.** Plants are grown on the CPU once per environment (`ENV_TYPES`), with the sky light that reaches each leaf through
+  the others baked into its vertices (`bakeLight`), and placed once per world. A compute pass sorts visible
   plants into indirect draws per view. Trees go from full mesh to a baked impostor; the reduced mesh serves far
   shadow cascades and undergrowth. Grass streams in chunks near the camera, the nearest first; Low has none.
 - **Trackside.** Builders write world-space meshes into `StaticScene.add`. Chunks can be `near`, `far` or have a `distant` index list.
@@ -251,7 +297,7 @@ screen reflections, froxels or grass. Falling rain is not drawn in them.
 
 - **Sun and moon** share one directional light; the moon takes over after twilight. The clock's sun stands as at the circuit's
   latitude, and the haze is the circuit's own: both are in the climate table in `main.js` (`climateOf`, `setAir`). Four cascades. The first is drawn every
-  frame. The others keep a cache of static casters and draw moving ones on top.
+  frame. The others keep a cache of static casters and draw moving ones on top; one cache a frame is drawn again, the one most overdue.
   `contactShadow` adds short shadows from the depth buffer; a hit counts only if the thing in front is wide enough to be as thick
   as the test assumes, so rods and stays keep just their real shadow.
   The surfaces of cars take the full filter disk at once (`gShadowSwept`): tree shade sweeps over them too fast to average.
@@ -271,7 +317,7 @@ screen reflections, froxels or grass. Falling rain is not drawn in them.
   A reflection is looked up in the last frame at the place its surface had then (`lastPlace`), and lacquer has a pass of its
   own at full resolution (`lacquer`), one straight ray a pixel, with two or three frames of history.
   The cars' reduced meshes are asked first what a car hides from its own lacquer; the picture only supplies what stands
-  around it. The metal flakes under the lacquer scatter wide, and what they mirror belongs to the place, not to the panel:
+  around it. The metal flakes under the lacquer, and the fibres of bare carbon, scatter wide, and what they mirror belongs to the place, not to the panel:
   1024 rays leave the car through its own body (`around` in `ssr.js`; each frame for the two nearest cars, in turn for the
   others) and are blurred to the lobe of the paint
   (`surroundings.js`), which the lighting pass looks up by direction alone (`flakeLight`). Never build that lobe from the
@@ -287,13 +333,17 @@ screen reflections, froxels or grass. Falling rain is not drawn in them.
 **Rain.** The falling rain is not simulated: each frame `rain.js` generates the drops in view from a hashed field that moves with
 wind and fall speed. A separate set of 16,384 drops makes splashes and road rings. **Spray, smoke and dust** are GPU
 particles. With a froxel grid they are lit as a volume; on Low and in mirrors they are sprites. **Airflow** is
-analytic: a wake and two vortices per car, and the wake's eddies as one flow that all puffs are in (`EDDIES_WGSL`), so
-neighbours move together and the spray grows uneven by itself. The wheels' contact points are from the start of the last
+analytic: a wake and two vortices per car, and the wake's eddies as one flow that all puffs are in (`EDDIES_WGSL`). Smoke
+and dust billow in it; spray is a smooth mist, so half of the eddies' work widens its puffs instead. The grass bends in the
+same air (`carGust`). The wheels' contact points are from the start of the last
 step, so `game.js` moves what a car throws up on to where the car is drawn (`drawn`). How much water a tyre throws up follows
-from the depth of the film it meets (`sweptFilm`) and its speed. The chase camera sits in its own car's spray: `chaseWater` in `common.js` thins
+from the depth of the film it meets (`sweptFilm`) and its speed; what is too deep for the tread goes out to its sides. **Water on
+the road** is what the road's shape leaves there: at load `drainage.js` sends the run-off down the surveyed cross-falls and
+gradients, and `filmDepth` turns the metres that drain through a place, its fall and the rain's rate into a depth. Only where
+it lies almost level does the water stand in the hollows of the surface (`swell`). The chase camera sits in its own car's spray: `chaseWater` in `common.js` thins
 it along the line of sight to the body. [LIGHTING.md](LIGHTING.md) explains the water on the glass.
 
-**Post** (`Post.run`): FSR or the older TAA → motion blur → lens focus (title only) → rain (FSR only) → lens and windscreen water → exposure meter → bloom →
+**Post** (`Post.run`): FSR → motion blur → rain → lens and windscreen water → exposure meter → bloom →
 local exposure grid → glare → film curve to the canvas. The CPU's exposure estimate sets a band; the GPU meter moves inside it.
 A resolution step rebuilds the scene targets and carries last frame's lit picture over (`carryLit`). It sets `resetHistory` but
 is not a cut: what is held in the world or at display size (exposure, rain, wipers) resets on `view.misc2.z`, which stays 0.
@@ -303,8 +353,8 @@ A car's shadow travels with the car while the road streams through it, so the bl
 shade (`gCarShade` in `lighting.js`, the blue channel of the masks). On a car's outline it separates the car's share of a
 pixel from the ground's (`outline` in `post.js`): otherwise it would throw the anti-aliasing away. The final pass bends the
 view through the hot gas behind the exhausts (`heat.js`): the farther behind the gas a thing lies, the more it shifts.
-Its colour is a negative (`film` in `cameraResponse.js`) copied to a print (`printed`): pure colours come out deeper, shadows lean to
-teal, highlights to amber. By day the corners fall off; at night they do not, for want of light.
+Its colour is one film curve (`film` in `cameraResponse.js`) behind one fixed daylight balance, the same at every hour: what
+makes noon, dusk and shade look different is the light, so correct a cast in `atmosphere.js`, not here.
 
 **Quality.** `applyTier` hands the tier to every system. Fixed tiers have a pixel budget. Auto moves resolution first, then
 tier. `setLightQuality` in `renderer.js` is the place to see what a tier means for light.
@@ -312,8 +362,10 @@ tier. `setLightQuality` in `renderer.js` is the place to see what a tier means f
 **UI.** `createUI` builds the whole page once; screens are sections that fade. A menu page is data and `createMenu` draws it. The UI
 never changes the game: it calls `handlers.onX` in `main.js`. A setting is a row in `SETTINGS_SCHEMA`.
 The garage and the track selector are one screen (`browse.js`) with two pages; its top says what a page has to offer. Cars and circuits
-are read from their lists, so a new one appears by itself; after a change to a circuit's track run `tools/outlines.mjs`. HUD
-writes compare with the last value first, and most parts update a few times a second. The lamps for traction control and ABS are
+are read from their lists, so a new one appears by itself; after a change to a circuit's track run `tools/outlines.mjs`.
+Type, colours and margins are set once (`:root` in `index.html`, the voices at the top of `styles.js`), and everything is sized in
+rem, which follows the screen. The HUD compares with the last value before it writes, never reads a size back in the frame, and has
+three rates: every frame, 48 ms for figures that count, 200 ms for figures that are read. The lamps for traction control and ABS are
 watched every frame and stay lit a moment, because the aids cut in for less than a tick. Names from players are written
 with `textContent` only.
 
@@ -322,6 +374,7 @@ the ABS, gear changes, knocks and the floor touching the road, and stops them in
 
 **Audio.** `packParams` turns a frame into a parameter vector (`paramLayout`), posted to an AudioWorklet. The worklet gets the source text of
 `createKernel`, so that function may use nothing from outside but `paramLayout` and `defaultParams`. Up to ten rivals have a voice.
+Traction control weakens every charge of the driven car's engine alike; do not make it leave out cylinders at random, with bangs from them: that crackles. The floor on the road is heard from its contact in `vehicle.js`: a `bottom` event with a `hit` (m/s) is an end of the floor coming down, one knock; `floorPower` (W) is the rubbing while it stays, a scrape. The events without a `hit`, every 0.05 s of one contact, are for the sparks: played as knocks they crackle. `OpeningRevs` carries the film's revs into the race.
 On a wet road tyres squeal little, and scrub and locked wheels are quieter.
 
 ## 11. Looks removable, but is not
@@ -333,8 +386,7 @@ The hash is the commit that introduced or last explained the rule (`git show <ha
 | **Build and tests** | | |
 | Base-85 text, not a denser code | Hosts could not review a page with control characters | `5a050fa` |
 | Assets not deflated by the build | They are compressed already | `269f085` |
-| `serve` in `rb17worker.js`, imported nowhere | The worker script calls it by name | `11f212e` |
-| Sorting the 499P's vertices at load (`flags & 8`) | The file order packs smaller; detail meshes and the wiper fit need the old numbering | `ffb7d75` |
+| Sorting the 499P's vertices when its scan is read (`flags & 8`) | The file order packs smaller; detail meshes and the wiper fit need the old numbering | `ffb7d75` |
 | Caches in `device.js` keyed by device | Tests swap `gpu.device` for mocks | `d728ee6` |
 | **Frame and device** | | |
 | One compute pass for all plant culling (`Renderer.cull`) | A second pass beside it costs about 0.7 ms | |
@@ -369,7 +421,6 @@ The hash is the commit that introduced or last explained the rule (`git show <ha
 | Both `outsideCabin` and the glass mask | One covers the interior, the other glass pixels | `b568e55` |
 | `TIP_SLOTS` reserved on the windscreen | A full pool would swallow the water that leaves the blade | `4889c6b` |
 | Two wiper mechanisms, `findWiper` and `wiperWgsl` | One is fitted to an imported mesh, the other is authored | `5dd769b` |
-| Velocity history kept across an anti-aliasing switch | Reflections and diffuse light bind it | `7ecd6e3` |
 | `KNEE` path around the upscaler | Keeps very bright lights out of the tone-mapped history | `5dd769b` |
 | Mirrors drawn every frame | Alternate frames gave a double image at speed | `d728ee6` |
 | One union view for trees and terrain in mirrors | They keep one list per frame | `5dd769b` |
@@ -384,7 +435,7 @@ The hash is the commit that introduced or last explained the rule (`git show <ha
 | `clipToFold`, `foldedStations`, `wallFrame` | Offset lines fold inside tight corners | `bc0c299` |
 | `seatedProfiles` | Feet for surveyed barriers above sloping ground | `aad6543` |
 | `gradeLitEnds` | Steps floodlight down at the ends of the lit straight | `5dd769b` |
-| Second random stream for coppice | Keeps that layer from moving the woods | `4889c6b` |
+| Second random stream for a wood's mantle | Keeps that layer from moving the woods | `4889c6b` |
 | `alphaCut` instead of alpha to coverage on leaves | Sprays of small leaves vanish or clot at a distance without a threshold that varies; coverage and a sample mask cannot be combined | |
 | Random sample mask per card in `fs_bake` | Else overlapping sprays share the same samples and distant crowns turn to lace | |
 | Two frames per building part, `at(a)` beside `F` | Fronts such as Spa's lower boxes follow a wall that bends and climbs | |
@@ -434,7 +485,6 @@ The hash is the commit that introduced or last explained the rule (`git show <ha
 - Forest edges on surveyed circuits show the mask's stair steps from about 300 m up.
 - Three trees at Spa stand among the parts of a footbridge.
 - At about 30 m the RB17's paint shows dark specks of carbon (3.6 % of its paint pixels in the medium mesh).
-- Forearms of the 499P and SF-26 drivers cross near 180 degrees of steering. It does not show from the cockpit.
 - The drawn blade and the glass water take the wiper's period from rain values about 5 % apart.
 - The terrain casts no shadow into the cascades; far mountains shade through the horizon map.
 - Rain buffers are sized for the tier's worst case and stay allocated after the rain.
@@ -446,4 +496,9 @@ The hash is the commit that introduced or last explained the rule (`git show <ha
 - Server limits are per connection, so one machine can take every seat.
 - A browser that dies keeps its place until a ping fails.
 - A page on the host's own computer can become the host player. [MULTIPLAYER.md](MULTIPLAYER.md) lists the other trust limits.
-- `tools/survey/` is the older circuit pipeline. Its terrain and forest files still ship, but its asset paths are stale.
+- The scripts that made the terrain and forest files are only in git ([tools](../tools/README.md)).
+- Ground that rises less than 0.4 m within 0.6 m is no bank (`BANK_STEP`): a car that crosses such a step at speed flies.
+- An F1 rival runs up to 1.7 m wide of its line at Spa's fast exits, 2.3 m on the Nordschleife. A car at rest just off the road at the
+  exit of La Source slows the pack; one hemmed in beside it waits a second.
+- A streak of rain can miss its splash on the road: each quarter-metre cell keeps only the strongest.
+- Only the followed car has two headlight shadow maps. The other cars have one beam and rough blockers. Spray in a reflection is lit as from the main view.

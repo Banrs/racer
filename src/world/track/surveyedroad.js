@@ -21,7 +21,7 @@ function landscape(asset, stride, nx) {
     if (stride === 1) return bytes;
     const out = new Uint8Array(bytes.length), n = bytes.length / stride;
     if (stride === 2) {
-      // uint16: zigzag residuals (mod 2^16) of west + south - south-west (tools/survey/heightfield.py)
+      // uint16: zigzag residuals (mod 2^16) of west + south - south-west
       const q = new Uint16Array(out.buffer);
       for (let i = 0; i < n; i++) {
         const z = bytes[i] | bytes[n + i] << 8, x = i % nx;
@@ -46,7 +46,8 @@ function unpack(bytes) {
   const ints = {}, kept = ['axis', 'left', 'where', 'apron'];
   const scaled = (key, values) => {
     const scale = data.arrays[key][2];
-    data[key] = scale === 1 ? Int32Array.from(values) : Float32Array.from(values, (v) => v / scale);
+    const out = data[key] = scale === 1 ? new Int32Array(values.length) : new Float32Array(values.length);
+    for (let i = 0; i < out.length; i++) out[i] = values[i] / scale;
   };
   for (const [key, [rows, cols, , codes]] of Object.entries(data.arrays)) {
     const dst = new Float64Array(rows * cols);
@@ -120,7 +121,9 @@ function releaseCircuit(def) {
 function surveyHeights(h) {
   const data = h.dataBytes;
   if (h.encoding === 'float32') return new Float32Array(data.buffer, data.byteOffset, data.length/4);
-  return Float32Array.from(new Uint16Array(data.buffer, data.byteOffset, data.length/2), value => h.zMin + value*h.zStep);
+  const steps = new Uint16Array(data.buffer, data.byteOffset, data.length/2), heights = new Float32Array(steps.length);
+  for (let i = 0; i < steps.length; i++) heights[i] = h.zMin + steps[i]*h.zStep;
+  return heights;
 }
 
 // The same triangle lookup is used for the generated driving surface and offline reference measurements.
@@ -132,36 +135,49 @@ class TriangleSurface {
     this.indexFaces();
   }
 
+  // A small spatial bin (2 m) contains every triangle whose horizontal bounds touch it. Bins lie in pages of 32 x 32, made
+  // where there are triangles: list[start[bin] .. start[bin + 1]]. In flat arrays: a hundred thousand little lists would
+  // be a pause in a race each time the collector walks them.
   indexFaces() {
-    const faces = this.faces;
-    // A small spatial bin contains every triangle whose horizontal bounds touch it.
-    const v = this.xyz, bins = this.bins = new Map();
-    for (let k = 0; k < faces.length; k+=3) {
-      const a = faces[k]*3, b = faces[k+1]*3, c = faces[k+2]*3;
-      const x0 = Math.floor(Math.min(v[a],v[b],v[c])/2), x1 = Math.floor(Math.max(v[a],v[b],v[c])/2);
-      const z0 = Math.floor(Math.min(v[a+2],v[b+2],v[c+2])/2), z1 = Math.floor(Math.max(v[a+2],v[b+2],v[c+2])/2);
-      for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) {
-        const key = z*65536+x;
-        let list = bins.get(key);
-        if (!list) bins.set(key,list=[]);
-        list.push(k);
-      }
+    const { faces, xyz: v } = this, n = faces.length/3, box = new Int32Array(4*n);
+    let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+    for (let t = 0; t < n; t++) {
+      const a = faces[3*t]*3, b = faces[3*t+1]*3, c = faces[3*t+2]*3;
+      box[4*t] = Math.floor(Math.min(v[a],v[b],v[c])/2); box[4*t+1] = Math.floor(Math.min(v[a+2],v[b+2],v[c+2])/2);
+      box[4*t+2] = Math.floor(Math.max(v[a],v[b],v[c])/2); box[4*t+3] = Math.floor(Math.max(v[a+2],v[b+2],v[c+2])/2);
+      x0 = Math.min(x0,box[4*t]); z0 = Math.min(z0,box[4*t+1]); x1 = Math.max(x1,box[4*t+2]); z1 = Math.max(z1,box[4*t+3]);
     }
+    this.binX = x0; this.binZ = z0; this.pagesX = n ? (x1-x0>>5)+1 : 0; this.pagesZ = n ? (z1-z0>>5)+1 : 0;
+    const page = this.page = new Int32Array(this.pagesX*this.pagesZ).fill(-1);
+    let pages = 0;
+    const each = (visit) => {
+      for (let t = 0; t < n; t++) for (let z = box[4*t+1]-z0; z <= box[4*t+3]-z0; z++) for (let x = box[4*t]-x0; x <= box[4*t+2]-x0; x++) visit(t,x,z);
+    };
+    const bin = (x,z) => page[(z>>5)*this.pagesX+(x>>5)]*1024+(z&31)*32+(x&31);
+    each((t,x,z) => { const p = (z>>5)*this.pagesX+(x>>5); if (page[p] < 0) page[p] = pages++; });
+    const start = this.start = new Uint32Array(pages*1024+2);
+    each((t,x,z) => { start[bin(x,z)+2]++; });
+    for (let i = 2; i < start.length; i++) start[i] += start[i-1];
+    const list = this.list = new Uint32Array(start[start.length-1]);
+    each((t,x,z) => { list[start[bin(x,z)+1]++] = 3*t; });
   }
 
   // Vertical intersection and exact face normal.
   road(x,z,out) {
-    const list = this.bins.get(Math.floor(z/2)*65536+Math.floor(x/2));
-    if (!list) return false;
-    const v = this.xyz, faces = this.faces;
+    const i = Math.floor(x/2)-this.binX, j = Math.floor(z/2)-this.binZ, px = i>>5, pz = j>>5;
+    if (!(px >= 0 && pz >= 0 && px < this.pagesX && pz < this.pagesZ)) return false;
+    const id = this.page[pz*this.pagesX+px];
+    if (id < 0) return false;
+    const v = this.xyz, faces = this.faces, list = this.list, bin = id*1024+(j&31)*32+(i&31);
     let highest = -Infinity;
-    for (let i = 0; i < list.length; i++) {
+    for (let i = this.start[bin], end = this.start[bin+1]; i < end; i++) {
       const k = list[i], a = faces[k]*3, b = faces[k+1]*3, c = faces[k+2]*3;
-      const bx = v[b]-v[a], bz = v[b+2]-v[a+2], cx = v[c]-v[a], cz = v[c+2]-v[a+2];
-      const dx = x-v[a], dz = z-v[a+2], det = bx*cz-bz*cx;
-      if (Math.abs(det) < 1e-10) continue;
-      const u = (dx*cz-dz*cx)/det, w = (bx*dz-bz*dx)/det;
-      if (u < -1e-6 || w < -1e-6 || u+w > 1.000001) continue;
+      const ax = v[a], az = v[a+2], bx = v[b]-ax, bz = v[b+2]-az, cx = v[c]-ax, cz = v[c+2]-az;
+      const dx = x-ax, dz = z-az, det = bx*cz-bz*cx, area = Math.abs(det), sign = det < 0 ? -1 : 1;
+      // (most of a bin's triangles miss the point: nothing is divided until one holds it)
+      const p = (dx*cz-dz*cx)*sign, q = (bx*dz-bz*dx)*sign;
+      if (area < 1e-10 || p < -1e-6*area || q < -1e-6*area || p+q > 1.000001*area) continue;
+      const u = p/area, w = q/area;
       const by = v[b+1]-v[a+1], cy = v[c+1]-v[a+1];
       // Shared sides of neighbouring triangles can admit either barycentric test.
       const y = v[a+1]+by*u+cy*w;
@@ -432,31 +448,33 @@ class SurveyRoad extends TriangleSurface {
 
   // Each bilinear terrain texel influences a square two texels wide. Bound it below every
   // corridor triangle that square intersects, including triangles narrower than one texel.
-  terrainFootprint(origin, size, resolution) {
+  // (a job: core/pieces.js)
+  *terrainFootprint(origin, size, resolution) {
     const step = size/resolution, v=this.xyz, faces=this.faces;
     const data = new Float32Array(resolution*resolution).fill(1e6);
+    // the triangle's three sides, each moved out by a texel: a point is inside where nx*x + nz*z >= min
+    const side=new Float64Array(9);
+    const place=(k,x,z,nx,nz)=>{ side[k]=nx; side[k+1]=nz; side[k+2]=nx*x+nz*z-step*(Math.abs(nx)+Math.abs(nz)); };
     for (let i=0; i<faces.length; i+=3) {
-      const ids=[faces[i],faces[i+1],faces[i+2]];
+      if (i%1536===1533) yield;
       // The outer shelf connects to the original hillside beyond this cut.
       if (this.material[i/3]===2) continue;
-      const [a,b,c]=ids.map(id=>3*id);
+      const a=3*faces[i], b=3*faces[i+1], c=3*faces[i+2];
       const ax=v[a], az=v[a+2], bx=v[b], bz=v[b+2], cx=v[c], cz=v[c+2];
       const ex=bx-ax, ez=bz-az, fx=cx-ax, fz=cz-az, det=ex*fz-ez*fx;
       if (Math.abs(det)<1e-9) continue;
       const dx=((v[b+1]-v[a+1])*fz-(v[c+1]-v[a+1])*ez)/det;
       const dz=((v[c+1]-v[a+1])*ex-(v[b+1]-v[a+1])*fx)/det;
       const allowance=step*(Math.abs(dx)+Math.abs(dz)), minY=Math.min(v[a+1],v[b+1],v[c+1]);
-      const edges=[[ax,az,ex,ez],[bx,bz,cx-bx,cz-bz],[cx,cz,-fx,-fz]].map(([x,z,tx,tz])=>{
-        const nx=-tz*Math.sign(det), nz=tx*Math.sign(det);
-        return [nx,nz,nx*x+nz*z-step*(Math.abs(nx)+Math.abs(nz))];
-      });
+      const turn=Math.sign(det);
+      place(0,ax,az,-ez*turn,ex*turn); place(3,bx,bz,-(cz-bz)*turn,(cx-bx)*turn); place(6,cx,cz,fz*turn,-fx*turn);
       const col0=Math.max(0,Math.ceil((Math.min(ax,bx,cx)-origin[0])/step-1.5));
       const col1=Math.min(resolution-1,Math.floor((Math.max(ax,bx,cx)-origin[0])/step+.5));
       const row0=Math.max(0,Math.ceil((Math.min(az,bz,cz)-origin[1])/step-1.5));
       const row1=Math.min(resolution-1,Math.floor((Math.max(az,bz,cz)-origin[1])/step+.5));
       for (let row=row0;row<=row1;row++) for (let col=col0;col<=col1;col++) {
         const x=origin[0]+(col+.5)*step, z=origin[1]+(row+.5)*step;
-        if (edges.some(([nx,nz,min])=>nx*x+nz*z<min)) continue;
+        if (side[0]*x+side[1]*z<side[2] || side[3]*x+side[4]*z<side[5] || side[6]*x+side[7]*z<side[8]) continue;
         const low=Math.max(minY,v[a+1]+dx*(x-ax)+dz*(z-az)-allowance);
         const k=row*resolution+col;
         if (low<data[k]) data[k]=low;

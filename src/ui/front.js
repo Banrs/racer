@@ -1,11 +1,11 @@
-// Main menu and loading. The driver's car stands behind the menu, and the
-// circuit's plan is the same drawing on both screens.
+// The title, the loading screen and the drawings they share: the wordmark, a circuit's plan, the dusk over the Alps.
 const wordmark = '<div class="ap-brand"><svg viewBox="0 0 67 38" aria-hidden="true"><use href="#ap-summit"/></svg>Alpenglow</div>';
-const tools = {
-  circuits: '<path d="M6 20c-3 0-4-2-4-4 0-5 5-3 6-7 1-5 3-6 7-6s7 2 7 5-3 4-6 4-4 2-3 4 0 4-3 4Z"/><path d="M13 2v4"/>',
-  garage: '<path d="M3 21V9l9-6 9 6v12M7 21v-9h10v9M7 15h10M7 18h10"/>',
-  driver: '<path d="M2 17v-5a9 9 0 0 1 9-9h1c5.7 0 9 4 9 10l1 5-9 3-11-4Z M20 9H9l4 6 8-1M5 12h1"/>',
-  settings: '<path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="18" r="2"/>',
+const icon = (paths) => '<svg viewBox="0 0 24 24" aria-hidden="true">' + paths + '</svg>';
+const ICONS = {
+  circuits: icon('<path d="M6 20c-3 0-4-2-4-4 0-5 5-3 6-7 1-5 3-6 7-6s7 2 7 5-3 4-6 4-4 2-3 4 0 4-3 4Z"/><path d="M13 2v4"/>'),
+  garage: icon('<path d="M3 21V9l9-6 9 6v12M7 21v-9h10v9M7 15h10M7 18h10"/>'),
+  driver: icon('<path d="M2 17v-5a9 9 0 0 1 9-9h1c5.7 0 9 4 9 10l1 5-9 3-11-4Z M20 9H9l4 6 8-1M5 12h1"/>'),
+  settings: icon('<path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="18" r="2"/>'),
 };
 
 const titleHtml = `<section class="ag-sec ag-title" aria-label="Alpenglow">
@@ -14,57 +14,66 @@ const titleHtml = `<section class="ag-sec ag-title" aria-label="Alpenglow">
     <div class="ag-menu" data-r="titleMenu"></div>
     <p class="ag-hint" data-r="titleHint"></p>
   </div>
-  <div class="ap-help" aria-hidden="true">
-    <span><kbd>↑</kbd><kbd>↓</kbd> Move</span>
-    <span class="ap-adjust"><kbd>←</kbd><kbd>→</kbd> Adjust</span>
-    <span><kbd>Enter</kbd><kbd class="pad">A</kbd> Select</span>
-    <span class="ap-back"><kbd>Esc</kbd><kbd class="pad">B</kbd> Back</span>
+  <div class="ag-help ag-prompt" aria-hidden="true">
+    <span><kbd>↑</kbd><kbd>↓</kbd>Move</span>
+    <span class="ap-adjust"><kbd>←</kbd><kbd>→</kbd>Adjust</span>
+    <span><kbd>Enter</kbd><kbd class="pad">A</kbd>Select</span>
+    <span class="ap-back"><kbd>Esc</kbd><kbd class="pad">B</kbd>Back</span>
   </div>
   <div class="ap-course"><div data-r="tag"></div><div class="ap-plan" data-r="titlePlan"></div></div>
 </section>`;
-
-function titlePage(menu, name) {
-  if (name !== 'main') return;
-  for (const { node, item } of menu.rows) {
-    const icon = tools[item.page];
-    if (icon) node.insertAdjacentHTML('afterbegin', '<svg viewBox="0 0 24 24" aria-hidden="true">' + icon + '</svg>');
-  }
-}
 
 const bootHtml = `<section class="ag-sec ag-boot" aria-label="Loading">
   <div class="bt-sky" aria-hidden="true"><canvas></canvas></div>
   ${wordmark}
   <div class="bt-course">
-    <div class="bt-copy"><div class="bt-label" data-r="bootKind">Loading</div>
-      <h1 data-r="bootSub"></h1><div class="bt-stats" data-r="bootStats"></div>
-    </div>
-    <div class="bt-plan" data-r="bootPlan"></div>
+    <div class="bt-copy"><p class="ag-kick" data-r="bootKind">Loading</p><h1 class="ag-name" data-r="bootSub"></h1><p class="bt-stats" data-r="bootStats"></p></div>
+    <div class="ap-plan" data-r="bootPlan"></div>
   </div>
-  <div class="bt-progress" data-r="bootProgress" role="progressbar" aria-label="Loading">
+  <div data-r="bootProgress" role="progressbar" aria-label="Loading">
     <div class="bt-row"><span data-r="bootLab">Starting</span><b data-r="bootPct">0%</b></div>
     <div class="bt-bar"><i data-r="bootBar"></i></div>
   </div>
 </section>`;
 
-// A circuit's closed outline as SVG path data in at least `samples` points: scale, then the margins at the left and top.
-// Track positions are sampled at fixed distances from the start line; x(i) and y(i) give where point i is drawn.
-function outline({ points, box }, scale, left, top, samples) {
-  const n = points.length / 2, step = Math.max(1, Math.floor(n / samples));
-  const x = (i) => (points[i * 2] - box[0]) * scale + left, y = (i) => (points[i * 2 + 1] - box[1]) * scale + top;
-  let d = '';
-  for (let i = 0; i < n; i += step) d += (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(i).toFixed(1);
-  return { d: d + 'Z', x, y, step };
+// A circuit's plan (world/circuits/shape.js, or main.js courseMap), in its true aspect and orientation, 600 units at its
+// longest. more: 'progress', finer, with the trace that follows the loading and the sector marks; 'corners', their names.
+function courseSvg({ points, box: [x0, y0, x1, y1], sectorMarks, corners, name }, more) {
+  const n = points.length / 2, scale = 600 / Math.max(x1 - x0, y1 - y0, 1), w = (x1 - x0) * scale, h = (y1 - y0) * scale;
+  const x = (i) => (points[(i + n) % n * 2] - x0) * scale, y = (i) => (points[(i + n) % n * 2 + 1] - y0) * scale;
+  let d = 'M';
+  for (let i = 0, step = Math.max(1, Math.floor(n / (more ? 1800 : 480))); i < n; i += step) d += x(i).toFixed(1) + ' ' + y(i).toFixed(1) + ' ';
+  const path = (cls) => '<path class="' + cls + '" pathLength="1" d="' + d + 'Z"/>';
+  const dot = (i, r, cls) => '<circle class="' + cls + '" cx="' + x(i).toFixed(1) + '" cy="' + y(i).toFixed(1) + '" r="' + r + '"/>';
+  const names = more === 'corners' ? cornerNames(corners, n, x, y) : [];
+  const xs = [-30, w + 30, ...names.flatMap((c) => [c.x - c.w, c.x + c.w])], ys = [-30, h + 30, ...names.flatMap((c) => [c.y - c.h, c.y + c.h])], left = Math.min(...xs), top = Math.min(...ys);
+  return '<svg ' + (names.length ? 'role="img" aria-label="Map of ' + name + '"' : 'aria-hidden="true"') + ' viewBox="' + [left, top, Math.max(...xs) - left, Math.max(...ys) - top].join(' ') + '" stroke-linejoin="round" fill="none">' + path('ap-outline')
+    + (more === 'progress' ? path('ap-trace') + sectorMarks.map((i) => dot(i, 6, 'ap-split')).join('') : '')
+    + names.map((c) => dot(c.i, 5, 'ap-split') + '<text x="' + c.x.toFixed(1) + '" y="' + (c.y + 7).toFixed(1) + '">' + c.name + '</text>').join('')
+    + dot(0, more ? 10 : 23, 'ap-start') + '</svg>';
 }
 
-// Preserve the real aspect and orientation, including on very long circuits.
-function courseSvg(track, large) {
-  const [x0, y0, x1, y1] = track.box, scale = 600 / Math.max(x1 - x0, y1 - y0, 1);
-  const w = (x1 - x0) * scale, h = (y1 - y0) * scale, { d, x, y } = outline(track, scale, 0, 0, large ? 1800 : 480);
-  const dot = (i, r, cls) => '<circle class="' + cls + '" cx="' + x(i).toFixed(1) + '" cy="' + y(i).toFixed(1) + '" r="' + r + '"/>';
-  const path = (cls) => '<path class="' + cls + '" pathLength="1" d="' + d + '"/>';
-  return '<svg aria-hidden="true" viewBox="-30 -30 ' + (w + 60) + ' ' + (h + 60) + '" stroke-linejoin="round" fill="none">'
-    + path('ap-outline') + (large ? path('bt-trace') + track.sectorMarks.map((i) => dot(i, 6, 'bt-split')).join('') : '')
-    + dot(0, large ? 10 : 23, 'ap-start') + '</svg>';
+// Where each corner's name goes: as near its bend as it finds room, best on the outside of it, or else beside it or inside.
+// One that finds none is left out: a long circuit has more names than its plan has room for. x, y: its middle; w, h: half its size.
+const LETTER = [12.4, 20];                     // a letter as .in-map text is set, with its spacing
+function cornerNames(corners, n, x, y) {
+  const names = [], reach = Math.max(3, Math.round(n / 90));
+  for (const { name, index: i } of corners.filter((c, k) => corners.findIndex((o) => o.name === c.name) === k)) {      // (a name given to several bends: at the first)
+    const w = name.length * LETTER[0] / 2, h = LETTER[1] / 2;
+    // outwards: from the middle of the chord across the bend to the bend
+    const ox = x(i) - (x(i - reach) + x(i + reach)) / 2, oy = y(i) - (y(i - reach) + y(i + reach)) / 2, l = Math.hypot(ox, oy) || 1, out = [ox / l, oy / l];
+    const spots = [14, 30, 50].flatMap((far) => [out, [1, 0], [-1, 0], [-out[0], -out[1]]].map(([dx, dy]) => {
+      const away = far + Math.abs(dx) * w + Math.abs(dy) * h;
+      return { name, i, x: x(i) + dx * away, y: y(i) + dy * away, w, h };
+    }));
+    const clear = (s) => {
+      for (let k = 0; k < n; k++) if (Math.abs(x(k) - s.x) < w + 7 && Math.abs(y(k) - s.y) < h + 7) return false;
+      return !names.some((c) => Math.abs(c.x - s.x) < w + c.w + 6 && Math.abs(c.y - s.y) < 2 * h + 2);
+    };
+    const spot = spots.find(clear);
+    if (spot) names.push(spot);
+  }
+  return names;
 }
 
 // A one-off dusk panorama, available while WebGPU is still starting. Each
@@ -114,4 +123,4 @@ function drawAlps(canvas) {
   ridge([.54,.60,.65,.66,.73,.76,.78,.74,.70,.64,.63], '#070e1c', '#17172a', .016);
 }
 
-export { wordmark, titleHtml, bootHtml, titlePage, outline, courseSvg, drawAlps };
+export { ICONS, wordmark, titleHtml, bootHtml, courseSvg, drawAlps };

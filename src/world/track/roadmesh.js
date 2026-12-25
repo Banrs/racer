@@ -2,15 +2,18 @@
 // between the track edge and the barriers (plus a 3 m shelf behind them that meets the terrain).
 // Materials are resolved per pixel from track coordinates (uv = s, d) and a small per-metre data texture,
 // so zone borders stay crisp at any distance.
+import { breathe, finish, inPieces } from '../../core/pieces.js';
 import { groundPages, GROUND_SHADER } from './ground.js';
+import { LANES, WGSL_DRAINAGE_AT } from './drainage.js';
 import { gpu, storageBuffer, shader, renderPipeline, uniformBuffer, sampler, dataTexture, halfArray, MAX_TEXTURE_2D } from '../../gpu/device.js';
 import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, WGSL_RAIN_EXPOSURE, WGSL_RAIN_RINGS, WGSL_RAIN_HITS, MeshBuilder, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, VERTEX_LAYOUT, MODEL } from '../../render/common.js';
 import { WGSL_DRAINAGE } from '../../render/rainPhysics.js';
-import { MAT } from '../../render/textures.js';
+import { MAT, MAT_M, layAt, wildAt } from '../../render/textures.js';
 import { RUT_MAX } from '../../render/tracks.js';
 import { SURF, KERB_W, GRAVEL_INSET, GRAVEL_OUTSET, SHELF, kerbProfile, kerbTooth, kerbStations } from './track.js';
 import { aabbInFrustum, clamp, boxSmooth } from '../../core/math.js';
-import { START_GRID_SIZE, LEMANS, startGridSlot } from '../../sim/race.js';
+import { START_GRID_SIZE, startGridSlot } from '../../sim/race.js';
+import { LEMANS } from '../../sim/lemans.js';
 
 const KIND = { TRACK: 0, VERGE: 1, KERB: 2, SURVEY: 3, SURVEY_KERB: 4, APRON: 5 };
 const OUTER = 3.0;       // shelf behind the barrier line covered by this mesh (m)
@@ -23,29 +26,19 @@ const OUTER = 3.0;       // shelf behind the barrier line covered by this mesh (
 const DATA_ROWS = 4;
 function buildTrackData(track) {
   const n = track.n, d = new Float32Array(n * DATA_ROWS * 4);
-  const ks = boxSmooth(track.curv, 12, 2);
   const smoothFlag = (arr, fn, r = 3, p = 2) => boxSmooth(Float64Array.from(arr, fn), r, p);
   const field=track.surveyRoad?.data, slabs=field?.bowl;
   const gravel = !field && [0, 1].map((s) => smoothFlag(track.runType[s], (v) => (v === SURF.GRAVEL ? 1 : 0)));
   const runoff = !field && [0, 1].map((s) => smoothFlag(track.runType[s], (v) => (v === SURF.RUNOFF ? 1 : 0)));
-  // braking zones: the stretch leading into each slow corner
-  const brakeRaw = new Float32Array(n);
-  for (const c of track.corners) {
-    if (c.radius > 170) continue;
-    const len = Math.min(190, 40 + (170 - c.radius) * 1.15);
-    for (let m = 0; m < len; m++) { const i = ((Math.floor(c.s0 / track.ds) - m) % n + n) % n; brakeRaw[i] = Math.max(brakeRaw[i], 1 - m / len * 0.4); }
-  }
-  const brake = boxSmooth(brakeRaw, 8, 2);
-  const lineD = track.lineD || new Float32Array(n);
+  const none = new Float32Array(n), lineD = track.lineD || none, { laid, braked } = track.rubber || { laid: none, braked: none };
   for (let i = 0; i < n; i++) {
-    const rubber = Math.min(1, Math.abs(ks[i]) * 75 + brake[i] * 0.85 + 0.12);
-    d.set([track.hw[i], lineD[i], rubber, track.edgeShift[i]], i * 4);
+    d.set([track.hw[i], lineD[i], laid[i], track.edgeShift[i]], i * 4);
     const a=6*i;
     const first = field ? slabs?.[a+2] ?? 0 : gravel[0][i];
     const second = field ? (slabs?.[a+1] ? slabs[a+3] : -5) : gravel[1][i];
     d.set([track.wall[0][i], track.wall[1][i], first, second], (n+i)*4);
     d.set([field ? slabs?.[a+4] ?? 0 : runoff[0][i], field ? slabs?.[a+5] ?? 0 : runoff[1][i],
-           brake[i], track.kerbScheme[0][i] + 4*track.kerbScheme[1][i]], (2*n+i)*4);
+           braked[i], track.kerbScheme[0][i] + 4*track.kerbScheme[1][i]], (2*n+i)*4);
     if (field) d.set([field.phaseK[2*i],field.phaseK[2*i+1],slabs?.[a]??0,slabs?.[a+1]??0], (3*n+i)*4);
   }
   return d;
@@ -188,10 +181,11 @@ function surveyNormals(xyz, faces, material) {
   return normal;
 }
 
-function addSurveySurface(track, mb) {
+function* addSurveySurface(track, mb) {
   const { xyz, faces, material, offsets, stations, columns, data }=track.surveyRoad;
   const count=stations.length, L=track.length, base=track.n*columns;
   const normal=surveyNormals(xyz,faces,material);
+  yield;
   const chunks=Math.ceil(L/ROAD_CHUNK), parts=[];
   // A counting sort keeps adjacent chunks contiguous in both index
   // streams without retaining one JavaScript array per section.
@@ -218,9 +212,9 @@ function addSurveySurface(track, mb) {
     else cache.set(code,made+1);
     return made;
   };
-  function emit(to) {
+  function* emit(to) {
     let j=0;
-    for (let k=0;k<chunks;k++) {
+    for (let k=0;k<chunks;k++, yield) {
       if (begin[k]===begin[k+1]) continue;
       const first=mb.icount, box=to?null:[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity];
       for (let p=begin[k];p<begin[k+1];p++) {
@@ -244,8 +238,8 @@ function addSurveySurface(track, mb) {
       else parts.push({box,ranges});
     }
   }
-  emit(null);
-  emit(surveyLodVertices(track));
+  yield* emit(null);
+  yield* emit(surveyLodVertices(track));
   return parts;
 }
 
@@ -257,14 +251,16 @@ function emitGrid(mb, base, rows, cols, step = 1) {
   }
 }
 
-function buildMeshes(track) {
+function buildMeshes(track) { return finish(meshes(track)); }
+// (the same as a job: core/pieces.js)
+function* meshes(track) {
   const n = track.n, ds = track.ds;
   const outer = track.def.env.meshOuter ?? OUTER, skirt = track.def.env.meshSkirt ?? 0;
   const road = track.surveyRoad;
   const mb = road ? new MeshBuilder(road.stations.length + n*3, Math.ceil(road.faces.length*1.55))
                   : new MeshBuilder(n * 34, n * 180);
   if (road) {
-    mb.parts = { surveyRoad: addSurveySurface(track, mb) };
+    mb.parts = { surveyRoad: yield* addSurveySurface(track, mb) };
     return mb;
   }
   const f = {};
@@ -430,7 +426,7 @@ const BOWL_WGSL = /* wgsl */`
       let end = mix(panel.y,min(panel.y,split.y),row);
       let amount = across*smoothstep(-max(.001,.5*wS),max(.001,.5*wS),end);
       if (amount > 0.) {
-        var slab = lay(${MAT.CONCRETE},p.xz/2.5,gx/2.5,gy/2.5);
+        var slab = ${layAt('CONCRETE')};
         let joint = abs(fract(panel.x+.5)-.5);
         let crossCut = cov(joint,-.0025,.0025,wS*.26);
         let seam = select(0.,cov(x,split.x-.009,split.x+.009,width),split.x>0.);
@@ -456,6 +452,8 @@ struct RoadU { length: f32, poleBar: f32, slotGap: f32, poleLat: f32, gridStart:
 @group(1) @binding(0) var<uniform> ru: RoadU;
 @group(1) @binding(1) var trackData: texture_2d<f32>;
 @group(1) @binding(2) var dataSamp: sampler;
+@group(1) @binding(3) var drainTex: texture_2d<f32>;
+${WGSL_DRAINAGE_AT(n)}
 ${n > MAX_TEXTURE_2D ? TDATA_FOLDED(n) : TDATA}
 
 struct VIn { @location(0) pos: vec3f, @location(1) normal: vec4f, @location(2) uv: vec2f, @location(3) color: vec4f }
@@ -502,6 +500,13 @@ fn nz2(uv: vec2f, g1: vec2f, g2: vec2f) -> vec4f {
   let lod = 0.5 * log2(max(1.0, max(axes.x * 0.25, axes.y) * size * size));
   return textureSampleLevel(noiseTex, sampAniso, uv, lod);
 }
+// How the surface lies (-1..1 or so): the two longest waves of the noise. A road's unevenness grows with its wavelength
+// (ISO 8608), so water lies in long, smooth shapes, with no specks in them.
+fn swell(uv: vec2f, g1: vec2f, g2: vec2f) -> f32 {
+  let axes = footprint(g1, g2);
+  let size = f32(textureDimensions(noiseTex).x);
+  return 4.0 * textureSampleLevel(noiseTex, sampAniso, uv, max(0.5 * log2(max(1.0, max(axes.x * 0.25, axes.y) * size * size)), log2(size) - 6.0)).r - 2.0;
+}
 
 // Paired samples along the principal axis for the two overlapping
 // asphalt textures. Share one footprint across colour, height, normals,
@@ -525,26 +530,49 @@ fn asphalt(uv: vec2f, gx: vec2f, gy: vec2f) -> Lay {
 }
 fn asphalt2(p: vec2f, gx: vec2f, gy: vec2f) -> Lay {
   let rq = mat2x2f(0.8, 0.6, -0.6, 0.8);
-  var a2 = asphalt(rq * p / 1.13 + vec2f(0.37, 0.61), rq * gx / 1.13, rq * gy / 1.13);
+  var a2 = asphalt(rq * p / 2.3 + vec2f(0.37, 0.61), rq * gx / 2.3, rq * gy / 2.3);
   a2.n = transpose(rq) * a2.n;
   return a2;
 }
-// Water left by the rain (view.misc.w: 0 dry .. 1 soaked). It gathers in the shallow hollows of the surface, which
-// run along the direction of travel, so the same spot goes through three stages as the level rises: x = damp (the
-// surface is dark with water), y = a film that glosses the texture over, z = a standing puddle.
-// sd: metres along and across the track with their screen derivatives; bias: local offset of the level; h: height
-// of the surface texture; open: how much of the rain reaches the spot (what runs in and what the tyres carry keep a
-// third of the water under a roof). The pattern repeats a whole number of times around the lap, so it has no seam at
-// the line.
-fn waterOn(sd: vec2f, dx: vec2f, dy: vec2f, bias: f32, h: f32, open: f32) -> vec3f {
+// Water left by the rain (view.misc.w: 0 dry .. 1 soaked): x = how damp the surface is (dark with water), y = how high the
+// water stands, in mm above the tops of the stones (below 0 it lies between them). It gathers in the shallow hollows of
+// the surface, which run along the direction of travel.
+// sd: metres along and across the track with their screen derivatives; bias: local offset of the level; open: how much of
+// the rain reaches the spot (what runs in and what the tyres carry keep a third of the water under a roof). The pattern
+// repeats a whole number of times around the lap, so it has no seam at the line.
+fn waterOn(sd: vec2f, dx: vec2f, dy: vec2f, bias: f32, open: f32) -> vec2f {
   let w = view.misc.w;
-  if (w < 0.001) { return vec3f(0.0); }
+  if (w < 0.001) { return vec2f(0.0, -9.0); }
   let k1 = vec2f(round(ru.length / 31.0) / ru.length, 1.0 / 8.3);
   let k2 = vec2f(round(ru.length / 140.0) / ru.length, 1.0 / 27.0);
-  let a = nz2(sd * k1 + vec2f(0.13, 0.57), dx * k1, dy * k1);
-  let b = nz2(sd * k2 + vec2f(0.71, 0.29), dx * k2, dy * k2);
-  let lvl = w * 1.5 - 0.62 + (a.r - 0.5) * 0.75 + (b.g - 0.5) * 1.1 + bias;
-  return vec3f(smoothstep(-0.34, 0.02, lvl), smoothstep(0.0, 0.34, lvl), smoothstep(0.4, 0.52, lvl - (h - 0.5) * 0.16)) * mix(0.35, 1.0, open);
+  let lvl = w * 1.5 - 0.62 + 0.2 * swell(sd * k1 + vec2f(0.13, 0.57), dx * k1, dy * k1) + 0.35 * swell(sd * k2 + vec2f(0.71, 0.29), dx * k2, dy * k2) + bias;
+  return vec2f(smoothstep(-0.34, 0.02, lvl) * mix(0.35, 1.0, open), 1.7 * (lvl - 0.42) - 1.2 * (1.0 - open));
+}
+// Water in a bed of stones, seen from a camera. No pixel of a wet road is half a mirror: part of it is open water, the
+// rest stone standing out of it in a wet skin, and the two send back light in lobes of their own.
+//   level: the water over the stones' tops, mm; h: the height of the surface here (the scan's, 0..1); pits: the mean depth
+//   of the texture, mm (as the sand patch test measures it: 0.7 on a new wearing course); w: metres the sample averages
+//   over; c: the cosine between the view and the road's normal.
+// The scan's heights spread about their mean by 0.57 of that depth. What of the spread lies within the sample makes the
+// share of it under water a cumulative normal distribution (Phi: Bowling et al. 2009).
+struct Bed {
+  cover: f32,       // the share under water
+  seen: f32,        // that share as the camera sees it: at a glancing angle the stones that stand out hide the water behind them
+  stand: f32,       // 0 a film between stones .. 1 standing water, deep enough for waves
+  rough: f32,       // roughness of the water's face: the stones show through a thin film, and less the deeper they lie
+  relief: f32,      // how much of the stones' slope it still follows
+}
+fn wetBed(level: f32, h: f32, pits: f32, w: f32, c: f32) -> Bed {
+  let over = level - (h - 0.97) * pits / 0.35;
+  let blur = 1.0 - 1.0 / (1.0 + sq(w / 0.0075));
+  let sd = sqrt(sq(0.57 * pits) * blur + 0.0036);
+  let x = clamp(over / sd, -4.0, 4.0);
+  let bell = 0.3989 * exp(-0.5 * x * x); let cover = 1.0 / (1.0 + exp(-x * (1.5976 + 0.07056 * x * x)));
+  let proud = max(-over, sd * (bell - x * (1.0 - cover)));               // mean height of stone above the water, mm
+  let deep = max(over, sd * (bell + x * cover) / max(cover, 1e-3));      // mean depth of what is under it
+  let relief = exp(-deep / 0.3);
+  let rise = max(c, 0.004) / sqrt(max(1.0 - c * c, 1e-4));
+  return Bed(cover, cover * exp(-proud / (8.0 * rise)), smoothstep(-0.1, 0.7, level), sqrt(sqrt(0.08 * blur * relief * relief + 4e-6)), relief);
 }
 ${WGSL_RAIN_EXPOSURE}
 ${WGSL_RAIN_RINGS}
@@ -645,9 +673,11 @@ fn rutH(t: vec4f) -> f32 {
   var su = surfaceDefault();
   var nDetail = vec2f(0.0);
   var open = 1.0;
-  var film = vec3f(0.0);                                   // the water here (as waterOn), for the surveyed lines
+  var film = vec3f(0.0);                                   // damp, under water, standing water: for the surveyed lines
   var laidOn = 0.0;                                        // rubber laid over them
   if (view.misc.w > 0.001) { open = rainExposure(p, N0); }
+  let grain = max(min(length(gx), length(gy)), px * 0.125);                // metres the material's samples average over
+  let facing = dot(normalize(view.camPos.xyz - p), N0);
 
   if (kind == ${KIND.TRACK}u) {
     // ---------------- racing surface ----------------
@@ -657,11 +687,11 @@ fn rutH(t: vec4f) -> f32 {
     let patchMask = smoothstep(0.44, 0.56, nz2(p.xz / 5.3 + vec2f(0.21, 0.4), gx / 5.3, gy / 5.3).r);
     var L: Lay;
     if (patchMask <= 0.0) {
-      L = asphalt(p.xz / 0.9, gx / 0.9, gy / 0.9);
+      L = asphalt(p.xz / ${MAT_M.ASPHALT}, gx / ${MAT_M.ASPHALT}, gy / ${MAT_M.ASPHALT});
     } else if (patchMask >= 1.0) {
       L = asphalt2(p.xz, gx, gy);
     } else {
-      L = layMix(asphalt(p.xz / 0.9, gx / 0.9, gy / 0.9), asphalt2(p.xz, gx, gy), patchMask);
+      L = layMix(asphalt(p.xz / ${MAT_M.ASPHALT}, gx / ${MAT_M.ASPHALT}, gy / ${MAT_M.ASPHALT}), asphalt2(p.xz, gx, gy), patchMask);
     }
     let fine = nz2(p.xz / 2.7, gx / 2.7, gy / 2.7);
     // one surface, well kept and a season into its use: no joints, saw cuts, cracks or patched sections, no stains. What it
@@ -672,22 +702,30 @@ fn rutH(t: vec4f) -> f32 {
     let lane = (d + 40.0) / 4.5;
     let lf = fract(lane); let li = floor(lane);
     let tone = mix(hash21(vec2f(li, 3.1)), hash21(vec2f(li + 1.0, 3.1)), smoothstep(0.0, 1.0, lf)) - 0.5;
-    // (a season's traffic has begun to wear the binder off the stone: a shade lighter than new, not yet pale)
-    var alb = L.c * 0.92 * (0.85 + 0.30 * mLong.r) * (0.88 + 0.24 * mMid.r) * (1.0 + 0.2 * tone);
+    // The screed and the rollers leave fine lines along the road, a few centimetres wide and many metres long. Seen along
+    // the road they are what is left of its grain in the distance: foreshortening closes up the stones first.
+    let drawn = nz2(vec2f(s / 17.0, d / 0.62), vec2f(dux.x / 17.0, dux.y / 0.62), vec2f(duy.x / 17.0, duy.y / 0.62));
+    // (new asphalt sends back some 5 % of the light, near black binder about paler stone; an old road twice or three times that)
+    var alb = vec3f(0.057, 0.0565, 0.0555) * pow(L.c / vec3f(0.080, 0.078, 0.075), vec3f(1.5))
+            * (0.85 + 0.30 * mLong.r) * (0.88 + 0.24 * mMid.r) * (1.0 + 0.2 * tone) * (1.0 + 0.55 * (drawn.r - 0.5));
     var rough = L.r;
-    // The racing line is rubbered in: soft-edged, a shade darker and smoother, streaked along the direction of travel,
-    // and strongest where the cars brake and corner. Sliding tyres leave the actual marks below.
+    // The racing line is rubbered in, as much as the field's tyres work on it (sim/line.js rubber): a shade darker and
+    // smoother, streaked along the direction of travel. The left and the right wheels lay it, in two tracks on a straight
+    // that run into one band where the drivers' lines fan out. Sliding tyres leave the actual marks below.
     let lo = d - t0.y;
     let streak = nz2(vec2f(s / 95.0, d / 2.3), vec2f(dux.x / 95.0, dux.y / 2.3), vec2f(duy.x / 95.0, duy.y / 2.3));
     let streak2 = nz2(vec2f(s / 31.0, d / 0.9), vec2f(dux.x / 31.0, dux.y / 0.9), vec2f(duy.x / 31.0, duy.y / 0.9));
     let core = exp(-sq(lo / 1.05)); let skirt = exp(-sq(lo / 2.4));
     let load = 0.34 + 0.66 * t0.z;
-    let rub = sat((core * 0.75 + skirt * 0.4) * load * (0.5 + 0.75 * streak.a + 0.3 * (streak2.r - 0.5)));
-    alb = mix(alb, vec3f(0.026, 0.026, 0.028), rub * 0.58);
+    let fan = mix(0.55, 1.05, t0.z);
+    let wheels = exp(-sq((lo - 0.8) / fan)) + exp(-sq((lo + 0.8) / fan));
+    // (laid by one tyre after another: a sheaf of narrow lines, not a wash)
+    let rub = sat((wheels * 0.62 + skirt * 0.4) * load * (0.5 + 0.75 * streak.a + 0.9 * (streak2.r - 0.5) + 1.3 * (drawn.r - 0.5)));
+    alb = mix(alb, vec3f(0.026, 0.026, 0.028), rub * 0.35);
     rough = mix(rough, 0.48, rub * 0.36);
     // Where the field brakes, the pairs of streaks earlier races left: each a car's track wide, fading in as its wheels
     // came near locking and out as they were let go.
-    let braked = smoothstep(0.55, 0.95, t0.z);
+    let braked = smoothstep(0.25, 0.8, tdata(s, 2.0).z);
     var streaks = 0.0;
     if (braked > 0.0) {
       for (var k = 0; k < 3; k++) {
@@ -781,57 +819,78 @@ fn rutH(t: vec4f) -> f32 {
     laidOn = laid * 0.78;
     // ---- after rain: water lies longest toward the edges, and the cars dry the line they drive first
     let dryLine = (core * 0.5 + skirt * 0.6) * load * 1.25 * (1.0 - smoothstep(0.62, 0.9, view.misc.w));
-    var wt = waterOn(in.uv, dux, duy, smoothstep(-2.4, -0.2, e) * 0.22 - dryLine, L.h, open);
-    if (view.venue.y > 0.05 && wt.y > 0.0) {
-      let gD = vec2f(dux.y * gy.y - duy.y * gx.y, duy.y * gx.x - dux.y * gy.x) * sgG;
-      let tD = gD / max(length(gD), 1e-12);
-      // Texture depth is estimated from the stone, roller and rubber
-      // masks. Retain the slow wetting/drying state after a shower.
-      let textureDepth = clamp(0.71 + 0.22 * (L.h - 0.5) + 0.33 * (mMid.r - 0.5) - 0.11 * rub, 0.42, 1.05);
-      let depth = filmDepth(N0, tD, d - t0.w, t0.x, textureDepth);
-      let hollows = 0.43 * (mLong.r - 0.5) + 0.41 * (streak.r - 0.5) + 0.17 * (fine.r - 0.5)
-                  + 0.63 * (mMid.g - 0.39) + 0.20 * (streak2.g - 0.39);
-      let pooled = smoothstep(-0.22, 0.19, depth + hollows) * wt.y;
+    let wt = waterOn(in.uv, dux, duy, smoothstep(-2.4, -0.2, e) * 0.22 - dryLine, open);
+    var level = wt.y;
+    // Texture depth as the sand patch test finds it varies by a fifth from place to place; rubber and paint fill it.
+    let pits = clamp(0.71 + 0.33 * (mMid.r - 0.5) + 0.4 * (fine.r - 0.5) + 0.3 * (drawn.r - 0.5) - 0.11 * rub, 0.42, 1.05) * (1.0 - 0.5 * paint);
+    var runs = vec2f(0.0);
+    if (view.venue.y > 0.05 && wt.x > 0.0) {
+      let drain = drainageAt(s / ru.length, 0.5 + 0.5 * (d - t0.w) / t0.x); let fall = length(drain.yz);
+      let depth = filmDepth(drain.x, fall, pits);
+      // The road is even to 2 or 3 mm under a 3 m straightedge (the tolerance new wearing courses are laid to). Where it
+      // lies all but level the water stands in those hollows, which the paver leaves long and narrow, and in the two wheel
+      // tracks of the line. On a slope a hollow of a millimetre holds nothing: there the water is a sheet that thickens on
+      // its way down. (Shorter hollows, by the same spectrum, ISO 8608: a displacement that falls with the wavelength, about
+      // 0.3 mm over waves of a third of a metre to three.)
+      let still = 1.0 - smoothstep(0.004, 0.013, fall);
+      let ruts = exp(-sq((abs(lo) - 0.82) / 0.27)) * load;
+      let lie = vec2f(round(ru.length / 90.0) / ru.length, 1.0 / 16.0);
+      let lies = depth + mix(0.15, 1.6, still) * swell(in.uv * lie, dux * lie, duy * lie) + mix(0.12, 0.35, still) * ruts
+               + mix(0.2, 1.0, still) * (1.4 * (mMid.r - 0.5) + 0.8 * (fine.r - 0.5));
       let inflow = smoothstep(0.05, 2.0, view.venue.y) * smoothstep(0.25, 0.76, view.misc.w);
-      wt.z = mix(wt.z, pooled, 0.94 * inflow);
+      level = mix(level, lies - 1.2 * (1.0 - open), 0.94 * inflow);
+      // and it is seen to run: a sheet this thin breaks into low waves that roll downhill faster than the water itself
+      // (Balmforth & Mandre 2004, 'Dynamics of roll waves'). Two copies of the pattern take turns, so that it can follow
+      // the slope round a bend.
+      if (px < 0.12) {
+        let roll = normalize(N0.xz + vec2f(1e-5, 0.0)) * 0.7; let beat = fract(view.camPos.w * 0.5 + vec2f(0.0, 0.5));
+        let gap = max(px, 0.03); let turns = abs(2.0 * beat.x - 1.0);
+        var rise = vec3f(0.0);
+        for (var k = 0; k < 3; k++) {
+          let q = (p.xz + vec2f(select(0.0, gap, k == 1), select(0.0, gap, k == 2))) / 1.7;
+          rise[k] = mix(nz2(q - roll * beat.x, gx / 1.7, gy / 1.7).r, nz2(q - roll * beat.y + 0.37, gx / 1.7, gy / 1.7).r, turns);
+        }
+        runs = (rise.yz - rise.x) / gap * (0.0012 * inflow * smoothstep(-0.4, 0.5, level) * sat(fall / 0.03) * (1.0 - smoothstep(0.04, 0.12, px)));
+      }
     }
-    // the film as the tyres have left it (the simulated field): cleared where they ran, heaped beside, levelling
-    // again; the damp stays
-    var heaped = 0.0;
+    // the water as the tyres have left it (the simulated field): pressed down between the stones where they ran, heaped
+    // beside, levelling again
+    var more = 0.0;
     if (view.misc.w > 0.001) {
-      let ws = waterShift(p.xz); let part = sat(-ws); let more = sat(ws);
-      wt.y = sat(wt.y * (1.0 - 0.85 * part) + more * 0.3 * wt.x); wt.z = sat(wt.z * (1.0 - 0.95 * part) + 0.65 * more * wt.y);
-      heaped = more * wt.y;
+      let ws = waterShift(p.xz); more = sat(ws);
+      level = mix(level, min(level, -0.8 * pits), 0.9 * sat(-ws)) + 0.6 * more;
     }
-    film = wt;
+    let bed = wetBed(level, L.h, pits, grain, facing);
+    film = vec3f(1.0, bed.cover, bed.stand) * wt.x;
+    let heaped = more * film.y;
     alb *= mix(1.0, mix(0.52, 0.85, paint), wt.x);                            // wet stone and binder are darker, paint hardly
-    let filmRoughness = 0.18 + 0.085 * (fine.r - 0.5) + 0.09 * (streak.g - 0.45);
-    rough = mix(mix(mix(rough, 0.38, wt.x * 0.9), filmRoughness, wt.y), 0.044, wt.z);
-    flatten = max(flatten, max(wt.y * 0.55, wt.z));
     // rain falling now: the rings of the drops on the film and the puddles close by, a ruffled surface further off
-    let rain = view.misc.z * wt.y * open;
-    // Short waves where the tyres have shouldered water aside. Farther
-    // away, these become a wider rather than a broken specular highlight.
-    rough = rainRuffle(rough, rain, px);
-    rough = mix(rough, max(rough, 0.19), heaped);
+    let rain = view.misc.z * film.y * open * mix(0.3, 1.0, bed.stand);
+    // Waves too short for the pixel widen the highlight instead: those the drops beat up, by how hard it rains, and the
+    // wind's, which come and go in patches as its gusts cross the road. Then the ones where tyres have shouldered water aside.
+    let gust = max(1.0 + 1.3 * swell((p.xz - view.wind.xy * (6.0 * view.camPos.w)) / 130.0, gx / 130.0, gy / 130.0), 0.0) * view.wind.z;
+    let beaten = (1e-4 * min(view.venue.y, 40.0) * mix(0.3, 1.0, bed.stand) + 6e-4 * gust * bed.stand) * film.y * open * smoothstep(0.003, 0.013, px);
+    var face = sqrt(sqrt(sq(sq(bed.rough)) + beaten));
+    face = mix(face, max(face, 0.19), heaped);
     var wave = vec3f(0.0);
     if (rain > 0.01 && px < 0.4) {
-      let strength = rain * mix(0.21, 1.0, wt.z) * min(1.5, view.wind.z);
+      let strength = rain * min(1.5, view.wind.z);
       wave = sheetWaves(p.xz, gx, gy, strength * (1.0 - smoothstep(0.25, 0.4, px)));
-      rough = sqrt(sqrt(sq(sq(rough)) + wave.z));
+      face = sqrt(sqrt(sq(sq(face)) + wave.z));
     }
+    // The surface buffer has one lobe: the water's, wherever there is any to see. The stones' is the lighting's (its MODEL.ROAD).
+    let mirror = bed.seen * smoothstep(0.5, 1.0, wt.x);
+    rough = mix(mix(rough, 0.5, wt.x), face, smoothstep(0.0, 0.12, mirror));
     su.albedo = alb; su.roughness = rough;
     // (water filling the texture leaves no pits to shade the sky's reflection)
-    su.ao = mix(mix(L.ao, 1.0, 0.35), 1.0, max(wt.y * 0.55, wt.z));
-    // (a film of water takes the place of the polished tops: the roughness above already carries it)
-    // One byte holds two UNORM4 values. Polished stone (0..0.5)
-    // occupies the low nibble and film coverage the high nibble.
+    su.ao = mix(mix(L.ao, 1.0, 0.35), 1.0, film.y);
+    // One byte: 0..31 a dry road, how polished its stones are (to 0.5); from 32 on a wet one, the share of open water.
     su.model = ${MODEL.ROAD}.0;
-    su.param = (round(30.0 * polish * (1.0 - wt.y)) + 16.0 * round(15.0 * wt.y)) / 255.0;
-    nDetail = L.n * (1.0 - flatten) * 0.7;
+    su.param = select(round(62.0 * polish * (1.0 - sat(2.0 * wt.x))), 32.0 + 223.0 * mirror, wt.x > 0.5) / 255.0;
+    nDetail = L.n * ((1.0 - flatten) * mix(1.0, bed.relief, film.y)) - runs * film.y;
     if (rain > 0.01) {
-      let impacts = localImpacts(p.xz, px, wt.z, gx, gy);
-      nDetail += (rainRings(p.xz, px, wt.z, gx, gy) + impacts) * rain - wave.xy;
+      let impacts = localImpacts(p.xz, px, bed.stand, gx, gy);
+      nDetail += (rainRings(p.xz, px, bed.stand, gx, gy) + impacts) * rain - wave.xy;
     }
     if (heaped > 0.015 && px < 0.23) {
       // Gradient of the actual displaced water surface, in world axes.
@@ -839,11 +898,15 @@ fn rutH(t: vec4f) -> f32 {
       let dx = vec2f(span, 0.0); let dz = dx.yx;
       let dh = vec2f(waterShift(p.xz + dx) - waterShift(p.xz - dx),
                      waterShift(p.xz + dz) - waterShift(p.xz - dz));
-      nDetail -= dh * (0.0025 / (2.0 * span)) * wt.y * (1.0 - smoothstep(0.07, 0.23, px));
+      nDetail -= dh * (0.0025 / (2.0 * span)) * film.y * (1.0 - smoothstep(0.07, 0.23, px));
     }
+    // Specular anti-aliasing (specAA) from the relief itself: past a texel to the pixel, neighbours differ by twice its
+    // variance. Taken from the neighbours, it met helper pixels off a triangle's edge whose texture reads can come back
+    // empty: a normal lying flat, and dull flecks all over a wet road.
+    su.roughness = sqrt(sqrt(sq(sq(rough)) + min(0.198 * dot(nDetail, nDetail) * smoothstep(0.0005, 0.003, px), 0.066)));
   } else if (kind == ${KIND.KERB}u) {
     // ---------------- kerb ----------------
-    let c = lay(${MAT.CONCRETE}, p.xz / 1.9, gx / 1.9, gy / 1.9);
+    let c = ${layAt('CONCRETE')};
     let phase=${planar ? 'select(tdata(s,3.).y,tdata(s,3.).x,left)' : 's/4.0'};
     let par = halfWave(phase, wS * 0.25);                  // (a pair of blocks is about 4 m long)
     // paint scheme of this side (track data row 2, w: left + 4 * right): 0 red and white, 1 red and yellow,
@@ -867,16 +930,17 @@ fn rutH(t: vec4f) -> f32 {
     laidOn = laid * 0.78;
     col = mix(col, vec3f(0.02), laidOn);
     // wet paint shines
-    let wk = waterOn(in.uv, dux, duy, 0.05, 0.5, open);
-    film = wk;
+    let wk = waterOn(in.uv, dux, duy, 0.05, open);
+    let bed = wetBed(wk.y, c.h, 0.3, grain, facing);
+    film = vec3f(1.0, bed.cover, bed.stand) * wk.x;
     // serrated profile: ribs across the direction of travel every 0.6 m (matching the kerb mesh and physics teeth).
     su.albedo = col * mix(1.0, 0.8, wk.x);
     let ribF = fract(s / 0.6);
     let drop = cov(ribF, 0.84, 1.0, wS / 0.6);
     let ribs = sat(1.6 - wS / 0.2) * smoothstep(0.02, 0.2, e);
     let ribAO = 1.0 - 0.2 * ribs * max(drop, smoothstep(0.25, 0.0, ribF));       // (kept faint: a strong regular pattern strobes at speed)
-    su.roughness = mix(mix(0.44, 0.6, rub) + chip * 0.05, 0.13, wk.x * 0.9); su.ao = mix(c.ao, 1.0, 0.5) * ribAO;
-    nDetail = c.n * 0.4 * (1.0 - wk.y * 0.6) - tS * (mix(0.07, -0.35, drop) * ribs);
+    su.roughness = mix(mix(0.44, 0.6, rub) + chip * 0.05, mix(0.36, max(bed.rough, 0.08), bed.seen), wk.x * 0.9); su.ao = mix(c.ao, 1.0, 0.5) * ribAO;
+    nDetail = c.n * 0.4 * (1.0 - film.y * 0.6) - tS * (mix(0.07, -0.35, drop) * ribs);
   } else {
     // ---------------- verge: grass, gravel bed, painted run-off, shelf behind the barrier ----------------
     let t1 = tdata(s, 1.0); let t2 = tdata(s, 2.0);
@@ -899,7 +963,7 @@ fn rutH(t: vec4f) -> f32 {
     // (plain soil: the stones of open ground, repeating along the whole lap, do not belong on a kept verge)
     let dirtW = (1.0 - smoothstep(0.03, 0.2, e + (fine.r - 0.5) * 0.14)) * 0.75;
     if (dirtW > 0.0) {
-      var dirt = layWild(${MAT.DIRT}, p.xz / 3.1, gx / 3.1, gy / 3.1);
+      var dirt = ${wildAt('DIRT')};
       dirt.c = mix(dirt.c, vec3f(0.1, 0.082, 0.058), 0.8); dirt.h = mix(dirt.h, 0.4, 0.8);
       L = hblend(L, dirt, dirtW);
     }
@@ -923,7 +987,7 @@ fn rutH(t: vec4f) -> f32 {
     var grav = Lay(vec3f(0.0), 0.0, vec2f(0.0), 0.0, 0.0);
     var gMask = gIn;
     if (gIn > 0.0) {
-      grav = layWild(${MAT.GRAVEL}, p.xz / 1.7, gx / 1.7, gy / 1.7);
+      grav = ${wildAt('GRAVEL')};
       ${planar ? `if (loose >= 0.) {
         // The contact patch sees the mean. Resolve clumps of turf
         // and individual pebbles only in the mapped mixed margins.
@@ -946,7 +1010,7 @@ fn rutH(t: vec4f) -> f32 {
     if (gMask > 0.) { L = layMix(L,grav,sat(gMask/max(.00001,1.-rMask))); }` :
     `L.c *= 1.0 - 0.45 * sat(1.0 + gEdge / 0.05) * (1.0 - gIn);
     if (edging > 0.0) {
-      var edg = lay(${MAT.CONCRETE}, p.xz / 1.3, gx / 1.3, gy / 1.3);
+      var edg = ${layAt('CONCRETE')};
       edg.c = mix(edg.c, vec3f(0.5, 0.5, 0.48), 0.6) * (0.92 + 0.12 * fine.r);
       edg.c = mix(edg.c, grav.c, step(0.9, fine.b) * 0.7);                      // a stone or two kicked onto it
       L = layMix(L, edg, edging);
@@ -958,7 +1022,7 @@ fn rutH(t: vec4f) -> f32 {
     // painted asphalt run-off
     var coat = 0.0;
     if (rMask > 0.001) {
-      var asp = layWild(${MAT.ASPHALT}, p.xz / 0.97, gx / 0.97, gy / 0.97);
+      var asp = ${wildAt('ASPHALT')};
       asp.c *= 1.12;
       ${planar ? `asp.c=mix(asp.c,field.paint.rgb*(.92+.16*fine.b),field.paint.a*.95);
       asp.r=mix(asp.r,.51,field.paint.a);
@@ -978,8 +1042,9 @@ fn rutH(t: vec4f) -> f32 {
       L = layMix(L, asp, rMask);
     }
     // wet: the painted run-off like the track (puddles and all), the gravel only darker
-    let wv = waterOn(in.uv, dux, duy, 0.08, L.h, open) * vec3f(max(rMask, gMask * 0.8), rMask, rMask);
-    film = wv;
+    let wv = waterOn(in.uv, dux, duy, 0.08, open) * vec2f(max(rMask, gMask), 1.0);
+    let bed = wetBed(wv.y + 0.5 * (fine.r - 0.5), L.h, 0.9 - 0.4 * coat, grain, facing);
+    film = vec3f(wv.x, bed.cover * rMask * wv.x, bed.stand * rMask * wv.x);
     // (grass the wheels have pressed flat lies paler and shinier than the turf standing beside it; where a wheel
     // slid, the turf is torn down to the soil)
     let turf = wt0 * sat(1.0 - gIn - rMask);
@@ -991,12 +1056,17 @@ fn rutH(t: vec4f) -> f32 {
     laidOn = laid * 0.78;
     L.c = mix(L.c, vec3f(0.02), laidOn); L.r = mix(L.r, 0.44, laid * 0.5);
     // (paint seals the stone, so water darkens it little)
-    su.albedo = L.c * mix(1.0, mix(0.58, 0.85, coat), wv.x); su.roughness = mix(mix(mix(L.r, 0.4, wv.x * 0.85), 0.15, wv.y), 0.035, wv.z);
-    su.ao = mix(L.ao, 1.0, max(wv.y * 0.55, wv.z));
+    su.albedo = L.c * mix(1.0, mix(0.52, 0.85, coat), wv.x); su.roughness = mix(L.r, 0.5, wv.x * 0.85);
+    su.ao = mix(L.ao, 1.0, film.y);
+    if (rMask > 0.5 && wv.x > 0.5) {
+      let mirror = bed.seen * smoothstep(0.5, 1.0, wv.x);
+      su.model = ${MODEL.ROAD}.0; su.param = (32.0 + 223.0 * mirror) / 255.0;
+      su.roughness = mix(su.roughness, rainRuffle(bed.rough, view.misc.z * film.y * open, px), smoothstep(0.0, 0.12, mirror));
+    }
     // the turf in the rain: wet blades a little darker, with a sheen (as the meadows, common.js wettenPooled)
     let turfW = view.misc.w * open * sat(1.0 - gIn - rMask);
     su.albedo *= mix(1.0, 0.8, turfW); su.roughness = mix(su.roughness, min(su.roughness, 0.6), turfW);
-    nDetail = L.n * mix(0.9, 1.5, gMask) * (1.0 - max(wv.y * 0.55, wv.z));
+    nDetail = L.n * mix(0.9, 1.5, gMask) * mix(1.0, bed.relief, film.y);
     nDetail -= rutN;
     su.ao *= 1.0 - 0.3 * rutSunk * gMask;
   }
@@ -1033,7 +1103,8 @@ class Road {
     this._uboData = new Float32Array([track.length, pole.bar, pole.bar - second.bar, pole.d, grid?.start ?? 0, 0, pole.bar - 3, 0]);
     this._lemans = false;
     d.queue.writeBuffer(this.ubo, 0, this._uboData);
-    const mb = buildMeshes(track);
+    await breathe();
+    const mb = await inPieces(meshes(track));
     this._chunks(mb.parts);
     this.drawList = [];
     this.mesh = mb.upload('road');
@@ -1043,6 +1114,7 @@ class Road {
         { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
         { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} },
         { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+        { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: {} },
         ...(layoutData ? [{ binding: 6, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } }] : []),
         { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
       ],
@@ -1053,24 +1125,24 @@ class Road {
         { binding: 0, resource: { buffer: this.ubo } },
         { binding: 1, resource: this.dataTex.createView() },
         { binding: 2, resource: sampler('linearURepeat') },
+        { binding: 3, resource: dataTexture('drainage', 'rgba16float', track.drainage.rows, LANES, halfArray(track.drainage.texels()), 8).createView() },
         ...(layoutData ? [{ binding: 6, resource: { buffer: layoutData } }] : []),
         { binding: 5, resource: { buffer: this.impacts } },
       ],
     });
     const module = shader('road', ROAD_WGSL(track.n, !!layoutData, !!track.surveyRoad?.data.bowl));
-    this.lampDepth = await renderPipeline({
+    [this.lampDepth, this.pipe] = await Promise.all([renderPipeline({
       label: 'road-headlamp', layout: d.createPipelineLayout({ bindGroupLayouts: [frameBindGroupLayout()] }),
       vertex: { module, entryPoint: 'vs_lamp', buffers: [VERTEX_LAYOUT] },
       primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: depthShadow(2, 1.8),
-    });
-    this.pipe = await renderPipeline({
+    }), renderPipeline({
       label: 'road-gbuffer',
       layout: d.createPipelineLayout({ bindGroupLayouts: [frameBindGroupLayout(), this.layout] }),
       vertex: { module, entryPoint: 'vs', buffers: [VERTEX_LAYOUT] },
       fragment: { module, entryPoint: 'fs_gbuffer', targets: gbufferTargets() },
       primitive: { topology: 'triangle-list', cullMode: 'back', frontFace: 'ccw' },
       depthStencil: DEPTH_MAIN,
-    });
+    })]);
   }
 
   setLeMans(on) {

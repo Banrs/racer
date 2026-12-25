@@ -10,7 +10,4 @@ research_notes/
 reports/
 tools/rb17/out/
 src/world/cars/rb17/.debug-*.mjs
-tools/survey/.lock_*
-tools/survey/state.json
-
 HANDOFF*.md

@@ -13,29 +13,27 @@
 //                     part of the screen the panels leave free, as shares of it
 //   help              [[keys, pad button or null, what they do], ...]
 import { SETTINGS_SCHEMA, el } from './settings.js';
-import { clamp } from '../core/math.js';
+import { clamp, mod } from '../core/math.js';
 
 const browseHtml = `<section class="ag-sec ag-browse" role="group">
   <div class="br-stage" data-r="brStage"></div>
   <div class="br-wipe" data-r="brWipe" aria-hidden="true" hidden></div>
-  <div class="br-top"><button type="button" class="br-back" data-r="brBack"><i aria-hidden="true">‹</i> Back</button><h1 data-r="brTitle"></h1></div>
+  <div class="br-top"><button type="button" class="br-back" data-r="brBack"><i aria-hidden="true">‹</i> Back</button><h1 class="ag-cap" data-r="brTitle"></h1></div>
   <div class="br-info" data-r="brInfo">
-    <div class="br-head" aria-live="polite"><p class="br-kick" data-r="brKick"></p><h2 data-r="brName"></h2></div>
+    <div class="br-head" aria-live="polite"><p class="ag-kick" data-r="brKick"></p><h2 class="ag-name" data-r="brName"></h2></div>
     <dl class="br-facts" data-r="brFacts"></dl>
     <div class="br-rows" data-r="brRows"></div>
-    <p class="br-note" data-r="brNote"></p>
+    <p class="ag-note br-note" data-r="brNote"></p>
   </div>
   <div class="br-free" data-r="brFree"></div>
   <div class="br-foot">
     <div class="br-strip" role="radiogroup" data-r="brStrip"></div>
     <button type="button" class="br-go" data-r="brGo"></button>
   </div>
-  <div class="ap-help br-help" aria-hidden="true" data-r="brHelp"></div>
+  <div class="ag-help ag-prompt br-help" aria-hidden="true" data-r="brHelp"></div>
 </section>`;
 
-const KEYS = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', Enter: 'accept', NumpadEnter: 'accept', Space: 'accept', Escape: 'back', Backspace: 'back' };
-
-// R: the page's nodes by name; api: the settings (ui.js); onLeave(): back to the menu that opened it
+// R: the page's nodes by name; api: a setting as a row shows it, and its step (ui.js); onLeave(): back to the menu that opened it
 function createBrowse(section, R, api, onLeave) {
   const b = { page: null, id: null };
   let items = [], rows = [], row = 0, left = false;       // (left: selected, on its way out)
@@ -54,7 +52,7 @@ function createBrowse(section, R, api, onLeave) {
         if (label) n.setAttribute('aria-label', it.name + ', ' + label);
         if (it.mark) { const m = el('span', 'br-mark'); m.innerHTML = it.mark; n.append(m); }
         n.append(el('span', '', it.name));
-        n.addEventListener('click', () => { focusRow(0, true); show(at); });
+        n.addEventListener('click', () => show(at));
         n.addEventListener('focus', () => { row = 0; });
         items.push({ id: it.id, node: n });
         line.append(n);
@@ -63,23 +61,20 @@ function createBrowse(section, R, api, onLeave) {
       return g;
     }));
   }
-  function show(at, dir = Math.sign(at - items.findIndex((it) => it.id === b.id))) {
-    const it = items[at];
-    if (!it) return;
-    b.id = it.id;
+  const shown = () => items.findIndex((it) => it.id === b.id);
+  function show(at, dir = Math.sign(at - shown())) {
+    b.id = items[at].id; row = 0;
     items.forEach(({ node }, k) => {
       node.setAttribute('aria-checked', String(k === at));
       node.tabIndex = k === at ? 0 : -1;
     });
-    it.node.focus({ preventScroll: true });
+    items[at].node.focus({ preventScroll: true });
     centre();
     fill(dir);
   }
   // the strip scrolls sideways where it is wider than the screen: the choice on show in the middle of it
   function centre() {
-    const node = items.find((it) => it.id === b.id)?.node;
-    if (!node) return;
-    const r = node.getBoundingClientRect(), h = R.brStrip.getBoundingClientRect();
+    const r = items[shown()].node.getBoundingClientRect(), h = R.brStrip.getBoundingClientRect();
     R.brStrip.scrollLeft += r.left + r.width / 2 - h.left - h.width / 2;
   }
   // what the page says of the choice on show, and whether it can be made
@@ -94,40 +89,30 @@ function createBrowse(section, R, api, onLeave) {
   }
 
   // ---- the settings kept with it, as steppers
-  const optionOf = (key) => { const v = api.get(key), at = api.stepOptions(key).findIndex((o) => o[0] === v); return { at, text: (api.options(key).find((o) => o[0] === v) ?? SETTINGS_SCHEMA[key].options.find((o) => o[0] === v) ?? [v, String(v)])[1] }; };
-  function step(key, dir) {
-    const opts = api.stepOptions(key), to = opts[clamp(optionOf(key).at + dir, 0, opts.length - 1)];
-    if (to && to[0] !== api.get(key)) { api.set(key, to[0]); fillRows(); fill(); }
-  }
   function fillRows() {
     const want = b.page.rows?.() ?? [];
     if (want.map((w) => w.key + !!w.fixed).join() !== rows.map((r) => r.key + !!r.fixed).join()) {
       R.brRows.replaceChildren(...(rows = want.map(({ key, fixed }, k) => {
-        const node = el('div', 'br-set'), prev = el('i', 'arr', '‹'), val = el('b'), next = el('i', 'arr', '›');
+        const node = el('div', 'br-set' + (fixed ? ' fixed' : '')), prev = el('i', 'arr', '‹'), val = el('b'), next = el('i', 'arr', '›');
         node.append(el('span', '', SETTINGS_SCHEMA[key].label), prev, val, next);
         if (!fixed) {
           node.setAttribute('role', 'spinbutton');
           node.setAttribute('aria-label', SETTINGS_SCHEMA[key].label);
           node.tabIndex = 0;
-          prev.addEventListener('click', () => step(key, -1));
-          next.addEventListener('click', () => step(key, 1));
+          prev.addEventListener('click', () => api.step(key, -1));
+          next.addEventListener('click', () => api.step(key, 1));
           node.addEventListener('focus', () => { row = k + 1; });
         }
         return { key, fixed, node, prev, val, next };
       })).map((r) => r.node));
     }
     rows.forEach((r, k) => {
-      const { at, text } = optionOf(r.key), last = api.stepOptions(r.key).length - 1;
+      const { text, first, last } = api.show(r.key);
       r.val.textContent = want[k].fixed || text;
-      r.node.classList.toggle('fixed', !!r.fixed);
       r.node.setAttribute('aria-valuetext', r.val.textContent);
-      r.prev.classList.toggle('off', !!r.fixed || at <= 0); r.next.classList.toggle('off', !!r.fixed || at >= last);
+      r.prev.classList.toggle('off', first); r.next.classList.toggle('off', last);
     });
     row = Math.min(row, rows.length);
-  }
-  function focusRow(k, quiet) {
-    row = k;
-    if (!quiet) (k ? rows[k - 1].node : items.find((it) => it.id === b.id)?.node)?.focus({ preventScroll: true });
   }
 
   // ---- opening and leaving
@@ -149,7 +134,7 @@ function createBrowse(section, R, api, onLeave) {
     fillStrip(); fillRows();
     const id = page.current();
     page.open?.(id);
-    show(Math.max(0, items.findIndex((it) => it.id === id)), 0);
+    show(items.findIndex((it) => it.id === id), 0);
   };
   // The page is gone, by its own Back or Select or because another screen came up.
   b.closed = () => {
@@ -172,28 +157,22 @@ function createBrowse(section, R, api, onLeave) {
   // something it shows changed elsewhere (a lobby's settings)
   b.refresh = () => { if (b.page) { fillRows(); fill(); } };
 
-  // ---- input: a = left, right, up, down, accept, back
+  // ---- input: a = left, right, up, down, accept, back. false: up and down are the game's where the page has no steppers
   b.nav = (a) => {
-    if (!b.page || left) return;
+    if (left) return;
     if (a === 'accept') accept();
     else if (a === 'back') leave(null);
     else if (a === 'left' || a === 'right') {
-      const dir = a === 'left' ? -1 : 1, n = items.length;
-      if (row) { if (!rows[row - 1].fixed) step(rows[row - 1].key, dir); }
-      else show((items.findIndex((it) => it.id === b.id) + dir + n) % n, dir);
-    } else if (rows.length) {
+      const dir = a === 'left' ? -1 : 1, set = rows[row - 1];
+      if (!row) show(mod(shown() + dir, items.length), dir);
+      else if (!set.fixed) api.step(set.key, dir);
+    } else if (!rows.length) return false;
+    else {
       // (from the strip, at the foot of the page, up to the steppers and round)
-      const free = [0, ...rows.flatMap((r, k) => (r.fixed ? [] : [k + 1]))], at = free.indexOf(row);
-      focusRow(free[(at + (a === 'up' ? -1 : 1) + free.length) % free.length]);
+      const free = [0, ...rows.flatMap((r, k) => (r.fixed ? [] : [k + 1]))];
+      row = free[mod(free.indexOf(row) + (a === 'up' ? -1 : 1), free.length)];
+      (row ? rows[row - 1] : items[shown()]).node.focus({ preventScroll: true });
     }
-  };
-  // A keydown: true when it was the page's. The keys that turn the picture are left to the game's input.
-  b.key = (e) => {
-    const a = KEYS[e.code], t = e.target?.tagName;
-    if (!a || (!rows.length && b.page.look && (a === 'up' || a === 'down'))) return false;
-    if (a === 'accept' && (t === 'A' || t === 'BUTTON') && e.target.getAttribute('role') !== 'radio') return false;      // (it presses itself)
-    if (!(e.repeat && (a === 'accept' || a === 'back'))) b.nav(a);
-    return true;
   };
   R.brBack.addEventListener('click', () => leave(null));
   R.brGo.addEventListener('click', accept);

@@ -3,12 +3,11 @@
 import { CIRCUITS } from '../world/circuits/index.js';
 import { circuitShape } from '../world/circuits/shape.js';
 import { MEDALS, bestOf, loadProfile } from '../game/profile.js';
-import { MENU_CARS, fmtLap, lapsText } from './settings.js';
+import { DASH, MENU_CARS, fmtLap, lapsText } from './settings.js';
 import { fact } from './browse.js';
 import { courseSvg } from './front.js';
 import { Relief, heightScale } from './relief.js';
 
-const DASH = '–';
 // what is known of a circuit, as rows for fact(): best is the player's record there in this car (profile.js bestOf), or null
 function trackRows(def, shape, best, car) {
   const lap = Math.min(best?.trial || Infinity, best?.race || Infinity), medal = best?.medal >= 0 ? MEDALS[best.medal][0] + ' medal' : '';

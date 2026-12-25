@@ -4,8 +4,10 @@ import assert from 'node:assert/strict';
 import { mulberry32 } from '../src/core/math.js';
 import { Race } from '../src/sim/race.js';
 import { Car } from '../src/sim/vehicle.js';
-import { fitTyres } from '../src/sim/compound.js';
+import { centre, boxContact } from '../src/sim/contact.js';
+import { COMPOUNDS, fitTyres } from '../src/sim/compound.js';
 import { makeCarParams, classParams, G, SIM_HZ } from '../src/sim/params.js';
+import { makeTire, tireForce, wetRoadGrip } from '../src/sim/tire.js';
 import { course } from './helpers.mjs';
 
 const track = await course('arvenne');
@@ -18,8 +20,7 @@ const box = (p, x, z, yaw = 0, vx = 0, vz = 0, spin = 0) => ({
 });
 function collide(A, B) {
   const race = { events: [] };
-  Race.prototype._centre.call(race, A); Race.prototype._centre.call(race, B);
-  Race.prototype._boxContact.call(race, A, B);
+  centre(race, A); centre(race, B); boxContact(race, A, B);
 }
 const energy = (c) => 0.5 * c.p.mass * (c.vel[0] ** 2 + c.vel[2] ** 2) + 0.5 * c.p.inertia[1] * c.angVel[1] ** 2;
 
@@ -112,6 +113,36 @@ test('the aids\' estimate of the lateral grip follows the fitted set', () => {
     return g;
   };
   assert.ok(est('hard') < est('soft'));
+});
+
+test('a tyre holds most at its peak slip, and less past it the faster it slides', () => {
+  for (const p of [LMH, F1]) {
+    const T = makeTire(p.tire), grip = (kappa, v) => Math.abs(tireForce(T, -kappa, 0, 3000, 1, 1, v * kappa, 3000, {}).fx) / (3000 * T.muLongRatio);
+    assert.ok(Math.abs(grip(T.kPeak, 60) - 1) < 1e-6);
+    assert.ok(grip(1.5 * T.kPeak, 60) > 0.95, 'little is lost just past the peak');
+    assert.ok(grip(1, 60) > 0.65 && grip(1, 60) < 0.75, `locked at 216 km/h: ${grip(1, 60).toFixed(2)}`);
+    assert.ok(grip(1, 60) < grip(1, 20) && grip(1, 20) < grip(1, 2));
+  }
+});
+
+test('without ABS a GT3 car on full brakes locks its front wheels, not its rear', () => {
+  const car = new Car(track, makeCarParams(classParams('gt3')), 0, []);
+  car.assists = { abs: 0, tc: 0, sc: 0, steerHelp: 0, autoGears: true, autoBoost: true };
+  car.reset(0, 0, 240 / 3.6);
+  car.input.brake = 1;
+  let front = 0, rear = 0;
+  for (let i = 0; i < SIM_HZ; i++) {
+    car.step(1 / SIM_HZ);
+    front = Math.max(front, -Math.min(car.wheels[0].kappa, car.wheels[1].kappa)); rear = Math.max(rear, -Math.min(car.wheels[2].kappa, car.wheels[3].kappa));
+  }
+  assert.ok(front > 0.5 && rear < 0.2, `the most slip in front ${front.toFixed(2)}, behind ${rear.toFixed(2)}`);
+});
+
+test('standing water floats a slick first, then an Inter, then a Wet, and a worn one sooner', () => {
+  const grip = (id, v, wear = 0) => { const set = { compound: COMPOUNDS[id], wear: [wear] }; return wetRoadGrip(0.95, 0.95, set, 0, 0, v) / wetRoadGrip(0.95, 0.95, set, 0, 0, 0); };
+  assert.ok(grip('soft', 50) < 0.95 && grip('inter', 50) === 1 && grip('wet', 62) === 1);
+  assert.ok(grip('soft', 80) < grip('inter', 80) && grip('inter', 80) < grip('wet', 80) && grip('wet', 80) < 1);
+  assert.ok(grip('wet', 70, 0.8) < grip('wet', 70));
 });
 
 test('the same contact and the same race give the same numbers', () => {

@@ -8,11 +8,13 @@ import { ARETE } from '../src/sim/arete.js';
 import { aeroDownforce, aeroDrag, classParams, driveForceAt, engineTorque, G, makeCarParams } from '../src/sim/params.js';
 import { Race } from '../src/sim/race.js';
 import { getTrack } from '../src/world/track/track.js';
-import { ARETE_META, buildAreteCar } from '../src/world/cars/arete.js';
+import { buildAreteCar } from '../src/world/cars/arete.js';
+import { ARETE_META } from '../src/world/cars/coded.js';
 import { CarMesh } from '../src/world/cars/rb17/cad.js';
 import { addCabin } from '../src/world/cars/arete/cabin.js';
-import { place } from '../src/world/cars/arete/cuts.js';
-import { DOORS, TAIL } from '../src/world/cars/arete/form.js';
+import { nearest, place, startsOn } from '../src/world/cars/arete/cuts.js';
+import { AERO } from '../src/world/cars/arete/aero.js';
+import { DOORS, PKG, TAIL } from '../src/world/cars/arete/form.js';
 import { addShell } from '../src/world/cars/arete/shell.js';
 
 const P = makeCarParams(classParams('gt3'), ARETE), car = buildAreteCar();
@@ -27,6 +29,12 @@ test('its body is whole: finite, inside the class\'s size, and light enough to r
   assert.ok(y[0] > 0.02 && y[1] < 1.40, `height ${y}`);
   assert.ok(z[1] - z[0] > 4.4 && z[1] - z[0] < 4.85, `length ${z}`);
   assert.ok(indices.length / 3 < 500e3, `${indices.length / 3} triangles`);
+});
+
+test('the dimensions in the catalog are those of the drawing', () => {
+  const { wheelbase, trackF, trackR, wheelRadius, wheelRadiusR, length, height } = ARETE_META.dims, { wing, splitter } = AERO;
+  const drawn = [PKG.wheelbase, 2 * PKG.halfTrackF, 2 * PKG.halfTrackR, PKG.tyreF.radius, PKG.tyreR.radius, wing.s + wing.chord - splitter.front, wing.h + 0.120];
+  [wheelbase, trackF, trackR, wheelRadius, wheelRadiusR, length, height].forEach((v, i) => assert.ok(Math.abs(v - drawn[i]) < 1e-9, `${v} for ${drawn[i]}`));
 });
 
 test('nothing inside the doors and the haunches comes through their skin', () => {
@@ -88,4 +96,19 @@ test('its V8 sounds without a turbo, unlike the class\'s V6 and the other V8', (
   for (let b = 0; b < 300; b++) { packParams(st, { listener: { pos: [rival.pos[0] + 6, rival.pos[1], rival.pos[2]], vel: [0, 0, 0], fwd: [0, 0, -1], right: [1, 0, 0], interior: 0, nose: 0, roof: false }, player: null, cars: [rival], env: { ...env, wind: 0, wallL: 60, wallR: 60, reflL: 0, reflR: 0, s: 0, trackLen: 1000 } }, 1 / 60); kernel.setParams(st.params); kernel.process(l, r, 128); for (const x of l) sum += x * x; }
   assert.ok(sum > 1e-3 && Number.isFinite(sum), `${sum}`);
   assert.equal(voice({ class: 'gt3' }), 6);
+});
+
+test('the nearest place on a sheet is the one a search of them all finds', () => {
+  const smooth = (u, v) => [u, v * 0.9 + 0.02 * Math.sin(5 * u), 0.6 - 0.4 * v * v + 0.05 * Math.cos(3 * u)], steps = (u, v) => [Math.round(u * 8) / 8, Math.round(v * 8) / 8, 0.5];
+  let seed = 7; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+  for (const p of [smooth, steps]) for (const view of ['plan', 'side', 'front']) {            // (steps: many places equally near, and in one spot)
+    const surface = { domain: [-2, 1.5, 0, 1], frame: (u, v) => ({ p: p(u, v), n: [-0.6, 0.6, 0.6] }) }, grid = startsOn(surface, view), axes = { plan: [0, 1], side: [0, 2], front: [1, 2] }[view], [x, y] = axes;
+    assert.ok(grid.places.length > 1000);
+    for (let i = 0; i < 400; i++) {
+      const wide = i % 4 ? 1 : 30, a = (rnd() * 4 - 2.2) * wide, b = (rnd() * 1.4 - 0.2) * wide, top = i % 3 ? 1 : 0.4;
+      let best = null, least = Infinity;
+      for (const f of grid.places) { if (f.v > top) continue; const d = (f.p[x] - a) ** 2 + (f.p[y] - b) ** 2; if (d < least) { least = d; best = f; } }
+      assert.equal(nearest(grid, axes, a, b, top), best, view + ' ' + [a, b, top]);
+    }
+  }
 });

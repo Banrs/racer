@@ -7,6 +7,7 @@ import { MENU_CARS } from '../src/ui/settings.js';
 import { carGroups, carFacts, className, drivesAs, factRows } from '../src/game/carfacts.js';
 import { carParams, Race } from '../src/sim/race.js';
 import { getTrack } from '../src/world/track/track.js';
+import { Studio } from '../src/game/studio.js';
 import { StudioCamera, TILT } from '../src/game/studiocamera.js';
 import { WALL, HEIGHT, PANELS, DOOR, GATE, lightAt, radiance, relit, roomCube, roomMeshes } from '../src/render/studioroom.js';
 import { m4 } from '../src/core/math.js';
@@ -38,7 +39,10 @@ test('the figures are the ones the car is driven on', () => {
   assert.ok(of('f1').hybrid && of('f1').activeAero && of('lmh').hybrid);
   assert.ok(!of('gt3').hybrid && !of('gt3').activeAero);
   assert.deepEqual(['f1', 'lmh', 'gt3'].map((cls) => drivesAs({ class: cls })), ['', '', '']);
-  assert.equal(drivesAs({ class: 'track' }), 'Le Mans Hypercar');
+  assert.equal(drivesAs({ class: 'track' }), '', 'the track car has figures of its own');
+  assert.equal(drivesAs({ class: 'lmp2' }), 'Le Mans Hypercar');
+  const drive = (id) => factRows(MENU_CARS.find((c) => c.id === id)).find((r) => r[0] === 'Drive')[1];
+  assert.deepEqual(['ferrari_499p', 'redbull_rb17', 'ferrari_sf26'].map(drive), ['All-wheel', 'Rear', 'Rear']);
 });
 
 test('a car with values of its own shows them, and races on the same ones', () => {
@@ -49,6 +53,16 @@ test('a car with values of its own shows them, and races on the same ones', () =
     const { p } = new Race({ track: getTrack('arvenne'), carCount: 1, playerSlot: 0, models: [car] }).player, f = carFacts(car);
     assert.deepEqual([p.mass, p.cylinders, p.gears, p.aero.ClA], [f.mass, carParams(car).cylinders, carParams(car).gears, carParams(car).aero.ClA], car.id);
   }
+});
+
+test('it never rains in the studio, whatever the last race left or a setting changed there brings back', () => {
+  const vol = { rain: 9, clearShare: 0.2, rainExt: 8e-4, setClock() {}, setWeather(rate) { this.rain = rate; } };
+  const renderer = { wetness: 1, rain: 1, rainRate: 9, fog: [1e-3], flash: [0], sunDir: [0, 1, 0], clouds: {}, shadows: {}, vol, post: {}, lights: { clearDynamic() {} }, setMoonlit() {} };
+  const app = { renderer, rainFx: { amount: 1, rate: 9 }, fx: { film: 5e-4 }, weather: 'rain' };
+  Studio.prototype._air.call({ app, kept: { blur: false }, slide: null, film: null });
+  assert.deepEqual([renderer.wetness, renderer.rain, renderer.rainRate, vol.rain, vol.rainExt, vol.clearShare], [0, 0, 0, 0, 0, 1]);
+  assert.deepEqual([app.rainFx.amount, app.rainFx.rate, app.fx.film], [0, 0, 0]);
+  assert.equal(app.weather, 'rain', 'the weather to race in is not its business');
 });
 
 test('the studio is a closed room, its panels inside it, its light where the panels are', () => {
@@ -121,6 +135,19 @@ test('the camera stands in the room, over the floor, with the whole car in the f
       const [x, y] = onScreen(cam, [0, 0.4, z], aspect);
       assert.ok(x > frame.left - 0.03 && x < frame.right + 0.03 && y > -0.03 && y < 1.03, [aspect, turn, tilt, x, y].map((v) => v.toFixed(2)).join(' '));
     }
+  }
+});
+test('one lens and one distance, whichever way the car is turned and whichever car it is: only the zoom changes the scale', () => {
+  const dims = { length: 5.6, width: 2.1, height: 1.25 };
+  for (const [aspect, frame] of [[16 / 9, { left: 0.35, right: 0.95, top: 0.1, bottom: 0.8 }], [390 / 844, { left: 0.05, right: 0.95, top: 0.08, bottom: 0.55 }], [844 / 390, { left: 0.4, right: 0.97, top: 0.15, bottom: 0.75 }]]) {
+    const cam = new StudioCamera(9.8); cam.frame = frame; cam.update(1 / 60, dims, aspect, true);
+    const lens = cam.fovY, far = () => Math.hypot(cam.eye[0], cam.eye[1] - 0.52, cam.eye[2]), was = far();
+    for (let i = 0; i < 400; i++) {
+      cam.drag(0.01, i < 200 ? 0.002 : -0.002); cam.update(1 / 60, dims, aspect, true);
+      assert.equal(cam.fovY, lens); assert.ok(Math.abs(far() - was) < 1e-6, i + ': ' + far());
+    }
+    cam.zoomBy(0.7); for (let i = 0; i < 90; i++) cam.update(1 / 60, dims, aspect, true);
+    assert.equal(cam.fovY, lens); assert.ok(far() < was * 0.75);
   }
 });
 test('a flick carries on and dies away, a car left alone turns slowly, unless movement is unwelcome', () => {

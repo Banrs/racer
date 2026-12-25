@@ -1,18 +1,16 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { deflateRawSync } from 'node:zlib';
-import { promisify } from 'node:util';
 import { randomBytes } from 'node:crypto';
-import { readdirSync } from 'node:fs';
 import { BuildError, build, buildDate, bytesText, checkHtml, packedBlocks, unpackHtml } from '../tools/build.mjs';
 import { textBytes } from '../src/core/binary.js';
-import { CIRCUITS } from '../src/world/circuits/index.js';
+import { circuitById } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -26,8 +24,10 @@ function repack({ segments, blocks, assets }, level = 6) {
   return out;
 }
 
-let page;   // (one full build serves every test that reads it; none changes it)
+// One build of each kind serves every test that reads it; none changes it.
+let page, soloPage;
 const fullBuild = () => page ??= build();
+const soloBuild = () => soloPage ??= build({ level: 1, singlePlayer: true });
 
 test('packed text round-trips any bytes and is printable ASCII without <', () => {
   for (let length = 0; length < 300; length++) {
@@ -45,16 +45,14 @@ test('packed text round-trips any bytes and is printable ASCII without <', () =>
 });
 
 // The page's bootstrap script, run against a stub document whose packed nodes hold `code` and one asset. A code entry is
-// a client block's source, or { kind, code } for another kind, or { text } for raw packed text.
-let bootstrapPage;   // (one build serves every run)
+// a block's source, or { text } for raw packed text.
 async function runBootstrap(code) {
-  const html = bootstrapPage ??= build({ level: 1, singlePlayer: true }).html;
+  const { html } = soloBuild();
   const bootstrap = html.match(/<script>\n(\{\nconst fail[\s\S]*?)<\/script>/)[1];
   const removed = [], observed = [], listeners = new Set();
   const node = (text, i, dataset) => ({ textContent: text, dataset, remove() { removed.push(i); } });
   const codeNodes = code.map((c, i) => {
-    const { kind = 'client', code: source = c, text } = typeof c === 'string' ? {} : c;
-    return node(text ?? bytesText(deflateRawSync(source)), i, { ag: kind });
+    return node(c.text ?? bytesText(deflateRawSync(c)), i, { ag: 'client' });
   });
   const assetNodes = [node(bytesText(Buffer.from([0, 13, 60, 255, 1])), 'a', { asset: 'a.bin' })];
   const elements = { diag: { hidden: true, textContent: '' }, preload: { remove() { elements.preload = null; } } };
@@ -85,20 +83,6 @@ test('standalone bootstrap restores shared and client modules in order and hands
   assert.deepEqual(removed, ['a', 0, 1]);
   assert.equal(elements.diag.hidden, true);
   assert.equal(listeners.size, 0);
-});
-
-test('standalone bootstrap hands the page the car worker\'s script, made of the car and core blocks', async () => {
-  const code = [{ kind: 'core', code: '__m.a = 1;' }, { kind: 'car', code: '__m.b = 2;' }, 'observe(__m.a + __m.b, typeof window.__agWorker, __WORKER);'];
-  const { observed, buildHash } = await runBootstrap(code);
-  const [[sum, left, script]] = observed;
-  assert.equal(sum, 3);
-  assert.equal(left, 'undefined', 'the page script takes the worker script off window');
-  assert.ok(script.startsWith(`'use strict';\nconst __BUILD = '${buildHash}';`), 'its own prologue');
-  assert.ok(script.includes('\n__m.a = 1;\n__m.b = 2;\n'), 'the core and car blocks in page order, and nothing else');
-  assert.ok(!script.includes('observe('));
-  assert.ok(script.endsWith('__m["world/cars/rb17worker.js"].serve();'), 'then the call to its entry');
-  const none = await runBootstrap(['observe(__WORKER);']);
-  assert.deepEqual(none.observed, [[null]], 'no car blocks, no worker script');
 });
 
 test('standalone bootstrap shows unpack failures and module errors in #diag', async () => {
@@ -144,21 +128,11 @@ test('the build rejects module shapes it cannot transform', (t) => {
   assert.match(entry, /return \{ CAR_CATALOG: CATALOG, [\w, ]*loadCarModels \};/);
 });
 
-test('the headless race repeats exactly (a separate process each time)', async () => {
-  const run = () => promisify(execFile)(process.execPath, [path.join(ROOT, 'tools/headless.mjs'), '--seconds', '12', '--cars', '3']);
-  const [a, b] = (await Promise.all([run(), run()])).map(({ stdout }) => JSON.parse(stdout));
-  assert.equal(a.phase, 'racing');
-  assert.match(a.hash, /^[0-9a-f]{16}$/);
-  assert.equal(a.hash, b.hash);
-});
-
-test('page embeds every active asset once, omits retired surveys and prepares the embedded race server', async () => {
+test('page embeds every asset once and prepares the embedded race server', async () => {
   const built = fullBuild();
-  // Retain the old source files for the original offline survey tools.
-  // Do not load any of those three derived formats in the game.
-  const retired = /^(spa|sarthe|nordschleife|nurburgring24h)_(centerline|sections|profile)\.bin$/;
-  const active = readdirSync(new URL('../src/assets/', import.meta.url)).filter(file => !retired.test(file));
-  assert.deepEqual(built.assets.map((a) => a.name), active.sort());
+  assert.deepEqual(built.assets.map((a) => a.name), readdirSync(new URL('../src/assets/', import.meta.url)).sort());
+  // The generators of what tools/bake.mjs bakes stay out of it.
+  assert.doesNotMatch(built.blocks.map((b) => b.body).join(''), /^\/\* ==== world\/(cars\/(rb17|arete)[./]|people\/(figure|gear|helmet|form)\.)/m);
   // Run the server block as Multiplayer › Host a race does, up to (not including) starting the server.
   const dir = mkdtempSync(path.join(tmpdir(), 'alpenglow-host-'));
   try {
@@ -170,126 +144,57 @@ test('page embeds every active asset once, omits retired surveys and prepares th
     const registry = new Function('require', 'gameFile', code.slice(0, code.lastIndexOf('const { run }')) + 'return __m;');
     const __m = registry((await import('node:module')).createRequire(import.meta.url), file);
     assert.equal(typeof __m['../server/server.mjs'].run, 'function');
-    for (const id of ['spa', 'sarthe', 'nordschleife', 'nurburgring24h']) {
-      const fromPage = __m['world/circuits/index.js'].CIRCUITS.find((c) => c.id === id);
-      const fromSource = CIRCUITS.find((c) => c.id === id);
-      await __m['world/track/surveyedroad.js'].prepareCircuit(fromPage);
-      await prepareCircuit(fromSource);
-      assert.deepEqual(fromPage.env.heightfield.dataBytes, fromSource.env.heightfield.dataBytes, `${id} heights`);
-      assert.ok(fromPage.course?.tiles.length && fromPage.course.field.length);
-      assert.deepEqual(fromPage.course, fromSource.course, `${id} road, material field and markings`);
-    }
+    const fromPage = __m['world/circuits/index.js'].CIRCUITS.find((c) => c.id === 'spa'), fromSource = circuitById('spa');
+    await __m['world/track/surveyedroad.js'].prepareCircuit(fromPage);
+    await prepareCircuit(fromSource);
+    assert.deepEqual(fromPage.env.heightfield.dataBytes, fromSource.env.heightfield.dataBytes, 'heights');
+    assert.ok(fromPage.course.tiles.length && fromPage.course.field.length);
+    assert.deepEqual(fromPage.course, fromSource.course, 'road, material field and markings');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('semantic --check passes across zlib compression levels and catches stale builds', (t) => {
-  const built = fullBuild();
-  const unpacked = unpackHtml(built.html);
-  assert.ok(unpacked.blocks.length >= 2, 'expected shared and client blocks');
-
-  // Re-compressing with different zlib levels changes raw bytes but remains semantically identical
-  const level1 = repack(unpacked, 1);
-  const level6 = repack(unpacked, 6);
-  assert.notEqual(level1, built.html, 'level 1 output should differ in raw compressed bytes');
-  assert.notEqual(level6, built.html, 'level 6 output should differ in raw compressed bytes');
-  assert.doesNotThrow(() => checkHtml(level1, built));
-  assert.doesNotThrow(() => checkHtml(level6, built));
-
-  // Missing file
-  assert.throws(() => checkHtml(null, built), BuildError);
-
-  // Stale module body inside a packed block
-  const staleBody = {
-    segments: unpacked.segments,
-    assets: unpacked.assets,
-    blocks: unpacked.blocks.map((b, i) => (i === 0 ? { ...b, body: b.body + '\n// stale' } : b)),
+test('the check passes across zlib levels and catches every kind of stale build', () => {
+  // The full page with each block cut to two modules and all but two assets left out: each damaged copy packs at once.
+  const { segments, blocks, assets } = unpackHtml(fullBuild().html), modules = (body) => body.split(/(?=^\/\* ==== )/m);
+  const small = {
+    segments: [...segments.slice(0, blocks.length + 2), segments.at(-1)],
+    blocks: blocks.map((b) => ({ ...b, body: modules(b.body).slice(0, 2).join('') })),
+    assets: assets.filter((a) => /_forest/.test(a.name)).slice(0, 2),
   };
-  assert.throws(() => checkHtml(repack(staleBody), built), /contents differ/);
+  const built = { ...small, html: repack(small, 9) };
+  const check = (html) => checkHtml(html, built), changed = (change) => repack({ ...small, ...change });
+  const at = small.blocks.findIndex((b) => b.kind === 'shared' && modules(b.body).length > 1);
+  const oneBlock = (change) => changed({ blocks: small.blocks.with(at, { ...small.blocks[at], ...change(small.blocks[at]) }) });
+  const damaged = (from, to) => { const html = built.html.replace(from, to); assert.notEqual(html, built.html); return html; };
 
-  // Reordered modules within a packed block
-  const multiIdx = unpacked.blocks.findIndex((b) => b.body.split('\n/* ==== ').length > 1);
-  assert.ok(multiIdx >= 0, 'expected a block containing multiple modules');
-  const parts = unpacked.blocks[multiIdx].body.split(/(?=^\/\* ==== )/m);
-  assert.ok(parts.length >= 2);
-  const swapped = [parts[1], parts[0], ...parts.slice(2)].join('');
-  const reordered = {
-    segments: unpacked.segments,
-    assets: unpacked.assets,
-    blocks: unpacked.blocks.map((b, i) => (i === multiIdx ? { ...b, body: swapped } : b)),
-  };
-  assert.throws(() => checkHtml(repack(reordered), built), /contents differ/);
+  // Another zlib level gives other bytes of the same contents
+  assert.notEqual(repack(small, 1), built.html);
+  check(repack(small, 1));
 
-  // Wrong block kind (shared vs client)
-  const flippedKind = {
-    segments: unpacked.segments,
-    assets: unpacked.assets,
-    blocks: unpacked.blocks.map((b, i) => (i === 0 ? { ...b, kind: b.kind === 'shared' ? 'client' : 'shared' } : b)),
-  };
-  assert.throws(() => checkHtml(repack(flippedKind), built), /expected/);
-
-  // Missing packed block
-  const missingBlock = {
-    segments: [unpacked.segments[0], ...unpacked.segments.slice(2)],
-    assets: unpacked.assets,
-    blocks: unpacked.blocks.slice(1),
-  };
-  assert.throws(() => checkHtml(repack(missingBlock), built), /packed blocks/);
-
-  // Stale template / CSS
-  const staleTemplate = built.html.replace('<title>Alpenglow</title>', '<title>Alpenglow Old</title>');
-  assert.throws(() => checkHtml(staleTemplate, built), /template, bootstrap, or server block differs/);
-
-  // Stale __BUILD hash
-  const staleHash = built.html.replace(`const __BUILD = '${built.version}';`, "const __BUILD = '0000000000';");
-  assert.throws(() => checkHtml(staleHash, built), /template, bootstrap, or server block differs/);
-
-  // Stale server block
-  const staleServer = built.html.replace('id=alpenglow-server>\n', 'id=alpenglow-server>\n// stale server\n');
-  assert.throws(() => checkHtml(staleServer, built), /template, bootstrap, or server block differs/);
-
-  // Corrupt payloads
-  const corrupt = built.html.replace(
-    /<script type=text\/plain data-ag=(shared|client)>[^<]+<\/script>/,
-    `<script type=text/plain data-ag=$1>${bytesText(Buffer.from([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]))}</script>`,
-  );
-  assert.throws(() => checkHtml(corrupt, built), /failed to inflate/);
-  const badText = built.html.replace(
-    /<script type=text\/plain data-ag=(shared|client)>[^<]+<\/script>/,
-    '<script type=text/plain data-ag=$1>\u0300</script>',
-  );
-  assert.throws(() => checkHtml(badText, built), /not valid packed text/);
-
-  // Stale, missing and extra assets
-  const staleAsset = { ...unpacked, assets: unpacked.assets.map((a, i) => (i === 0 ? { ...a, bytes: Buffer.concat([a.bytes, Buffer.from([1])]) } : a)) };
-  assert.throws(() => checkHtml(repack(staleAsset), built), /asset .* differs/);
-  const missingAsset = { ...unpacked, segments: [...unpacked.segments.slice(0, -2), unpacked.segments.at(-1)], assets: unpacked.assets.slice(0, -1) };
-  assert.throws(() => checkHtml(repack(missingAsset), built), /assets .*expected/);
-
-  // End-to-end CLI --check with temp file (level 1 passes, stale fails with exit code 1)
-  const dir = mkdtempSync(path.join(tmpdir(), 'alpenglow-pack-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const tmpFile = path.join(dir, 'Alpenglow.html');
-
-  writeFileSync(tmpFile, level1);
-  const okOut = execFileSync(process.execPath, [BUILD_SCRIPT, '--check', '--out', tmpFile], { encoding: 'utf8' });
-  assert.match(okOut, /is up to date/);
-
-  writeFileSync(tmpFile, staleTemplate);
-  assert.throws(
-    () => execFileSync(process.execPath, [BUILD_SCRIPT, '--check', '--out', tmpFile], { stdio: 'pipe' }),
-    (err) => err.status === 1 && /out of date/.test(err.stderr.toString('utf8')),
-  );
+  assert.throws(() => check(null), BuildError);
+  assert.throws(() => check(oneBlock((b) => ({ body: b.body + '\n// stale' }))), /contents differ/);
+  assert.throws(() => check(oneBlock((b) => ({ body: modules(b.body).reverse().join('') }))), /contents differ/, 'modules in another order');
+  assert.throws(() => check(oneBlock(() => ({ kind: 'client' }))), /expected/);
+  assert.throws(() => check(changed({ segments: small.segments.toSpliced(1, 1), blocks: small.blocks.slice(1) })), /packed blocks/);
+  for (const [from, to] of [['<title>Alpenglow</title>', '<title>Alpenglow Old</title>'], [/const __BUILD = '\w+';/, "const __BUILD = '0000000000';"],
+    ['id=alpenglow-server>\n', 'id=alpenglow-server>\n// stale server\n']]) {
+    assert.throws(() => check(damaged(from, to)), /template, bootstrap, or server block differs/);
+  }
+  const payload = (text) => damaged(/(data-ag=\w+>)[^<]+/, (_, tag) => tag + text);
+  assert.throws(() => check(payload(bytesText(Buffer.alloc(7, 0xff)))), /failed to inflate/);
+  assert.throws(() => check(payload('\u0300')), /not valid packed text/);
+  const [first, ...rest] = small.assets;
+  assert.throws(() => check(changed({ assets: [{ ...first, bytes: Buffer.concat([first.bytes, Buffer.from([1])]) }, ...rest] })), /asset .* differs/);
+  assert.throws(() => check(changed({ segments: small.segments.toSpliced(-2, 1), assets: rest })), /assets .*expected/);
 });
 
-test('the page shows the date of its build, which a build without changes keeps', (t) => {
+test('the build command: a page without changes keeps its date, and --check fails on a stale one', (t) => {
   assert.equal(buildDate(new Date(2027, 0, 5, 7, 9)), '05/01/27/07/09');
-  const built = fullBuild(), shown = /<p id="version">Version (\d\d(?:\/\d\d){4})<\/p>/;
-  assert.match(built.html, shown);
-  const older = built.html.replace(shown, '<p id="version">Version 05/01/27/07/09</p>');
-  assert.notEqual(older, built.html);
-  assert.doesNotThrow(() => checkHtml(older, built));
+  const { html } = fullBuild(), shown = /<p id="version">Version (\d\d(?:\/\d\d){4})<\/p>/;
+  const older = html.replace(shown, '<p id="version">Version 05/01/27/07/09</p>');
+  assert.notEqual(older, html);
   const dir = mkdtempSync(path.join(tmpdir(), 'alpenglow-date-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'Alpenglow.html'), run = (...options) => execFileSync(process.execPath, [BUILD_SCRIPT, '--out', file, ...options], { encoding: 'utf8', stdio: 'pipe' });
@@ -299,13 +204,13 @@ test('the page shows the date of its build, which a build without changes keeps'
   run('--date', '06/01/27/08/10');
   assert.equal(shown.exec(readFileSync(file, 'utf8'))[1], '06/01/27/08/10');
   assert.throws(() => run('--date', 'today'), /is not day\/month\/year\/hour\/minute/);
+  writeFileSync(file, html.replace('<title>Alpenglow<', '<title>Old<'));
+  assert.throws(() => run('--check'), (err) => err.status === 1 && /out of date/.test(err.stderr));
 });
 
-test('semantic --check supports --single-player builds and rejects mismatched modes', () => {
-  const full = build();
-  const sp = build({ singlePlayer: true });
-  const spLevel1 = repack(unpackHtml(sp.html), 1);
-  assert.doesNotThrow(() => checkHtml(spLevel1, sp));
-  assert.throws(() => checkHtml(sp.html, full), BuildError);
-  assert.throws(() => checkHtml(full.html, sp), BuildError);
+test('a page without the race server is no copy of the full one', () => {
+  const full = fullBuild(), solo = soloBuild();
+  checkHtml(solo.html, solo);
+  assert.throws(() => checkHtml(solo.html, full), BuildError);
+  assert.throws(() => checkHtml(full.html, solo), BuildError);
 });

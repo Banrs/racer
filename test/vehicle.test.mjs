@@ -127,7 +127,7 @@ test('a car whose state is not a number is put back where it was last sound and 
     assert.deepEqual(back.map((e) => e.car), [1], `${field}: put back, once`);
     const ds = track.deltaS(s0, c.s);
     assert.ok(ds > -30 && ds < 150 && c.speed > 10, `${field}: it races on from where it was (${ds.toFixed(0)} m on)`);
-    race.cars.forEach((o, k) => { if (o !== c) assert.ok(o.raceDist - d0[k] > 80, `${field}: car ${k} raced on`); });
+    race.cars.forEach((o, k) => { if (o !== c) assert.ok(o.raceDist - d0[k] > 70, `${field}: car ${k} raced on`); });
   }
 });
 

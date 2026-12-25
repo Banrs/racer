@@ -41,7 +41,7 @@ function nurburgring(combined) {
       terrain: { center: combined ? [1073,-1878] : [853,-2369], farSize: 24576, farRes: 2048, nearSize: 8448, nearRes: 2112, forestRes: 1536, leafSize: 48, levels: 10 },
       meshOuter: 7, meshSkirt: .5, liftBand: [1.2, 3.4], shelf: 9,
       forest: combined ? [[4424,25177,.8,450],[25337,3994,-.8,300]] : [[248,20512,.8,450]],
-      trees: { reach: 235, species: 'country', clearing: combined ? [-532,295,151] : null },
+      trees: { reach: 235, species: 'upland', clearing: combined ? [-532,295,151] : null },
       fields: { size: 240, hedge: .15 }, snowLine: 9000, treeLine: 9000,
       sites: combined ? [{ name: 'GP paddock', track: true, a0: -126, a1: 341, l0: -85, l1: -9 }] : [],
     },

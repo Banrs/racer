@@ -29,11 +29,11 @@ function tyreColor(slot, isPlayer, weather, compound) {
 // Paints car i of the renderer's cars: a team's colours, or the works livery of the model itself (factory).
 function paintCar(cars, i, model, { color, accent, pattern, factory, number }, tyre) {
   cars.setLivery(i, srgbHex(color), srgbHex(accent), pattern);
-  if (cars.setLiveryColors && (model.textures?.livery || model.livery?.regions || model.class === 'f1')) {
+  if (model.textures?.livery || model.livery?.regions || model.class === 'f1') {
     const colors = factory && model.livery?.colors ? model.livery.colors.map((rgb) => rgb.map(srgbToLinear)) : (model.livery?.regions ? regionLivery : teamLivery)(color, accent);
     cars.setLiveryColors(i, colors, tyre);
   }
-  cars.setNumber?.(i, number);
+  cars.setNumber(i, number);
 }
 
 const TEAMS = [
@@ -55,4 +55,4 @@ const DRIVERS = [
   ['FER', 'J. Ferreira'], ['CAS', 'G. Castellanos'],
 ];
 
-export { teamLivery, regionLivery, tyreColor, paintCar, TEAMS, DRIVERS };
+export { tyreColor, paintCar, TEAMS, DRIVERS };

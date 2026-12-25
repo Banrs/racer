@@ -10,15 +10,41 @@ const VIEWS = {
   front: { axes: [1, 2], shows: n => n[0] < -.05 },
 };
 
+// A grid of places on a sheet, those that show in a view, sorted into square cells of that view (about four to a cell).
+function startsOn(surface, view) {
+  const { axes, shows } = VIEWS[view], [u0, u1, v0, v1] = surface.domain;
+  const places = linspace(u0, u1, 90).flatMap(u => linspace(v0, v1, 60).map(v => ({ u, v, ...surface.frame(u, v) }))).filter(f => shows(f.n) && (view !== 'side' || f.p[1] > (surface.outboard ?? 0)));
+  const from = axes.map(k => places.reduce((least, f) => Math.min(least, f.p[k]), Infinity)), long = axes.map((k, i) => places.reduce((most, f) => Math.max(most, f.p[k]), -Infinity) - from[i]);
+  const size = Math.max(Math.sqrt(long[0] * long[1] * 4 / places.length), Math.max(...long) / 200, 1e-6), [across, up] = long.map(l => Math.floor(l / size) + 1);
+  const cells = Array.from({ length: across * up }, () => []), at = (value, i) => Math.floor((value - from[i]) / size);
+  for (const [i, f] of places.entries()) cells[at(f.p[axes[1]], 1) * across + at(f.p[axes[0]], 0)].push(i);
+  return { places, cells, size, across, up, at };
+}
+// The one nearest to (a, b), of those up to v = top: ring by ring of cells round it, until the next ring is farther away
+// than what is found. (Of places equally near, the first of the grid.)
+function nearest({ places, cells, size, across, up, at }, [x, y], a, b, top) {
+  const i0 = at(a, 0), j0 = at(b, 1), last = Math.max(Math.abs(i0), Math.abs(i0 - across + 1), Math.abs(j0), Math.abs(j0 - up + 1));
+  let best = -1, least = Infinity;
+  for (let r = Math.max(0, -i0, i0 - across + 1, -j0, j0 - up + 1); r <= last && (r < 2 || least > ((r - 1.001) * size) ** 2); r++) {
+    for (let j = Math.max(0, j0 - r); j <= Math.min(up - 1, j0 + r); j++) for (let i = i0 - r; i <= i0 + r; i += Math.abs(j - j0) === r ? 1 : 2 * r) {
+      if (i < 0 || i >= across) continue;
+      for (const k of cells[j * across + i]) {
+        const { p, v } = places[k];
+        if (v > top) continue;
+        const d = (p[x] - a) ** 2 + (p[y] - b) ** 2;
+        if (d < least || (d === least && k < best)) { least = d; best = k; }
+      }
+    }
+  }
+  return places[best];
+}
+
 // The place (u, v) on a sheet that lies at (a, b) in a view, by Newton's method from the nearest of a grid of starts.
 function place(surface, view, a, b) {
-  const { axes: [x, y], shows } = VIEWS[view], [u0, u1, v0, end] = surface.domain;
+  const { axes: [x, y] } = VIEWS[view], [u0, u1, v0, end] = surface.domain;
   // From above, a place inside the ridge lies on the top, not on the side that tucks in below it.
   const v1 = view === 'plan' && surface.crest && b <= surface.frame(clamp(a, u0, u1), surface.crest).p[1] ? surface.crest : end;
-  const starts = (surface.starts ??= {})[view] ??= linspace(u0, u1, 90).flatMap(u => linspace(v0, end, 60).map(v => ({ u, v, ...surface.frame(u, v) }))).filter(f => shows(f.n) && (view !== 'side' || f.p[1] > (surface.outboard ?? 0)));
-  let best = null, least = Infinity;
-  for (const f of starts) { if (f.v > v1) continue; const d = (f.p[x] - a) ** 2 + (f.p[y] - b) ** 2; if (d < least) { least = d; best = f; } }
-  let { u, v } = best, f = best;
+  let f = nearest((surface.starts ??= {})[view] ??= startsOn(surface, view), VIEWS[view].axes, a, b, v1), { u, v } = f;
   for (let k = 0; k < 20; k++) {
     const da = a - f.p[x], db = b - f.p[y], det = f.su[x] * f.sv[y] - f.su[y] * f.sv[x];
     if (Math.hypot(da, db) < 1e-8 || Math.abs(det) < 1e-9) break;
@@ -92,4 +118,4 @@ function drawPanels(mesh, panels, styles) {
   return cut;
 }
 
-export { along, curve, drawn, drawPanels, panel, place, rounded, straight };
+export { along, curve, drawn, drawPanels, panel, place, rounded, straight, nearest, startsOn };

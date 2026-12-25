@@ -20,7 +20,7 @@ struct VolU {
   medium: vec4f,    // x haze scale (x the height fog), y mist density (1/m), z mist height (m), w sun anisotropy
   jitter: vec4f,    // xy unused, z depth jitter (0..1), w reset
   noise: vec4f,     // xyz noise drift (m), w noise strength
-  valley: vec4f,    // morning valley fog: x extinction in the bank (1/m), y valley floor (world y), z bank depth (m)
+  valley: vec4f,    // morning valley fog: x extinction in the bank (1/m), y valley floor (world y), z bank depth (m), w extinction of the falling rain (1/m)
 }`;
 
 // Lighting-pass lookup. Expects vu (VolU), volTex (texture_3d), lin. uv: un-jittered screen uv, z: view depth (m).
@@ -40,7 +40,7 @@ fn volumetricAt(uv: vec2f, z: f32) -> vec4f {
 // haze's own lights, the rear lamps of the nearest cars (the red rain lights glowing in the plume behind each car)
 const WGSL_SPRAY_U = /* wgsl */`
 struct SprayU {
-  info: vec4f,     // x rear lamps, y 1 when the grid holds puffs, zw wind displacement (m)
+  info: vec4f,     // x rear lamps, y 1 when the grid holds puffs
   lamp: array<vec4f, ${REAR_LAMPS * 3}>,   // per lamp: position, colour (cd), axis
 }`;
 
@@ -270,6 +270,14 @@ fn sprayLight(p: vec3f, rd: vec3f, m: vec4f) -> vec4f {
     sigV = vu.valley.x * (1.0 - smoothstep(0.55 * top, top, p.y - vu.valley.y)) * mix(0.7, 1.3, n.r)
          * (1.0 - smoothstep(0.6 * vu.depth.y, vu.depth.y, zv));
   }
+  // ---- rain falls in curtains: applyFog holds its mean, evenly spread, and here is what the denser showers in it add.
+  // They hang from the cloud, slanted by the wind they fall through (at some 7 m/s), and cross the land with it.
+  if (vu.valley.w > 0.0) {
+    let wind = view.wind.xy * (6.0 * view.wind.z);
+    let foot = p.xz - wind * (view.camPos.w - p.y / 7.0);
+    let shower = textureSampleLevel(noise3, rep, vec3f(foot.x, 0.12 * p.y, foot.y) / 190.0, 0.0).r;
+    sigV += vu.valley.w * 4.0 * smoothstep(0.42, 0.78, shower);
+  }
   // ---- light
   var Lin = vec3f(0.0); var Lst = vec3f(0.0);
   var shade = vec3f(0.0);
@@ -364,17 +372,9 @@ fn sprayLight(p: vec3f, rd: vec3f, m: vec4f) -> vec4f {
   if (su.info.y > 0.5) {
     let m = textureSampleLevel(sprayTex, lin, vec3f((vec2f(id.xy) + 0.5) / g.xy, (f32(id.z) + 0.5) / g.z), 0.0);
     if (m.x + m.y + m.z + m.w > 1e-5) {
-      // Break up the smooth splats with two bands of the existing Worley tile. Both
-      // have the same mean. Follow the wind in world space and fade below grid resolution.
-      let coord = (pc - vec3f(su.info.z, 0.0, su.info.w)) / 9.5;
-      let detail = textureSampleLevel(noise3, rep, coord, 0.0).rg;
       let delta = pc - view.camPos.xyz;
-      // Lose detail bands as the light grid stops resolving them. Large fluctuations
-      // in extinction read as holes, particularly when the lamps hit the droplets.
-      let scale = (detail.r - detail.g) * (1.0 - smoothstep(5.0, 20.0, length(delta)));
-      let gain = 1.0 + clamp(scale * 0.78, -0.25, 0.25);
       let water = chaseWater(delta, view.follow);
-      spr = sprayLight(pc, normalize(delta), vec4f(m.x * water, m.yzw) * gain);
+      spr = sprayLight(pc, normalize(delta), vec4f(m.x * water, m.yzw));
     }
   }
   // Only the stable medium is fed back into history. Both the primary
@@ -432,7 +432,7 @@ class Volumetrics {
     // by day the clear haze itself, whose shafts are its shadows; under the floodlights a damper night air, for
     // visible cones without greying out the sky
     this.haze = 1.0;
-    this.hazeNight = 6.0;
+    this.hazeNight = 1.6;
     // the clear air's share of the haze (main.js applySky): the rest is the falling rain's, which the night does not
     // thicken, and which the lamps light once (applyFog lights it with the sky only)
     this.clearShare = 1;
@@ -441,6 +441,7 @@ class Volumetrics {
     this.noise = 0.6;
     // morning valley fog (see INJECT_CS): how developed it is (0..1, from setClock / setWeather), the altitude of the
     // valley floor it fills (world y: the lake's surface), its extinction (1/m: visibility 3 / 6e-3 = 500 m) and depth
+    this.rainExt = 0;                    // extinction of the falling rain (1/m, main.js applySky)
     this.valleyFog = 0; this.valleyFloor = 0; this.valleyDensity = 6e-3; this.valleyDepth = 45;
     this._clock = 0; this._rain = 0;
     this.frame = 0;
@@ -555,7 +556,7 @@ class Volumetrics {
     u[16] = this.drift[0]; u[17] = this.drift[1]; u[18] = this.drift[2]; u[19] = this.noise;
     // (as it burns off, the bank thins and its top lifts a little)
     const vf = this.valleyFog;
-    u[20] = this.valleyDensity * vf; u[21] = this.valleyFloor; u[22] = this.valleyDepth * (1 + 0.4 * (1 - vf)); u[23] = 0;
+    u[20] = this.valleyDensity * vf; u[21] = this.valleyFloor; u[22] = this.valleyDepth * (1 + 0.4 * (1 - vf)); u[23] = this.rainExt;
     gpu.device.queue.writeBuffer(this.ubo, 0, u);
   }
 

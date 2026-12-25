@@ -74,7 +74,7 @@ fn applyFog(c: vec3f, y0w: f32, ray: vec3f, dist: f32, sunVis: f32) -> vec3f {
   let y0 = y0w - view.fog.z;
   let dy = ray.y * dist;
   let Tm = exp(-view.fog.x * (fogLayer(y0, dy, dist, 1.0 / view.fog.y) + ${HAZE2_K} * fogLayer(y0, dy, dist, ${(1 / Number(HAZE2_H)).toFixed(15)})));   // (clouds.js hazeSigma)
-  let Tr = exp(-vec3f(5.8e-6, 13.5e-6, 33.1e-6) * (2.2 * fogLayer(y0, dy, dist, 0.000125)));
+  let Tr = exp(-RAY_S * (0.001 * fogLayer(y0, dy, dist, 0.000125)));
   let deckK = ${deckExpr};
   var mistC = vec3f(0.0); var airC = vec3f(0.0);
   // (a closed deck, deckK == 1, replaces both sky lookups outright: the CIE overcast distribution under the deck,
@@ -484,13 +484,13 @@ fn evalLamp(l: Light, index: i32, p: vec3f, N: vec3f, Vv: vec3f, diffC: vec3f, f
     diffReturn = 1.0 + back * aggK.x - aggK.y;
   }
   var brdf = diffC * (vec3f(1.0) - F) * (diff * diffReturn / PI)
-           + F * (D_GGX(nh, a) * V_Smith(nv, cosine, a) * cosine);
-  if (layer.x > 0.0) {
+           + F * (D_GGX(nh, a) * V_Smith(nv, cosine, a) * cosine * min(1.0 + layer.x, 1.0));
+  if (layer.x != 0.0) {
     let ac = min(1.0, layer.y + 0.5 * radius);
-    let Fc = layer.x * F_Schlick1(0.04, vh);
+    let Fc = abs(layer.x) * F_Schlick1(0.04, vh);
     // (no mirror image is brighter than the lamp itself)
     let image = min(coatLobe(N, H, ac * ac) * V_Smith(nv, cosine, ac) * cosine, 1.0 / (PI * (radius * radius + 1e-4)));
-    let through = select(coatPass(cosine, nv, layer.x), 1.0 - Fc, layer.y >= 0.16);
+    let through = select(select(coatPass(cosine, nv, layer.x), 1.0 - Fc, layer.y >= 0.16), 1.0, layer.x < 0.0);
     brdf = brdf * through + vec3f(Fc * image);
   }
   return brdf * E;
@@ -546,10 +546,11 @@ fn localLightsShadowed(p: vec3f, N: vec3f, Vv: vec3f, diffC: vec3f, f0: vec3f, r
   return sum;
 }
 ${WGSL_SURROUNDINGS}
-// What the flakes beneath a car's lacquer mirror: the light that stands about the car (surroundings.js) where the panel
+// What the flakes or the carbon beneath a car's lacquer mirror: the light that stands about the car (surroundings.js) where the panel
 // lets it in, and where the car hides it, the car's own panels, which send on about what arrives here from everywhere
-// (gb: the traced diffuse light, irradiance / pi). a: 0 where there is no map (a mirror's view, the lower tiers).
-fn flakeLight(p: vec3f, N: vec3f, R: vec3f, nv: f32, rough: f32, gb: vec3f, ao: f32) -> vec4f {
+// (gb: the traced diffuse light, irradiance / pi). ao: the middle of the open part of the sky and its share (ssao.js): a floor
+// under a sidepod shines away from the car, not into it. a: 0 where there is no map (a mirror's view, the lower tiers).
+fn flakeLight(p: vec3f, N: vec3f, R: vec3f, nv: f32, rough: f32, gb: vec3f, ao: vec4f) -> vec4f {
   let car = u32(gOwnCar);
   let origin = carU.cars[car * 4u].xyz; let up = carU.cars[car * 4u + 2u].xyz;
   // (no light arrives from below the panel: at a glancing angle the lobe that is left leans away from it)
@@ -557,7 +558,8 @@ fn flakeLight(p: vec3f, N: vec3f, R: vec3f, nv: f32, rough: f32, gb: vec3f, ao: 
   let s = aroundLobe(car, aroundFrom(p, lobe, origin, up));
   if (s.a < 0.5) { return vec4f(0.0); }
   let open = sat(luma(gb) / max(luma(aroundLight(car, aroundFrom(p, N, origin, up))), 1e-6));
-  return vec4f(mix(gb, s.rgb, open * specOcclusion(nv, ao, rough)), 1.0);
+  let free = sat(1.0 + 1.2 * (dot(lobe, ao.xyz) - sqrt(1.0 - ao.w)));
+  return vec4f(mix(gb, s.rgb, open * free * specOcclusion(nv, ao.w, rough)), 1.0);
 }
 // Traced reflections (rgb premultiplied by confidence a):
 //   - rs == 1 (Ultra full-res): direct 1-tap lookup (already denoised by ssr-resolve; saves 6-32 loads/px!).
@@ -729,7 +731,9 @@ fn contactShadow(p: vec3f, L: vec3f, dist: f32, ndl: f32, noise: f32) -> f32 {
       let wide = 0.5 * dz * focal / c.w;
       let near = c.w - 0.45 * dz;
       if (wide > 1.5 && !(reaches(sq, vec2f(wide, 0.0), dims, near) && reaches(sq, vec2f(0.0, wide), dims, near))) { continue; }
-      let occ = smoothstep(lo, lo + 0.04, dz) * (1.0 - smoothstep(hi - 0.08, hi, dz));
+      // (fading out along the ray: with a hard end, what stood just within reach of one pixel's samples and not of its
+      // neighbour's lay on the road behind a car as a row of ticks)
+      let occ = smoothstep(lo, lo + 0.04, dz) * (1.0 - smoothstep(hi - 0.08, hi, dz)) * (1.0 - smoothstep(0.35, 1.0, t / len));
       vis = min(vis, 1.0 - occ * fade);
       if (vis < 0.02) { return vis; }
     }
@@ -976,7 +980,7 @@ fn shadeLit(in: FsOut) -> vec4f {
   let rtgi = gb.a > 0.5 && !probes;                    // (a car: gi.js)
   let fullGI = rtgi || probes;
   var aoS = vec4f(N, 1.0);
-  if (view.pad.z < 0.5) { aoS = ssaoAt(in.pos.xy, viewZ, !fullGI); }
+  if (view.pad.z < 0.5) { aoS = ssaoAt(in.pos.xy, viewZ, !probes); }
   let dist = viewZ * length(rayU);
   let p = view.camPos.xyz + ray * dist;
   let carVis = carOcclusion(p, N);
@@ -987,11 +991,10 @@ fn shadeLit(in: FsOut) -> vec4f {
   var noise = 0.0; var noiseY = 0.0;
   let nv = max(dot(N, Vv), 1e-3);
   let ndl = dot(N, L);
-  // Air/water Fresnel at normal incidence is ~2%. Keep the road's wet
-  // area separate from its remaining polished stone (roadmesh.js).
-  let roadLayer = u32(round(param * 255.0));
-  let film = select(0.0, f32(roadLayer >> 4u) / 15.0, model == ${MODEL.ROAD});
-  var f0 = mix(vec3f(mix(0.04, 0.0204, film)), albedo, metal);
+  // A wet road is open water by this share of the pixel, and wet stone by the rest (roadmesh.js wetBed); -1 when it is dry.
+  let roadWater = select(-1.0, (param * 255.0 - 32.0) / 223.0, model == ${MODEL.ROAD} && param * 255.0 > 31.5);
+  // (air to water: about 2 % at normal incidence)
+  var f0 = mix(vec3f(select(0.04, 0.0204, roadWater > 0.0)), albedo, metal);
   // Under lacquer the light meets the base from a medium of index 1.5, not from air (Filament 4.9.3): a pigment's binder has
   // the same index and mirrors nothing there, a metal flake a little less. (A smooth base under a full coat is a pane of
   // glass: its second face does mirror.)
@@ -1084,7 +1087,7 @@ fn shadeLit(in: FsOut) -> vec4f {
   }
   // (under lacquer, only a base about as smooth as the lacquer itself, a visor or a pane, mirrors along the same ray)
   var ssrBase = ssr;
-  if (coated) { ssrBase *= 1.0 - smoothstep(0.12, 0.3, rough); }
+  if (coated || (model == ${MODEL.CLEARCOAT} && gOwnCar >= 0)) { ssrBase *= 1.0 - smoothstep(0.12, 0.3, rough); }
   let aoP = mix(1.0, aoS.w, select(0.95, 0.22, model == ${MODEL.GRASS})) * carVis.x;
   // Under GI a rough surface (smoothstep == 1 from 0.75) takes the probe's light alone, so neither envVis (the
   // specular sky visibility, 4 bilinear taps) nor the environment cube sample is read for it. Road polish,
@@ -1107,8 +1110,8 @@ fn shadeLit(in: FsOut) -> vec4f {
   }
   let returnE = envBRDF(f0, rough, nv);
   env *= specOcclusion(nv, aoSpec, rough) * horizon * horizon;
-  if (coated && rtgi && gOwnCar >= 0 && ssrBase.a < 0.999) {
-    let flakes = flakeLight(p, N, R, nv, rough, gb.rgb, aoSpec);
+  if (model == ${MODEL.CLEARCOAT} && rtgi && gOwnCar >= 0 && ssrBase.a < 0.999) {
+    let flakes = flakeLight(p, N, R, nv, rough, gb.rgb, aoS);
     env = mix(env, flakes.rgb, flakes.a);
   }
   var envSpec = (env * (1.0 - ssrBase.a) + ssrBase.rgb) * returnE;
@@ -1143,7 +1146,7 @@ fn shadeLit(in: FsOut) -> vec4f {
       let wrap = sat((ndl + 0.3) / 1.3);
       let bk = sat(dot(ray, L)); let bk2 = bk * bk;
       let back = sat(-ndl) * 0.9 + (bk2 * bk2 * bk2) * 0.6;
-      let trans = albedo * vec3f(1.35, 1.25, 0.55) * back * param;
+      let trans = albedo * vec3f(1.08, 1.25, 0.6) * back * param;      // (greener than what it reflects, not redder)
       direct = diffC / PI * wrap + spec * nl * 0.5;
       // transmitted sun: a needle or blade on the far side of a crown (or a tuft) lies in the shadow of the foliage in
       // front of it, but thin foliage passes the light on: what gets through falls with the depth of foliage the
@@ -1178,28 +1181,34 @@ fn shadeLit(in: FsOut) -> vec4f {
     // reaches a shaded needle falls with how deep it sits (the baked occlusion), and none of it exists where the
     // whole tree stands in the shadow of a mountain or under cloud.
     if (model == ${MODEL.FOLIAGE} && sunUp && openF > 0.0) {
-      ambient += diffC / PI * vec3f(1.12, 1.06, 0.62) * sunE * (0.24 * mat.b * mat.b * openF * (1.0 - shadow));
+      ambient += diffC / PI * vec3f(0.98, 1.06, 0.76) * sunE * (0.24 * mat.b * mat.b * openF * (1.0 - shadow));
     }
   } else if (model == ${MODEL.ROAD}) {
     let dxN = dpdx(N); let dyN = dpdy(N);
     let roadVar = min(0.5 * (dot(dxN, dxN) + dot(dyN, dyN)), 0.18);
     let ra = 0.26 * 0.26 + roadVar * 0.25;
-    let polish = f32(roadLayer & 15u) / 30.0 * (1.0 - metal);
+    // The second lobe: a dry road's polished stones, lying over the rest of it, or a wet one's stones beside its water, each in
+    // a skin of it. Stones face every way, so theirs is the light of much of the sky and no image of anything.
+    let wetRoad = roadWater >= 0.0;
+    let polish = select(param * (255.0 / 62.0), 1.0 - roadWater, wetRoad);
+    let r2 = select(0.35, 0.5, wetRoad);
     // A local source stretches over the stones. Use the wider, patch-averaged reflection
     // for the lamp highlight so the dry road never reads as a second mirror.
-    layer = vec2f(polish, max(0.16, ra));
+    layer = vec2f(select(polish, -polish, wetRoad), max(0.16, ra));
     if (directOn) {
       let F2 = F_Schlick1(0.045, vh);
-      direct = (diffC / PI * (vec3f(1.0) - F) * aggregateDiffuse(dot(Vv, L), nv, nl, rough) + spec) * nl;
-      let spec2 = F2 * D_GGX(nh, ra) * V_Smith(nv, nl, ra) * nl;
-      direct = direct * (1.0 - polish * F2) + vec3f(spec2 * polish);
+      let base = diffC / PI * (vec3f(1.0) - F) * aggregateDiffuse(dot(Vv, L), nv, nl, rough);
+      let spec2 = F2 * D_GGX(nh, ra) * V_Smith(nv, nl, ra);
+      direct = select((base + spec) * (1.0 - polish * F2) + spec2 * polish, base + mix(spec, vec3f(spec2), polish), wetRoad) * nl;
     }
     if (polish > 0.0) {
-      let env2 = textureSampleLevel(envCube, lin, normalize(mix(normalize(R + N * max(0.8 * smoothstep(0.3, 0.8, N.y) - dot(R, N), 0.0)), N, ra)), 0.35 * ${(PROBE_MIPS - 1).toFixed(1)}).rgb * horizon * envVis;
+      let env2 = textureSampleLevel(envCube, lin, normalize(mix(normalize(R + N * max(0.8 * smoothstep(0.3, 0.8, N.y) - dot(R, N), 0.0)), N, ra)), r2 * ${(PROBE_MIPS - 1).toFixed(1)}).rgb * horizon * envVis;
       // Apply specOcclusion only to env2 (traced ssr carries its own occlusion).
-      let polishedReturn = envBRDF(vec3f(0.045), 0.35, nv);
-      envSpec = mix(envSpec, (env2 * specOcclusion(nv, aoSpec, 0.35) * (1.0 - ssr.a) + ssr.rgb) * polishedReturn, polish * 0.6);
-      dynRefl = mix(dynRefl, ssr.rgb * gSsrDyn * polishedReturn, polish * 0.6);
+      let polishedReturn = envBRDF(vec3f(0.045), r2, nv);
+      let seen = select(ssr, vec4f(0.0), wetRoad);
+      let share = select(0.6 * polish, polish, wetRoad);
+      envSpec = mix(envSpec, (env2 * specOcclusion(nv, aoSpec, r2) * (1.0 - seen.a) + seen.rgb) * polishedReturn, share);
+      dynRefl = mix(dynRefl, seen.rgb * gSsrDyn * polishedReturn, share);
     }
   } else if (model == ${MODEL.CLEARCOAT}) {
     // lacquer over the base layer: fixed F0 0.04, smooth
@@ -1214,9 +1223,10 @@ fn shadeLit(in: FsOut) -> vec4f {
       direct = direct * coatPass(nl, nv, param) + vec3f(F_Schlick1(0.04, vh) * param * image);
     }
     let Fe = envBRDF(vec3f(0.04), cr, nv).x * param;
-    // (a thin lacquer, as on bare carbon, is not traced as a mirror: it takes the rays of the layer below, which know
+    // (a thin lacquer, as on bare carbon, is not traced as a mirror: it shows what the layer below does, which knows
     // at least that the hollow of a duct or the road is there, where the cube alone would shine sky into it)
-    let envC = textureSampleLevel(envCube, lin, Re, 0.35).rgb * (envVis * specOcclusion(nv, aoSpec, 0.045) * horizon * (1.0 - ssr.a)) + ssr.rgb;
+    var envC = env * (1.0 - ssrBase.a) + ssrBase.rgb;
+    if (coated) { envC = textureSampleLevel(envCube, lin, Re, 0.35).rgb * (envVis * specOcclusion(nv, aoSpec, 0.045) * horizon * (1.0 - ssr.a)) + ssr.rgb; }
     envSpec = envSpec * (1.0 - Fe) + envC * Fe;
     dynRefl = dynRefl * (1.0 - Fe) + ssr.rgb * gSsrDyn * Fe;
     ambient *= (1.0 - Fe);
@@ -1262,7 +1272,7 @@ fn shadeLit(in: FsOut) -> vec4f {
     let bExt = max(OFFSET, vec3f(GRID) - 1.0 - OFFSET);
     let bR = SPACING * (length(bExt) + 0.5);
     if (dot(bd, bd) < bR * bR) {
-      color += beamBounce(p, N) * (diffC / PI) * aoMB * (1.0 - layer.x * F_Schlick1(0.04, nv));
+      color += beamBounce(p, N) * (diffC / PI) * aoMB * (1.0 - max(layer.x, 0.0) * F_Schlick1(0.04, nv));
     }
   }
   // Diffuse spill from the driver's LCD and shift strip. Integrate the

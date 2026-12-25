@@ -1,7 +1,7 @@
 // The driver's boots, head restraint and harness, built from code in the body's rest pose (metres, x right, y up, -z forward).
 import { PZONE as Z } from './assets.js';
 import { BONE } from './skeleton.js';
-import { clamp01, lerp, ease, curve, Mesh } from './form.js';
+import { clamp01, lerp, ease, curve } from './form.js';
 
 const { PI, sin, cos, abs, min, max, pow } = Math;
 const MIDDLE = 0.0019;                         // the figure's middle plane
@@ -44,7 +44,7 @@ function addBoot(M, side, ankle, skin) {
     return [...place(0.0678 + (x - 0.0678) * (1 + out / 0.1417), max(0, y), w * l), u, h];
   }, { step: [2, 4], flip: side < 0 });
   // the foot carries it, the toes bend at the ball, the ankle's top goes with the shin
-  const [foot, toe, shin] = side < 0 ? [BONE.footL, BONE.toeL, BONE.shinL] : [BONE.footR, BONE.toeR, BONE.shinR];
+  const [foot, toe, shin] = side < 0 ? [BONE.footL, BONE.toeL, BONE.shinLowL] : [BONE.footR, BONE.toeR, BONE.shinLowR];
   for (let v = from; v < M.z.length; v++) {
     const x = ankle[2] - M.p[v * 3 + 2], y = M.p[v * 3 + 1], bend = ease(0.105, 0.155, x), leg = ease(0.082, 0.150, y) * (1 - bend);
     skin[v] = [[foot, 1 - bend - leg], [toe, bend], [shin, leg]];
@@ -74,7 +74,7 @@ function addRestraint(M, skin) {
     const W = w * half * lerp(0.72, 1, end), H = h * 0.0036 * lerp(0.35, 1, end), p = [x, y, z].map((v, k) => v + wide[k] * W + face[k] * H);
     return [MIDDLE + (right ? p[0] : -p[0]), p[1], p[2], s, w];
   }, { step: [4, 2], flip: true });
-  for (let v = from; v < M.z.length; v++) skin[v] = [[BONE.upperChest, 1]];
+  for (let v = from; v < M.z.length; v++) skin[v] = [[BONE.spine5, 1]];
 }
 
 // ---------------------------------------------------------------- the harness

@@ -1,5 +1,6 @@
 // The Red Bull RB17, built from code after the silver studio car of July 2026: its meshes, moving parts, dimensions and
 // viewpoints, as a CarModel (carslot.js). Dimensions and shared curves are in rb17/package.js.
+import { RB17_META } from './coded.js';
 import { lightBar } from './rb17/wingMounts.js';
 import { addSkins } from './rb17/body.js';
 import { CarMesh } from './rb17/cad.js';
@@ -16,16 +17,6 @@ import { addSuspension } from './rb17/suspension.js';
 import { REAR_WING_PIVOT } from './rb17/tailWing.js';
 import { addWheelhouseAndBrakes, buildWheelMesh } from './rb17/wheels.js';
 import { makeWiper } from './rb17/wiper.js';
-
-const RB17_META = {
-  id: 'redbull_rb17',
-  name: 'Red Bull RB17',
-  shortName: 'RB17',
-  class: 'track',
-  primary: '#c4cad4',
-  accent: '#0c1c3d',
-  pattern: 5,
-};
 
 // ---- Moving parts (carslot.js explains the entries; positions in the model frame [w, h, s]) ---------------------------------
 
@@ -101,7 +92,6 @@ const DIMS = {
   wheelRadiusR: PKG.tyreR.loadedH,
   camberF: PKG.tyreF.camber,
   camberR: PKG.tyreR.camber,
-  tyreContact: true,
   length: PKG.length,
   width: PKG.width,
   height: PKG.height,
@@ -151,15 +141,15 @@ function buildRB17Car({ sections } = {}) {
       rainLight: [0, RAIN_LENS.h, RAIN_LENS.s],
       exhausts: [[0, 0.71, 1.66]],
       chase: [0, 0.68, 0],
-      bonnet: [0, 0.86, -1.25],
+      bonnet: [0, 0.9, -1.45],                // (ahead of the fin on the centreline)
       tcam: [0, 1.15, 0.12],
       tcamPitch: -0.10,
       driverEye: [-0.203, 0.812, -0.266],
       cockpitPitch: -0.154,
-      cockpitFov: 72,
+      cockpitFov: 60,
       ...(cockpit && { wheelDisplay: cockpit.display, shiftLights: cockpit.shiftLights }),
     },
   };
 }
 
-export { RB17_META, buildRB17Car };
+export { buildRB17Car };

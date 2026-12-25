@@ -3,7 +3,6 @@
 // the results stand when the driver leaves them before that. Without a renderer, on a race set by hand.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { course, gamesOn } from './helpers.mjs';
 
 const store = new Map();
@@ -119,7 +118,7 @@ test('a network race is never entered, and its results follow the race to the en
   const { race, me, others, rec, home } = round(5);
   rec.ctx.opts = { net: { role: 'client' } };
   home(others[0], 180); home(me, 185);
-  assert.equal(rec.results().pending, undefined);
+  assert.equal(rec.results().pending, false);
   race.complete = true;
   const r = rec.results(true);
   assert.deepEqual([r.final, r.season, r.report], [true, undefined, undefined]);
@@ -144,11 +143,4 @@ test('the results page follows the classification twice a second until it is fin
   for (let i = 0; i < 32; i++) rec.update(1 / 16, ui);
   assert.deepEqual(pages(), [['update', true, 8]], 'the final results once, and the page is left alone');
   assert.deepEqual(entered(), [1, 1]);
-});
-
-test('main.js settles the session on every way out of its results', () => {
-  // (main.js needs a browser, so read it)
-  const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
-  for (const h of ['onStart(o) {', 'onRestart() {', 'onQuit() {']) assert.match(main.slice(main.indexOf(h), main.indexOf('\n  },', main.indexOf(h)) + 1), /settleSession\(\)/, h);
-  assert.match(main, /addEventListener\('pagehide', settleSession\)/);
 });

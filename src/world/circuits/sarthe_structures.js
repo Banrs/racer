@@ -4,7 +4,7 @@
 // a footprint; shape derived here. Names are plain stand numbers and place names.
 // left out: w482284852 Tribune: football stadium beside the circuit, not a spectator structure of the track
 // left out: w482284892 Tribune 34: stand on the roof of the pit building; the game builds its own pit complex there
-// Moved onto the surveyed lap by tools/survey/remap_circuit.py (rigid fit: rotation 0.054 deg, shift 2.4, 0.1 m).
+// Moved onto the surveyed lap (rigid fit: rotation 0.054 deg, shift 2.4, 0.1 m).
 const SARTHE_STRUCTURES = {
   stands: [
     {"id": "w225920213", "name": "Tribune 21", "at": {"s": 0, "d": 42}, "pts": [[-39.2, -5.4], [-27.6, -5.2], [-26.9, -35.4], [-38.6, -35.6]]},

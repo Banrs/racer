@@ -4,7 +4,7 @@ import { carParams, modelClass } from '../sim/race.js';
 import { G, RAD_TO_RPM, engineTorque, aeroDownforce } from '../sim/params.js';
 
 // The groups in the order the garage lists them; a class it does not know comes after them under its own name.
-const CLASSES = [['f1', 'Formula 1', 'F1'], ['lmh', 'Le Mans Hypercar', 'Le Mans'], ['gt3', 'GT3', 'GT3'], ['track', 'Track hypercar', 'Track'], [undefined, 'Prototype', 'Prototype']];
+const CLASSES = [['f1', 'Formula 1', 'F1'], ['lmh', 'Le Mans Hypercar', 'Le Mans'], ['gt3', 'GT3', 'GT3'], ['track', 'Track hypercar', 'Track']];
 const classOf = (car) => CLASSES.find(([id]) => id === car.class) ?? [car.class, String(car.class).toUpperCase(), String(car.class).toUpperCase()];
 const className = (car) => classOf(car)[1];
 // The class a car without figures of its own is driven as, or ''
@@ -31,7 +31,7 @@ function carFacts(car) {
   return {
     engineKW: power / 1000, motorKW: motor / 1000, totalHp: (power + motor) / HP, powerRpm: rpm,
     mass: p.mass, dryMass: p.vehicleMass, driverMass: p.driverMass, fuelMass: p.fuelMass, gears: p.gears.length,
-    hybrid: motor > 0, storeMJ: motor > 0 ? p.boostCapacity / 1e6 : 0, activeAero: trims, airBrake: !!X.airBrakeCdA,
+    allWheel: motor > 0 && p.motorAxle === 'front', hybrid: motor > 0, storeMJ: motor > 0 ? p.boostCapacity / 1e6 : 0, activeAero: trims, airBrake: !!X.airBrakeCdA,
     downforceKg: aeroDownforce(p, REF_SPEED) / G,
   };
 }
@@ -41,7 +41,7 @@ function factRows(car) {
   return [
     ['Power', n(f.totalHp), 'hp', f.hybrid ? `${n(f.engineKW)} kW engine + ${n(f.motorKW)} kW electric` : `${n(f.engineKW)} kW at ${n(f.powerRpm, 50)} rpm`],
     ['Weight', n(f.mass), 'kg', `${n(f.dryMass)} kg car, ${n(f.driverMass)} kg driver, ${n(f.fuelMass)} kg fuel`],
-    ['Drive', 'Rear', '', `${f.gears}-speed gearbox`],
+    ['Drive', f.allWheel ? 'All-wheel' : 'Rear', '', `${f.gears}-speed gearbox${f.allWheel ? ', electric front axle' : ''}`],
     ['Hybrid', f.hybrid ? 'Yes' : 'No', '', f.hybrid ? `${n(f.storeMJ, 0.5)} MJ store` : 'Engine only'],
     ['Active aero', f.activeAero ? 'Yes' : 'No', '', f.activeAero ? (f.airBrake ? 'Moving wings and air brake' : 'Moving wings') : 'Fixed wings'],
     ['Downforce', n(f.downforceKg, 10), 'kg', 'At 250 km/h'],

@@ -6,9 +6,9 @@
 //   node tools/smoke.mjs [--out smoke]        (needs Playwright's Chromium: npx playwright install chromium)
 import fs from 'node:fs';
 import path from 'node:path';
-import { chromium } from 'playwright';
 import { startServer } from '../server/server.mjs';
 import { startBot } from './bots.mjs';
+import { openGame } from './gamepage.mjs';
 
 const outIdx = process.argv.indexOf('--out');
 if (outIdx >= 0 && outIdx + 1 >= process.argv.length) throw new Error('missing value for --out');
@@ -18,29 +18,17 @@ const t0 = Date.now(), log = (...a) => console.log(`[${Math.round((Date.now() - 
 const MIN = 60000;
 
 const server = await startServer({ game: path.resolve('Alpenglow.html'), port: 0, bind: '127.0.0.1', quiet: true });
-const browser = await chromium.launch({
-  args: ['--enable-unsafe-webgpu', '--enable-unsafe-swiftshader', '--enable-features=Vulkan', '--use-vulkan=swiftshader',
-    '--use-webgpu-adapter=swiftshader', '--use-angle=swiftshader', '--ignore-gpu-blocklist'],
-});
 // software WebGPU takes seconds per frame: the cheapest settings, a small window, and patient waits
-const page = await browser.newPage({ viewport: { width: 960, height: 540 } });
-await page.addInitScript(() => {
-  try { localStorage.setItem('alpenglow.settings.v1', JSON.stringify({ quality: 'low', renderScale: 0.5, motionBlur: false, hdr: false })); } catch { /* no storage */ }
-});
-page.setDefaultTimeout(3 * 60000);
-const errors = [];
-page.on('pageerror', (e) => errors.push(e.message));
-page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+const { browser, page, errors } = await openGame({ url: `http://127.0.0.1:${server.port}/`, software: true, settings: { quality: 'low', renderScale: 0.5, motionBlur: false } })
+  .catch(async (e) => { await server.close(); throw e; });
+log('booted');
+page.setDefaultTimeout(3 * MIN);
 let bot = null;
 // (a screenshot waits for a fresh frame; it is evidence, not a step, so one that times out is only logged)
 const shot = (name) => page.screenshot({ path: path.join(out, name + '.png'), timeout: 5 * 60000 }).catch((e) => log(`no ${name} screenshot: ${e.message.split('\n')[0]}`));
 const until = (what, fn, ms, arg) => page.waitForFunction(fn, arg, { timeout: ms, polling: 500 }).catch((e) => { throw new Error(`${what}: ${e.message.split('\n')[0]}`); });
 
 try {
-  await page.goto(`http://127.0.0.1:${server.port}/`);
-  await until('the game to boot', () => window.__ag?.ready || document.querySelector('.ag-error.on'), 25 * MIN);
-  if (await page.$('.ag-error.on')) throw new Error('the game showed an error: ' + await page.textContent('.ag-error'));
-  log('booted');
   await shot('1-title');
 
   await page.evaluate(() => localStorage.setItem('alpenglow.name', 'Smoke'));

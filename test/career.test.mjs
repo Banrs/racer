@@ -30,8 +30,8 @@ test('storage: reads what the browser holds, writes through, and survives what d
 });
 
 useStore();
-const { GRADES, MEDALS, newProfile, sanitizeProfile, loadProfile, saveProfile, bestOf, gradeOf, consistency, raceReport, applyReport } = await import('../src/game/profile.js');
-const { POINTS, LAST_LIGHT, CALENDAR, newSeason, sanitizeSeason, loadSeason, saveSeason, clearSeason, seasonOver, nextRound, setGrid, roundPoints, recordRound, standings, seasonSummary } = await import('../src/game/season.js');
+const { GRADES, MEDALS, newProfile, loadProfile, saveProfile, bestOf, gradeOf, consistency, raceReport, applyReport } = await import('../src/game/profile.js');
+const { POINTS, LAST_LIGHT, CALENDAR, newSeason, loadSeason, saveSeason, clearSeason, seasonOver, nextRound, setGrid, roundPoints, recordRound, standings, seasonSummary } = await import('../src/game/season.js');
 const { Engineer } = await import('../src/game/engineer.js');
 const { SETTINGS_SCHEMA, raceLength, lengthText, fmtLap, resultsView } = await import('../src/ui/settings.js');
 const { TIME_OF_DAY } = await import('../src/core/sun.js');
@@ -44,12 +44,12 @@ test('a race report pays for the place, the distance, a clean drive and the fast
   const rep = raceReport(RACE);
   assert.equal(rep.gained, 8);
   assert.equal(rep.clean, true);
-  assert.deepEqual(rep.xp, { place: 99, distance: 28, clean: 25, fastest: 15, pole: 0, medal: 0, total: 167 });
+  assert.deepEqual(rep.xp, { place: 99, distance: 28, clean: 25, fastest: 15, pole: 0 });
   // a race started from a pole the driver qualified for pays for it, and the card counts it
   const pole = raceReport({ ...RACE, grid: 1, pole: true }), card = newProfile();
-  assert.deepEqual([pole.pole, pole.xp.pole, pole.xp.total - rep.xp.total], [true, 20, 20]);
-  assert.equal(applyReport(card, pole).xp, pole.xp.total);
-  assert.deepEqual([card.poles, sanitizeProfile(JSON.parse(JSON.stringify(card))).poles, sanitizeProfile({}).poles], [1, 1, 0]);
+  assert.deepEqual([pole.pole, pole.xp.pole], [true, 20]);
+  assert.equal(applyReport(card, pole).xp, 167 + 20);
+  assert.equal(card.poles, 1);
   assert.equal(raceReport({ ...RACE, mode: 'trial', pole: true }).pole, false);
   assert.ok(Math.abs(rep.consistency - 0.2) < 1e-9, 'the flying laps\' spread, the lap from the start left out');
   // a harder, fuller field pays more for the same place; a put-back or a penalty is not a clean race
@@ -60,7 +60,7 @@ test('a race report pays for the place, the distance, a clean drive and the fast
   // last place and a race alone pay nothing for the place; a disqualification pays nothing at all
   assert.equal(raceReport({ ...RACE, place: 20 }).xp.place, 0);
   assert.equal(raceReport({ ...RACE, place: 1, cars: 1, grid: 1 }).xp.place, 0);
-  assert.equal(raceReport({ ...RACE, dsq: true }).xp.total, 0);
+  assert.equal(applyReport(newProfile(), raceReport({ ...RACE, dsq: true })).xp, 0);
   assert.equal(consistency([70]), null);
 });
 
@@ -87,7 +87,7 @@ test('the card keeps the count, the best laps and a licence that climbs', () => 
 
 test('a time trial pays each medal once, and a rewound lap is not on record', () => {
   const p = newProfile(), medals = [75, 72, 70, 68.5];
-  const trial = (bestLap, medal, more) => applyReport(p, raceReport({ mode: 'trial', circuit: 'spa', car: 'redbull_rb17', place: 1, cars: 1, laps: 1, bestLap, medal, medals, distance: 7000, ...more }));
+  const trial = (bestLap, medal, more) => applyReport(p, raceReport({ mode: 'trial', circuit: 'spa', car: 'redbull_rb17', place: 1, cars: 1, grid: 1, laps: 1, lapTimes: [bestLap], bestLap, medal, medals, distance: 7000, time: 80, ...more }));
   const first = trial(71, 1);
   assert.equal(first.xp, 14 + MEDALS[0][1] + MEDALS[1][1], 'the distance, Bronze and Silver');
   assert.deepEqual([first.newBest, first.newMedal], [true, true]);
@@ -108,14 +108,9 @@ test('the licence: five grades from the valley to the alpenglow', () => {
   assert.deepEqual(gradeOf(1e6), { index: 4, name: 'Alpenglow', next: null, toNext: 0, progress: 1 });
 });
 
-test('a card read back from storage is whole, whatever storage held', () => {
-  assert.deepEqual(sanitizeProfile(null), newProfile());
-  assert.deepEqual(sanitizeProfile('nonsense'), newProfile());
-  const p = sanitizeProfile({ xp: -5, starts: 'many', wins: 2, bests: { 'spa|redbull_rb17': { trial: 99, medal: 9, medals: [1, 2] }, junk: 7, 'x|y': {} }, seasons: [{ place: 1, points: 120, wins: 4, car: 'redbull_rb17' }, { place: 0 }, null], extra: true });
-  assert.deepEqual([p.xp, p.starts, p.wins], [0, 0, 2]);
-  assert.deepEqual(p.bests, { 'spa|redbull_rb17': { trial: 99 } });
-  assert.deepEqual(p.seasons, [{ place: 1, points: 120, wins: 4, car: 'redbull_rb17', difficulty: 0.62 }]);
-  assert.equal('extra' in p, false);
+test('a card is kept between sessions, and one saved before a field was kept starts it at its default', () => {
+  store.set('alpenglow.profile.v1', '{"v":1,"xp":120,"wins":2}');
+  assert.deepEqual(loadProfile(), { ...newProfile(), xp: 120, wins: 2 });
   const mine = newProfile();
   applyReport(mine, raceReport(RACE));
   saveProfile(mine);
@@ -149,15 +144,9 @@ test('a season\'s grid: the rivals in the order of their pace on the day, the pl
   assert.notDeepEqual(nextRound(newSeason({ car: 'redbull_rb17', cars: 12, seed: 100 })).order, r.order);
   // a qualified grid is the round's: a whole field for the round to come, kept with the season, gone once it is raced
   const grid = [r.rivals[0], r.rivals[1], 0, ...r.rivals.slice(2)];
-  assert.equal(setGrid(s, grid.slice(1)), false, 'not a whole field');
-  assert.equal(setGrid(s, [0, 0, ...grid.slice(2)]), false, 'a driver twice');
-  assert.equal(s.grid, undefined);
-  assert.equal(setGrid(s, grid), true);
+  setGrid(s, grid);
   const q = nextRound(s);
   assert.deepEqual([q.order, q.playerSlot, q.qualified, q.rivals], [grid, 2, true, r.rivals]);
-  assert.deepEqual(sanitizeSeason(JSON.parse(JSON.stringify(s))).grid, { index: 0, order: grid });
-  assert.equal(sanitizeSeason({ ...s, grid: { index: 1, order: grid } }).grid, undefined, 'a grid for another round is dropped');
-  assert.equal(sanitizeSeason({ ...s, grid: { index: 0, order: grid.slice(1) } }).grid, undefined);
   // the player wins from the second row; the next round has no grid until it is qualified for
   const won = [0, ...r.rivals];
   assert.deepEqual(recordRound(s, finish(won)), { index: 0, name: 'First Light', place: 1, points: POINTS[0] + 1, fastest: true, over: false });
@@ -197,11 +186,9 @@ test('points: a car not classified (still running when the session closed) score
   // kept with the season; a round saved before there was such a thing has none
   saveSeason(s);
   assert.deepEqual(loadSeason(), s);
-  const old = JSON.parse(JSON.stringify(s));
-  delete old.rounds[0].nc;
-  assert.deepEqual(sanitizeSeason(old).rounds[0].nc, []);
-  old.rounds[0].nc = [42];
-  assert.equal(sanitizeSeason(old), null);
+  delete s.rounds[0].nc;
+  saveSeason(s);
+  assert.deepEqual(loadSeason().rounds[0].nc, []);
   clearSeason();
 });
 
@@ -222,15 +209,15 @@ test('the tables: points, then countback; the teams the sum of their two cars', 
   assert.deepEqual(after.teams.map((t) => t.place), [1, 2, 3, 4]);
   // on the same points a win outranks a second and a third, whatever the numbers on the cars
   const tie = newSeason({ car: 'redbull_rb17', cars: 8, seed: 5 });
-  tie.rounds.push({ order: [5, 1, 4, 0, 2, 3, 6, 7], dsq: [], fl: -1 }, { order: [1, 4, 2, 3, 6, 5, 0, 7], dsq: [], fl: -1 });
+  tie.rounds.push({ order: [5, 1, 4, 0, 2, 3, 6, 7], dsq: [], nc: [], fl: -1 }, { order: [1, 4, 2, 3, 6, 5, 0, 7], dsq: [], nc: [], fl: -1 });
   assert.deepEqual(standings(tie).drivers.slice(0, 3).map((d) => [d.id, d.points, d.wins]), [[1, 43, 1], [5, 33, 1], [4, 33, 0]]);
   // a disqualified car scores nothing and takes no place: the cars behind move up
-  tie.rounds.push({ order: [0, 7, 6, 1, 2, 3, 4, 5], dsq: [0], fl: -1 });
+  tie.rounds.push({ order: [0, 7, 6, 1, 2, 3, 4, 5], dsq: [0], nc: [], fl: -1 });
   const seven = standings(tie).drivers.find((d) => d.id === 7), me = standings(tie).drivers.find((d) => d.id === 0);
   assert.deepEqual([seven.results, seven.wins, me.results], [[8, 8, 1], 1, [4, 7, 0]]);
 });
 
-test('a season runs its six rounds, is kept between sessions, and is refused when damaged', () => {
+test('a season runs its six rounds and is kept between sessions', () => {
   clearSeason();
   assert.equal(loadSeason(), null);
   const s = newSeason({ car: 'ferrari_499p', difficulty: 0.78, cars: 10, seed: 42 });
@@ -243,17 +230,8 @@ test('a season runs its six rounds, is kept between sessions, and is refused whe
     assert.equal(got.over, s.rounds.length === 6);
   }
   assert.equal(nextRound(s), null);
-  assert.equal(recordRound(s, finish([...Array(10).keys()])), null);
   const me = standings(s).drivers.find((d) => d.isPlayer);
   assert.deepEqual(seasonSummary(s), { place: me.place, points: me.points, wins: me.wins, car: 'ferrari_499p', difficulty: 0.78 });
-  const copy = () => JSON.parse(JSON.stringify(s));
-  assert.deepEqual(sanitizeSeason(copy()), s);
-  for (const damage of [(c) => { c.rounds[2].order[0] = c.rounds[2].order[1]; }, (c) => { c.rounds.push(c.rounds[0]); }, (c) => { c.cars = 3; }, (c) => { c.rounds[0].order.pop(); },
-    (c) => { c.rounds[1].dsq = [77]; }, (c) => { c.v = 2; }, (c) => { delete c.car; }, (c) => { c.rounds[0].fl = 55; }]) {
-    const c = copy();
-    damage(c);
-    assert.equal(sanitizeSeason(c), null);
-  }
   clearSeason();
   assert.equal(loadSeason(), null);
 });
@@ -423,7 +401,7 @@ test('the time trial and driver pages: the record, the medals and the card', () 
   row('trial', 'Start time trial').run();
   assert.deepEqual([log.start[0].hotlap, log.start[0].car, log.start[0].weather, log.start[0].timeOfDay, log.start[0].season], [true, 'redbull_rb17', 'clear', 'golden', undefined]);
   const p = newProfile(), medals = [72.1, 67.8, 65.6, 64.7];
-  applyReport(p, raceReport({ mode: 'trial', circuit: 'arvenne', car: 'redbull_rb17', place: 1, cars: 1, laps: 1, bestLap: 66.4, medal: 1, medals, distance: 5200 }));
+  applyReport(p, raceReport({ mode: 'trial', circuit: 'arvenne', car: 'redbull_rb17', place: 1, cars: 1, grid: 1, laps: 1, lapTimes: [66.4], bestLap: 66.4, medal: 1, medals, distance: 5200, time: 90 }));
   applyReport(p, raceReport(RACE));
   p.seasons.push({ place: 1, points: 131, wins: 3, car: 'redbull_rb17', difficulty: 0.78 });
   saveProfile(p);
@@ -463,7 +441,7 @@ test('the results screen: a round\'s points, what the card gained, a trial\'s me
   assert.equal(v.note, 'Rewound lap: not on record');
   // qualifying: the place on the grid for a heading, the lap against pole, and what the lap earned the card
   const quali = (place, lap, more) => ({ ...trial(1, { newBest: false }), classification: [{ code: 'KES', time: 66.1 }, { code: 'VAL', time: 66.9 }], card: { xp: 9, newMedal: false },
-    report: raceReport({ mode: 'trial', circuit: 'arvenne', car: 'redbull_rb17', cars: 12, place, laps: 1, bestLap: lap, distance: 4600, time: 70 }),
+    report: raceReport({ mode: 'trial', circuit: 'arvenne', car: 'redbull_rb17', cars: 12, place, grid: 1, laps: 1, lapTimes: [lap], bestLap: lap, distance: 4600, time: 70 }),
     qualifying: { place, cars: 12, lap, gap: lap ? lap - 66.1 : 0, pole: 66.1, poleCode: 'KES', grid: [], ...more } });
   v = c.results(quali(3, 66.4));
   assert.equal(v.head, '3rd on the grid');

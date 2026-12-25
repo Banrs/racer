@@ -10,6 +10,7 @@ import { WGSL_COMMON } from '../../render/common.js';
 import { prepareFootprint, outlineWorld, bankFootprint } from '../trackside/footprints.js';
 import { planGrandstands, gsOutline, gsWorld } from '../trackside/grandstands.js';
 import { layGrounds } from './grounds.js';
+import { breathe, inPieces } from '../../core/pieces.js';
 import { ARVENNE } from '../circuits/arvenne.js';
 import { erode, WGSL_ERODED, EROSION } from './erosion.js';
 
@@ -789,7 +790,7 @@ async function generateTerrain(track) {
   const T = TERRAIN, env = track.def.env, country = env.kind === 'country';
   const RT = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC;
   setSites(resolveSites(track, env));
-  const grounds = layGrounds(track, T);
+  const grounds = await inPieces(layGrounds(track, T));
   const G = genCode(env, track.datum);
 
   // ---- constant data
@@ -823,6 +824,8 @@ async function generateTerrain(track) {
   }
   const sampBuf = storageBuffer('track-samples', samp);
 
+  await breathe();
+
   // A fullscreen bake: draws with what its code uses of the constant data (group 0) and of its sources (group 1).
   const constants = [genBuf, lakeBuf, idwBuf, surveyBuf];
   const bake = async (label, code, formats) => {
@@ -845,6 +848,7 @@ async function generateTerrain(track) {
   const pyrRes = T.farRes >> 1, pyrMips = Math.max(1, Math.floor(Math.log2(pyrRes)) - 2);
   const farPyr = texture('far-pyramid', 'r16float', pyrRes, pyrRes, { usage: RT, mips: pyrMips });
   const ranges = nearestIndexRanges(track);
+  await breathe();
   const paving = dataTexture('paving', 'rg8unorm', grounds.pavingRes, grounds.pavingRes, grounds.paving, 2);
 
   // ---- pipelines
@@ -902,7 +906,7 @@ async function generateTerrain(track) {
   {
     const sources = [field0, field1, idwTex, eroMap, dataTexture('pads', 'rg32float', T.nearRes, T.nearRes, grounds.pads, 8)];
     if (track.surveyRoad) {
-      const heights = track.surveyRoad.terrainFootprint(T.nearOrigin, T.nearSize, T.nearRes);
+      const heights = await inPieces(track.surveyRoad.terrainFootprint(T.nearOrigin, T.nearSize, T.nearRes));
       sources.push(dataTexture('road-footprint', 'r32float', T.nearRes, T.nearRes, heights, 4));
     }
     submit((enc) => pNear(enc, [heightNear.createView(), nearInfo.createView()], sources));
@@ -942,6 +946,7 @@ async function generateTerrain(track) {
     readTexture(heightFar, 4, Float32Array), readTexture(heightNear, 4, Float32Array),
     readTexture(nearInfo, 8, Uint16Array), readTexture(forest, 1, Uint8Array), readTexture(normalFar, 4, Uint8Array),
   ]);
+  await breathe();
   // forest density over the whole far map (alpha of the far normals), for placement beyond the near map
   const forestFar = new Uint8Array(T.farRes * T.farRes);
   for (let i = 0; i < forestFar.length; i++) forestFar[i] = farNrm[i * 4 + 3];

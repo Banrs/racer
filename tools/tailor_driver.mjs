@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// Tailors the racing driver's overall: takes the body made by tools/import_driver.mjs (whose suit is drawn tight on the
-// figure), cuts an overall with real ease over it and drapes that as cloth, standing and seated. The folds are the cloth's own.
+// Tailors the racing driver's overall: takes the imported body (tools/README.md; its suit is drawn tight on the figure),
+// cuts an overall with real ease over it and drapes that as cloth, standing and seated. The folds are the cloth's own.
 //
 //   git show e13e68c:src/assets/driver_body.bin > /tmp/body.bin
-//   node tools/tailor_driver.mjs /tmp/body.bin [--out src/assets/driver_body.bin]
+//   node tools/tailor_driver.mjs /tmp/body.bin [--out tools/driver/driver_body.bin]
 //
 // The suit's surface becomes the body under it (softened, and drawn in by the room the under-layers leave). The overall is
 // the same surface, each triangle cut in four, with longer edges round the limbs and along them. It is relaxed (XPBD: edge
@@ -20,12 +20,17 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2), outAt = args.indexOf('--out');
-const outFile = outAt >= 0 ? args.splice(outAt, 2)[1] : join(ROOT, 'src/assets/driver_body.bin');
-if (!args[0]) { console.error('usage: node tools/tailor_driver.mjs <body.bin of tools/import_driver.mjs> [--out file]'); process.exit(1); }
-const { decodeMesh, subdivide, PZONE } = await import(pathToFileURL(join(ROOT, 'src/world/people/assets.js')));
+const outFile = outAt >= 0 ? args.splice(outAt, 2)[1] : join(ROOT, 'tools/driver/driver_body.bin');
+if (!args[0]) { console.error('usage: node tools/tailor_driver.mjs <body.bin> [--out file]'); process.exit(1); }
+const { decodeMesh, subdivide } = await import('./bake/driverbody.mjs');
+const { GROUPS } = await import('./bake/driverskin.mjs');
+const { PZONE } = await import(pathToFileURL(join(ROOT, 'src/world/people/assets.js')));
 const { DRIVER_BODY } = await import(pathToFileURL(join(ROOT, 'src/world/people/driverbody.js')));
-const raw = inflateRawSync(readFileSync(args[0])), body = decodeMesh(raw, true, true);
-const BONES = DRIVER_BODY.bones, NB = BONES.length, BONE = Object.fromEntries(BONES.map((b, i) => [b.name, i]));
+const raw = inflateRawSync(readFileSync(args[0])), body = decodeMesh(raw);
+// The imported weights are for 22 joints (tools/bake/driverskin.mjs spreads them over the game's), and so is the drape.
+const JOINT = { spine: 'spine1', chest: 'spine3', upperChest: 'spine4', neck: 'neck1' };
+const BONES = GROUPS.map((name, i) => ({ name, parent: i < 6 ? i - 1 : /^clavicle/.test(name) ? 3 : /^thigh/.test(name) ? 0 : i - 2, head: DRIVER_BODY.bones.find((b) => b.name === (JOINT[name] ?? name)).head }));
+const NB = BONES.length, BONE = Object.fromEntries(BONES.map((b, i) => [b.name, i]));
 
 const DEG = Math.PI / 180, { min, max, abs, hypot, floor, sqrt } = Math;
 const lerp = (a, b, t) => a + (b - a) * t, ease = (a, b, x) => { const t = min(1, max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };

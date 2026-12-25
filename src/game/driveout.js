@@ -2,21 +2,24 @@
 // and strike again one after another, the engine fires, the camera goes round behind the car while the shutter lifts, and
 // follows it out into the day. That light fills the picture, and is still there when the race opens on the same car from the same place
 // (openingshot.js), where it falls again.
-// When the race is on another circuit the first part covers its loading: each panel waits for its share of the work, so
-// a pause of the picture falls together with a light coming on, and the shutter lifts once the circuit stands.
+// The circuit is built behind it, and the film is there to cover that, not to add to it: each panel waits for its share of
+// the work, the shutter lifts on the last of it, and the car sets off as soon as what is left fits into its way out.
 // Only what happens when is decided here (studio.js draws it, main.js runs it).
 import { clamp, damp, DEG, smoothstep } from '../core/math.js';
+import { RAD_TO_RPM } from '../sim/params.js';
 import { DOOR, GATE } from '../render/studioroom.js';
 import { HANDOVER, between, lookAt, viewFrom, widen } from './shot.js';
 
-const DUSK = 0.5;                                             // the title's light going down (s)
-const STRIKE = [0.12, 0.34, 0.34, 0.64, 0.82];                // when each panel strikes at the earliest (s): over the car, sides, ends
-const CRANK = 0.7, WAKE = 1.7;                                // the starter, and the shutter at the earliest (s)
-const LIFT = 1.15, PULL = 0.75, ACCEL = 6.5;                  // the shutter's travel (s), the car's start after it (s), its pull (m/s2)
+const DUSK = 0.4;                                             // the title's light going down (s)
+const STRIKE = [0.08, 0.26, 0.26, 0.5, 0.66];                // when each panel strikes at the earliest (s): over the car, sides, ends
+const SHARE = 0.14;                                           // how much more of the work each panel waits for
+const CRANK = 0.45, WAKE = 1.2;                                // the starter, and the shutter at the earliest (s)
+const LIFT = 1.1, PULL = 0.6, ACCEL = 8.5;                  // the shutter's travel (s), the car's start after it at the earliest (s), its pull (m/s2)
 const SETTLE = 1.9, ROUND = 1.85;                             // from the title's place to the film's own, and from there round behind the car (s)
 const AWAY = -GATE.shutter + 1.4;                             // how far the car goes before the picture is all light (m)
-const FLASH = 0.7, CUT = 0.22;                                // how long the light takes to fill it (s), and when the film is cut short
-const STEP = 1 / 20;                                          // the longest step: after a pause it goes on, it does not jump
+const SPARE = 0.15;                                           // by how much the work is to be done before the film (s)
+const FLASH = 0.6, CUT = 0.22;                                // how long the light takes to fill it (s), and when the film is cut short
+const STEP = 1 / 10;                                          // the longest step: after a pause it goes on, it does not jump. (Slow pictures do not slow it)
 
 // a panel's light t seconds after it struck: a flash, a dip, and up
 const strike = (t) => (t <= 0 ? 0 : t < 0.05 ? 0.55 : t < 0.11 ? 0.12 : 0.2 + 0.8 * smoothstep(0.11, 0.42, t));
@@ -30,6 +33,7 @@ class DriveOut {
     this.t = from ? -DUSK : 0; this.clock = 0; this.go = -1; this.lit = STRIKE.map(() => -1);
     this.levels = new Float32Array(DOOR + 1);                  // the room's panels (studioroom.js), the door's light last
     this.gate = 0;                                            // how far the shutter is up, 0 .. 1
+    this.pull = 0; this.left = Infinity;                       // how long the car has pulled, and what is left of the work, as far as can be told (s)
     this.travel = 0; this.speed = 0; this.spin = 0; this.squat = 0;
     this.rpm = 0; this.throttle = 0; this.running = false; this.lamps = 0;
     this.flash = 0; this.short = -1;                           // how full of light the picture is, 0 .. 1; when it was cut short
@@ -40,36 +44,43 @@ class DriveOut {
   // the light comes at once
   hurry() { if (this.short < 0) this.short = this.clock; }
 
-  // loaded: how much of the circuit stands, 0 .. 1; ready: whether the room with the way out does; aspect: the picture's
+  // loaded: how much of the work on the circuit is done, 0 .. 1, in time; ready: whether the room with the way out does; aspect: the picture's
   update(dt, loaded = 1, ready = true, aspect = 16 / 9) {
     dt = Math.min(dt, STEP);
     this.clock += dt;
     this.t = this.t < 0 ? Math.min(0, this.t + dt) : ready ? this.t + dt : 0;
     const { t, lit, p } = this;
     lit.forEach((at, k) => {
-      if (at < 0 && t >= STRIKE[k] && loaded >= k / lit.length) lit[k] = t;
+      if (at < 0 && t >= STRIKE[k] && loaded >= k * SHARE) lit[k] = t;
       this.levels[k] = t < 0 ? this.from.levels[k] * (1 - smoothstep(-DUSK, -0.06, t)) : lit[k] < 0 ? 0 : strike(t - lit[k]);
     });
-    if (this.go < 0 && t >= WAKE && loaded >= 1 && lit[lit.length - 1] >= 0) this.go = t;
+    // (the work goes on at the pace it had so far)
+    this.left = loaded >= 1 ? 0 : loaded > 0 ? this.clock * (1 - loaded) / loaded : Infinity;
+    if (this.go < 0 && t >= WAKE && lit[lit.length - 1] >= 0 && this.left < PULL + OUT - SPARE) this.go = t;
     const u = this.go < 0 ? -1 : t - this.go;
     this.gate = smoothstep(0, LIFT, u);
     this.levels[DOOR] = this.gate;
     for (let k = 0; k < DOOR; k++) this.levels[k] *= 1 - 0.6 * smoothstep(0, 0.9, u);       // (the room falls back as the day comes in)
 
-    // the engine: a turn of the starter, a flare, idle, and the pull away in first gear
-    const fired = t - CRANK - 0.35, pull = Math.max(0, u - PULL);
+    // the engine: a turn of the starter, a flare that falls to idle as fast as its own weight lets it, and the pull away in first gear,
+    // the clutch slipping until the wheels have caught up. The driver lifts as the light fills the picture (openingshot.js has what follows)
+    const fired = t - CRANK - 0.35;
+    // (should what is left take longer than it seemed, the car goes gently, and the light waits for it)
+    if (this.pull > 0 || (u >= PULL && this.left < OUT - SPARE)) this.pull += dt * (loaded >= 1 ? 1 : clamp((OUT - this.pull) / Math.max(this.left, 0.1), 0, 1));
+    const pull = this.pull, away = pull > 0;
     this.running = t >= CRANK;
     this.lamps = smoothstep(0, 0.12, fired);
     this.speed = ACCEL * pull; this.spin += (ACCEL * pull * pull / 2 - this.travel) / this.radius; this.travel = ACCEL * pull * pull / 2;
-    this.squat = damp(this.squat, u > PULL ? 1 : 0, 6, dt);
-    const idle = p.idleRpm, top = p.redline, drawn = u > PULL - 0.25;
-    const want = !this.running ? 0 : fired < 0 ? 260 : fired < 0.22 ? idle + (top - idle) * 0.42 : drawn ? idle + (top - idle) * clamp(0.3 + this.speed * 0.045, 0, 0.92) : idle;
-    this.rpm = damp(this.rpm, want, fired < 0.22 ? 16 : 7, dt);
-    this.throttle = fired >= 0 && fired < 0.18 ? 0.55 : u > PULL ? 0.7 : drawn ? 0.35 : 0;
+    this.squat = damp(this.squat, away ? 1 : 0, 6, dt);
+    const idle = p.idleRpm, slip = idle + (p.launchRpm - idle) * 0.25, drawn = away || u > PULL - 0.25, flare = fired >= 0 && fired < 0.2;
+    const road = this.speed * p.ratios[0] / p.wheelRadiusR * RAD_TO_RPM;
+    const want = !this.running ? 0 : fired < 0 ? 260 : flare ? idle + (p.redline - idle) * 0.36 : drawn ? Math.max(road, slip) : idle;
+    this.rpm = damp(this.rpm, want, flare ? 13 : want < this.rpm ? 3.5 : 9, dt);
+    this.throttle = damp(this.throttle, flare ? 0.5 : away ? 0.6 * (1 - smoothstep(OUT - 0.45, OUT - 0.1, pull)) : drawn ? 0.25 : 0, 18, dt);
 
     const cut = this.short < 0 ? 0 : (this.clock - this.short) / CUT;
     this.flash = Math.max(clamp((pull - OUT) / FLASH + 1, 0, 1) ** 2.2, smoothstep(0, 1, cut));
-    this.done = pull >= OUT || cut >= 1;
+    this.done = loaded >= 1 && (pull >= OUT || cut >= 1);
 
     // The camera, told from the car: from the title's place low to the front quarter, drawing slowly in and round while the
     // room wakes, then behind the car, where it is at rest by the time the light has filled the picture.

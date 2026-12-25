@@ -1,6 +1,6 @@
 // Run after npm run build. Requires Chrome with WebGPU. Example:
-// node tools/graphicsbench.mjs Alpenglow.html --levels=low,medium,high,ultra,auto --view=chase --aa=fsr --frames=120
-// Optional second HTML compares builds. --view=grid|cockpit, --aa=taa, --scale=.75,
+// node tools/graphicsbench.mjs Alpenglow.html --levels=low,medium,high,ultra,auto --view=chase --frames=120
+// Optional second HTML compares builds. --view=grid|cockpit, --scale=.75,
 // --live=10000 (ms of normal animation after the fixed simulation, default 10 s for Auto).
 // --work skips timing and reads the 49th frame's GPU work counters. --dry uses
 // the sunny 20-car Alpine race in place of the night storm. With multiple
@@ -8,20 +8,20 @@
 // Everything stays local. A fresh page per case keeps settings and histories independent.
 import assert from 'node:assert/strict';
 import { parseArgs } from 'node:util';
-import { chromium } from 'playwright';
+import { openGame } from './gamepage.mjs';
 
 const { positionals: files, values: opt } = parseArgs({
   allowPositionals: true,
   options: {
     levels: { type: 'string', default: 'low,medium,high,ultra,auto' }, view: { type: 'string', default: 'chase' },
-    aa: { type: 'string', default: 'fsr' }, scale: { type: 'string', default: '1' },
+    scale: { type: 'string', default: '1' },
     frames: { type: 'string', default: '120' }, live: { type: 'string' }, work: { type: 'boolean' }, dry: { type: 'boolean' },
   },
 });
 const levels = opt.levels.split(','), frames = Number(opt.frames), scale = Number(opt.scale);
 if (!files.length) files.push('Alpenglow.html');
 assert.ok(levels.every(q => ['low', 'medium', 'high', 'ultra', 'auto'].includes(q)));
-assert.ok(['chase', 'cockpit', 'grid'].includes(opt.view) && ['taa', 'fsr'].includes(opt.aa));
+assert.ok(['chase', 'cockpit', 'grid'].includes(opt.view));
 assert.ok([.5, .67, .75, .85, 1].includes(scale) && Number.isInteger(frames) && frames > 0);
 assert.ok(opt.live === undefined || (Number.isFinite(+opt.live) && +opt.live >= 0));
 
@@ -70,6 +70,17 @@ function instrument() {
   };
 }
 
+// The same dice in every build, and no live frame before the measurement.
+function hold(seed) {
+  Math.random = () => (seed = Math.imul(1664525, seed) + 1013904223 >>> 0) / 4294967296;
+  const raf = window.requestAnimationFrame;
+  let held = false;
+  window.requestAnimationFrame = f => raf(t => {
+    if (window.__ag?.ready && !held) window.__ag.paused = held = true;
+    f(t);
+  });
+}
+
 async function measure({ frames, view, live, car, weather, seed, work, replay }) {
   const a = window.__ag, r = a.renderer, queue = a.gpu.device.queue;
   const done = () => queue.onSubmittedWorkDone();
@@ -104,7 +115,7 @@ async function measure({ frames, view, live, car, weather, seed, work, replay })
   }
   const poses = () => race.cars.map(c => [...c.pos, ...c.quat]);
   const state = () => ({
-    tier: r.lightTier, input: [r.width, r.height], output: [r.outW, r.outH], aa: r.post.aa,
+    tier: r.lightTier, input: [r.width, r.height], output: [r.outW, r.outH],
     camera: g.camera.view, seed: race.seed, cars: race.cars.length, rate: r.rainRate,
     sun: r.sunSin, lamps: r.lights.projectorCount, drops: a.rainFx.drawn,
   });
@@ -161,36 +172,16 @@ async function measure({ frames, view, live, car, weather, seed, work, replay })
 for (const [i, quality] of levels.entries()) {
   let first, replay;
   for (const file of !opt.work && i % 2 ? files.slice().reverse() : files) {
+    const settings = { circuit: 'sarthe', car: 'redbull_rb17', weather: 'storm', timeOfDay: 'night', quality,
+      renderScale: scale, hdr: false, motionBlur: true };
+    if (opt.dry) Object.assign(settings, { circuit: 'arvenne', car: 'ferrari_sf26', weather: 'clear', timeOfDay: 'afternoon' });
+    const seed = 1782123;
     // Retire the whole GPU process between builds, including its pipeline caches.
-    const browser = await chromium.launch({ channel: 'chrome', args: ['--enable-unsafe-webgpu', '--ignore-gpu-blocklist', '--disable-background-networking'] });
+    const { browser, page, errors } = await openGame({ file, settings, onTrack: true, page: { viewport: { width: 1920, height: 1080 } },
+      scripts: [[hold, seed], ...opt.work ? [[instrument]] : []] });
     try {
-      const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
-      const url = 'http://127.0.0.1:8756/', errors = [];
-      page.on('pageerror', e => errors.push(e.message));
-      page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
-      await page.route('**/*', route => route.request().url() === url
-        ? route.fulfill({ path: file, contentType: 'text/html' }) : route.fulfill({ status: 204 }));
-      const settings = { circuit: 'sarthe', car: 'redbull_rb17', weather: 'storm', timeOfDay: 'night', quality,
-        antiAlias: opt.aa, renderScale: scale, hdr: false, motionBlur: true };
-      if (opt.dry) Object.assign(settings, { circuit: 'arvenne', car: 'ferrari_sf26', weather: 'clear', timeOfDay: 'afternoon' });
-      if (opt.work) await page.addInitScript(instrument);
-      const seed = 1782123;
-      await page.addInitScript(({ settings, seed }) => {
-        Math.random = () => (seed = Math.imul(1664525, seed) + 1013904223 >>> 0) / 4294967296;
-        localStorage.setItem('alpenglow.settings.v1', JSON.stringify(settings));
-        const raf = window.requestAnimationFrame;
-        window.requestAnimationFrame = f => raf(t => {
-          if (window.__ag?.ready && !window.benchReady) window.__ag.paused = window.benchReady = true;
-          f(t);
-        });
-      }, { settings, seed });
-      await page.goto(url);
-      await page.waitForFunction(() => window.benchReady || document.querySelector('.ag-error.on'), null, { timeout: 150000 });
       assert.deepEqual(errors, []);
-      if (await page.$('.ag-error.on')) throw Error(await page.textContent('.ag-error'));
       const live = Number(opt.live ?? (quality === 'auto' ? 10000 : 0));
-      // (a build from before the title went without a circuit has one standing already)
-      await page.evaluate(async () => { const a = window.__ag; if (!a.world) await a.switchCircuit(a.ui.settings.circuit); });
       const data = await page.evaluate(measure, { ...settings, seed, view: opt.view, frames, live, work: opt.work, replay });
       assert.deepEqual(errors, []);
       const s = data.scene;
@@ -198,7 +189,6 @@ for (const [i, quality] of levels.entries()) {
       if (opt.dry) assert.ok(s.rate === 0 && s.sun > 0 && s.lamps === 0);
       else assert.ok(s.rate > 0 && s.sun < 0 && s.lamps === 2 && s.drops > 0);
       assert.deepEqual(s.output, [1920, 1080]);
-      assert.equal(s.aa, opt.aa);
       if (quality !== 'auto') assert.equal(s.tier, quality);
       // Check every car. The sampled streak count depends on the
       // renderer, while precipitation rate is part of the scene.

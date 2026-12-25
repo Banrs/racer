@@ -1,7 +1,8 @@
 // The garage's camera: it circles the car at arm's length of the player's hand. A turn, a tilt and a distance, each eased
 // toward what was asked for and carried on a little after a flick. Left alone it circles slowly by itself.
 // The page's panels cover part of the screen; `frame` names the part left free (shares of the width and height), and the
-// car stands in the middle of that and fills it.
+// car stands in the middle of that and fills it. Lens and distance follow from the screen and the longest car alone: from
+// every side, and from car to car, the picture is drawn to one scale, and only the zoom changes it.
 import { m4, clamp, damp, DEG } from '../core/math.js';
 
 const TILT = [1.5 * DEG, 46 * DEG], ZOOM = [0.5, 1.12];       // (zoom: 1 = the whole car in the free part of the screen)
@@ -36,7 +37,7 @@ class StudioCamera {
   }
   zoomBy(k) { this.idle = 0; this.wantZoom = clamp(this.wantZoom * k, ...ZOOM); }
 
-  // dims: the car's; aspect: the picture's. still: no movement of its own (reduced motion)
+  // dims: the longest and widest car's to be shown; aspect: the picture's. still: no movement of its own (reduced motion)
   update(dt, dims, aspect, still = false) {
     this.idle += dt;
     if (!this.held && this.spin) { this.wantTurn += this.spin * dt; this.spin *= Math.exp(-dt * 3.2); if (Math.abs(this.spin) < 0.01) this.spin = 0; }
@@ -47,13 +48,14 @@ class StudioCamera {
     for (const k in part) part[k] = ease(part[k], this.frame[k], 5);
     this.fresh = false;
     const F = part, w = Math.max(0.2, F.right - F.left), h = Math.max(0.2, F.bottom - F.top);
-    // A lens of 30 degrees, opened where the room is too small to step back far enough: on a narrow screen for the car's
-    // length, on a low one when it is seen from above, nose on.
-    const len = dims.length || 5, half = 0.5 * len + 0.25, near = 0.5 * (dims.width || 2), reach = this.maxReach;      // (near, end: how much closer its near side and its near end stand)
-    const along = Math.abs(Math.cos(this.turn)) * half + Math.abs(Math.sin(this.turn)) * near;
-    const tall = (0.5 * (dims.height || 1.2) + 0.45) * Math.cos(this.tilt) + along * Math.sin(this.tilt), end = along * Math.cos(this.tilt), room = reach / ZOOM[1];
-    const wide = Math.max(Math.tan(15 * DEG) * aspect, half / (w * (room - near)), tall / (h * (room - end)) * aspect);
-    const ty = wide / aspect, dist = clamp(Math.max(near + half / (wide * w), end + tall / (ty * h)) * this.zoom, 0.5 * len + 0.55, reach);
+    // The car side on fills the free part's width, and nose on, where its near end comes closest, its height; seen from as high
+    // as the camera goes, that end is still in the picture. The lens has 30 degrees, opened where the room is too small to step
+    // back far enough for that.
+    const len = dims.length || 5, half = 0.5 * len + 0.25, near = 0.5 * (dims.width || 2), tall = 0.5 * (dims.height || 1.2) + 0.12, reach = this.maxReach, room = reach / ZOOM[1];
+    // (each: how much closer that part stands, how far it reaches from the middle, and the share of the picture it has, all as heights)
+    const needs = [[near, half / aspect, w], [half, tall, h], [half * Math.cos(TILT[1]), half * Math.sin(TILT[1]) + AIM, 2 - F.top - F.bottom]];
+    const ty = Math.max(Math.tan(15 * DEG), ...needs.map(([closer, size, share]) => size / (share * (room - closer)))), wide = ty * aspect;
+    const dist = clamp(Math.max(...needs.map(([closer, size, share]) => closer + size / (share * ty))) * this.zoom, 0.5 * len + 0.55, reach);
     this.fovY = 2 * Math.atan(ty);
     const ct = Math.cos(this.tilt), away = [Math.sin(this.turn) * ct, Math.sin(this.tilt), -Math.cos(this.turn) * ct];
     const eye = this.eye;

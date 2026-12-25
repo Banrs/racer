@@ -3,20 +3,15 @@ import { clamp } from '../core/math.js';
 // ---- quality: the scene renders to a pixel budget and is upsampled to the canvas ---------------------------------
 // Fixed qualities render to a pixel budget (never below 0.6 of the canvas except on Low), times the user's scale;
 // Auto starts at full resolution where it fits and lets measured GPU time move the scale between 0.5 and 1. Below 1
-// the TAA pass reconstructs display resolution from the jittered frames (temporal upscaling).
+// FSR (fsr3.js) reconstructs display resolution from the jittered frames.
 const BUDGET = { low: 1.15e6, medium: 2.1e6, high: 3.7e6, ultra: 8.3e6 };
 const LOD_BIAS = { low: 0.75, medium: 0.9, high: 1, ultra: 1.6 };
-// Supersampling cap: FSR 3.1.6 is an upscaler/Native-AA filter (renderScale <= 1.0); TAAU allows supersampling on Auto->Ultra.
-const SS_MAX = 1.5, SS_PIXELS = 12e6, SCALE_MIN = 0.5;
+const SCALE_MIN = 0.5;
 const FIXED_MIN = 0.35;                                // (the upscaler takes at most 3x)
 const roundStep = s => Math.round(s * 20) / 20;
-const scaleMax = (app, w, h) => {
-  if (app.renderer?.post?.aa === 'fsr') return 1;
-  return app.quality === 'auto' && app.autoTier === 'ultra' ? clamp(Math.sqrt(SS_PIXELS / (w * h)), 1, SS_MAX) : 1;
-};
 
 // Both a fixed preset and an Auto transition pass the resolved level to
-// every renderer, including weather. No AA choice changes these budgets.
+// every renderer, including weather.
 function applyTier(app, tier) {
   if (app.renderer) {
     app.renderer.lodBias = LOD_BIAS[tier] || 1;
@@ -55,7 +50,7 @@ function sceneScale(app, w, h) {
   } else scale = clamp(fit, app.quality === 'low' ? FIXED_MIN : 0.6, 1);
   // (the budget's own floor comes before the user's scale, which would otherwise do nothing on a 4K canvas)
   const floor = app.autoScale ? Math.min(SCALE_MIN, app.userScale) : FIXED_MIN;
-  return roundStep(clamp(scale * app.userScale, floor, scaleMax(app, w, h)));
+  return roundStep(clamp(scale * app.userScale, floor, 1));
 }
 
 // The display-sized reconstruction, motion blur, bloom and presentation
@@ -79,6 +74,9 @@ class AutoQuality {
 
   reset() {
     this.cooldown = this.hold = this.cost = 0;
+    // A step up that does not last (the woods come round every lap) costs a hitch and a frame without history each way.
+    // Each one doubles the headroom's proving time, up to eight times; a step down after a long calm halves it.
+    this.patience = 1; this.risen = Infinity;
     this._settle();
   }
 
@@ -106,12 +104,13 @@ class AutoQuality {
     if (seen > now * 1.15 || (this.slower && before === hz)) { app.refreshHz = hz; this.reset(); }
   }
 
-  update(app, dt, service, sample, maxScale, phone) {
+  update(app, dt, service, sample, phone) {
     const hz = clamp(app.refreshHz || 60, 30, 240);
     const period = 1 / Math.min(hz, (app.ui.settings.autoFps ?? 60) || hz);
     const elapsed = clamp(dt, 0, 0.075);
     this.cooldown -= elapsed;
     this.hold -= elapsed;
+    this.risen += elapsed;
     if (this.warmup > 0) { this.warmup -= elapsed; return false; }
     this.frames++;
     this.elapsed += elapsed;
@@ -136,8 +135,8 @@ class AutoQuality {
     // buffers. Bound their influence using the measured queue throughput.
     const cost = this.cost = gpu && queue ? clamp(gpu, queue * 0.78, queue * 1.12) : gpu || queue;
     const tier = TIERS.indexOf(app.autoTier);
-    const s = roundStep(clamp(app.dynScale * app.userScale, SCALE_MIN, maxScale));
-    const top = roundStep(Math.min(maxScale, maxScale * app.userScale));
+    const s = roundStep(clamp(app.dynScale * app.userScale, SCALE_MIN, 1));
+    const top = roundStep(app.userScale);
     const floor = Math.min(top, MIN_DETAIL[tier]);
     const late = interval > period * 1.065 && Math.max(cost, queue) > period * 0.8;
     this.over = late ? this.over + window : 0;
@@ -155,16 +154,19 @@ class AutoQuality {
         level--;
         this.cooldown = 10;
       }
-    } else if (this.spare >= 2.6 && s < top) {
+    } else if (this.spare >= 2.6 * this.patience && s < top) {
       const step = cost < period * 0.54 ? 0.15 : cost < period * 0.64 ? 0.1 : 0.05;
       next = Math.min(top, s + step);
-    } else if (s >= top && this.spare >= 5.5 && this.cooldown <= 0 && tier < (phone ? 2 : 3) &&
+    } else if (s >= top && this.spare >= 5.5 * this.patience && this.cooldown <= 0 && tier < (phone ? 2 : 3) &&
                cost < period * [0.54, 0.62, 0.36][tier]) {
       level++;
     }
     next = roundStep(next);
     if (next === s && tier === level) return false;
-    this.hold = level < tier || next < s ? 2.5 : 0.6;
+    if (level < tier || next < s) {
+      this.hold = 2.5;
+      this.patience = clamp(this.patience * (this.risen < 40 ? 2 : 0.5), 1, 8);
+    } else { this.hold = 0.6; this.risen = 0; }
     this._settle();
     app.dynScale = next / app.userScale;
     app.autoTier = TIERS[level];
@@ -172,4 +174,4 @@ class AutoQuality {
   }
 }
 
-export { applyTier, configureScale, sceneScale, scaleMax, outputRatio, AutoQuality };
+export { applyTier, configureScale, sceneScale, outputRatio, AutoQuality };

@@ -1,6 +1,7 @@
 // Trackside: barriers along the whole circuit and the built venue — main grandstand, pit complex, start gantry,
 // bridges, corner stands, floodlight masts, marshal posts, chalets, sponsor and distance boards.
 // Everything is generated into world-space static meshes (see src/render/static.js for the materials).
+import { finish } from '../../core/pieces.js';
 import { stadiumSignals, flagPanel, timingStations, accents, controlTower } from './stadium.js';
 import { pitBuilding } from './pitbuilding.js';
 import { SM } from '../../render/static.js';
@@ -97,10 +98,11 @@ function clipToFold(track, A, B) {
   return { ...A, x: m(A.x, B.x), y: m(A.y, B.y), z: m(A.z, B.z), s: m(A.s, B.s) };
 }
 
-function buildBarriers(track, scene) {
+function buildBarriers(track, scene) { return finish(barriers(track, scene)); }
+function* barriers(track, scene) {
   const road=track.surveyRoad, fronts=[];
   if (!road) {
-    drawBarrierRuns(track,scene);
+    yield* drawBarrierRuns(track,scene);
     return fronts;
   }
   const v=road.data.walls, base=road.data.wallBase;
@@ -145,13 +147,13 @@ function buildBarriers(track, scene) {
           }
           for (const run of [points.slice(0,a+1),points.slice(b,c+1),points.slice(d)]) {
             run.forEach((p,i) => { p.s=i; });
-            drawBarrierRuns(track,scene,run);
+            yield* drawBarrierRuns(track,scene,run);
           }
           continue;
         }
       }
     }
-    drawBarrierRuns(track,scene,points);
+    yield* drawBarrierRuns(track,scene,points);
   }
   return fronts;
 }
@@ -180,14 +182,14 @@ function seatedProfiles(road,points) {
   return { profiles:PROFILES[type].map(lower), cap:lower(CAPS[type]) };
 }
 
-function drawBarrierRuns(track,scene,points=null) {
+function* drawBarrierRuns(track,scene,points=null) {
   if (!points && track.barLink.some(links => links.includes(0))) throw new Error('Barrier openings on an authored circuit: '+track.id);
   const n=points ? points.length-1 : track.n, CHUNK=points ? 40 : 104, STEP=points ? 1 : 2;
   const folded=points?null:[foldedStations(track,0),foldedStations(track,1)];
   const point=(i,side)=>points ? points[i] : station(track,i,side);
   const seated = points && CAPS[points[0].type] ? seatedProfiles(track.surveyRoad,points) : null;
   const markers = track.def.venue.delineators;
-  for (let c0 = 0; c0 < n; c0 += CHUNK) {
+  for (let c0 = 0; c0 < n; c0 += CHUNK, yield) {
     const solid = new GeomBuilder(), mesh = new GeomBuilder(), boards = new GeomBuilder(), cable = new GeomBuilder();
     // Second index ranges over the same vertices. At a distance, each rail still has its
     // own silhouette and gap, while the corrugations, brackets and posts are subpixel.
@@ -349,10 +351,11 @@ function wallFrame(track, s, side, gap, foot = MAST_FOOT, along = ALONG) {
 }
 
 // Every stand of the circuit (see placing.js), built where it was planned.
-function stands(track, scene, lights) {
+function* stands(track, scene, lights) {
   for (const { B, seed, lit, clear } of venueStands(track)) {
     buildStand(scene, lit ? lights : [], B, seed);
     for (const c of clear || []) addKeepOut(...c);
+    yield;
   }
 }
 
@@ -988,22 +991,26 @@ function chalet(B, sampler, x, z, yaw, w, d, h, style = 'chalet') {
 
 // Builds everything from the circuit's venue description (track.def.venue), except that a surveyed circuit's garages
 // take their place and length from surveyRoad.garage. The start gantry's five switched panels are returned as startLamps.
-function buildTrackside(track, sampler, scene) {
+function buildTrackside(track, sampler, scene) { return finish(raiseTrackside(track, sampler, scene)); }
+// (the same as a job: core/pieces.js)
+function* raiseTrackside(track, sampler, scene) {
   const V = track.def.venue;
   const lights = [], S = (ref) => track.sOf(ref);
-  const fronts=buildBarriers(track,scene);
-  fronts.forEach((row, i) => enduranceBoxes(scene, lights, track.id, row, i === 0, SM.LED));
+  const fronts=yield* barriers(track,scene);
+  for (const [i, row] of fronts.entries()) { enduranceBoxes(scene, lights, track.id, row, i === 0, SM.LED); yield; }
   if (V.pits) pitComplex(track, scene, lights, V);
+  yield;
   // and opposite the pits, where no grandstand roof carries floods (the back of the grid to the pit entry): masts
   if (V.pits && V.grandstand) for (let a = V.grandstand.a0 - 22; a > V.pits.lane[0] - 30; a -= 44) mast(track, scene, lights, a, 0, 4.5, 26, 700000);
   stadiumSignals(track,scene);
+  yield;
   const startLamps = startGantry(track, scene);
   // bridges: [position, sign, kind]; kind as in bridge(): 'modern', 'classic' or 'tyre'
-  for (const [ref, sign, kind] of V.bridges) bridge(track, scene, S(ref), SIGNS[sign], kind);
+  for (const [ref, sign, kind] of V.bridges) { bridge(track, scene, S(ref), SIGNS[sign], kind); yield; }
   // overhead portals: [position, clearance (m, optional)]
   for (const [ref, clear] of V.gantries || []) portal(track, scene, S(ref), clear);
-  stands(track, scene, lights);
-  for (const b of V.footprintBuildings || []) footprintBuilding(track, scene, b);
+  yield* stands(track, scene, lights);
+  for (const b of V.footprintBuildings || []) { footprintBuilding(track, scene, b); yield; }
   const lodge = planLodge(track);
   if (lodge) { buildLodge(track, scene, lodge); for (const c of lodge.clear) addKeepOut(...c); }
   // floodlight masts at the corners, outside and inside
@@ -1012,12 +1019,14 @@ function buildTrackside(track, sampler, scene) {
     mast(track, scene, lights, sa - 22, side, 4.5);
     mast(track, scene, lights, sb + 22, side, 4.5);
     if (sb - sa > 110) mast(track, scene, lights, (sa + sb) / 2, side, 4.5);
+    yield;
   }
   const pm = V.paddockMasts;                                    // paddock side of the pit straight
   for (let a = pm.from; a <= pm.to; a += pm.step) mast(track, scene, lights, a, pm.side, pm.gap, pm.height);
   if (V.pits) gradeLitEnds(track, scene, lights, 0);
   const misc = new GeomBuilder(), miscFence = new GeomBuilder();
-  for (const [s, side] of postSites(track, V.marshal.every)) marshalPost(track, scene, misc, miscFence, s, side);
+  yield;
+  for (const [s, side] of postSites(track, V.marshal.every)) { marshalPost(track, scene, misc, miscFence, s, side); yield; }
   for (const id of V.boards) {
     const seg = track.segs[track._idIndex.get(id)];
     distanceBoards(track, misc, S([id, 0, 'start']), seg && seg.a > 0 ? 1 : 0);
@@ -1027,9 +1036,10 @@ function buildTrackside(track, sampler, scene) {
   const place = (s, d, yaw, w, dd, h) => { track.frame(track.wrapS(s), f); chalet(misc, sampler, f.x + f.lx * d, f.z + f.lz * d, Math.atan2(f.tx, f.tz) + yaw, w, dd, h, V.houseStyle); };
   for (const [ref, list] of V.houses) { const s0 = S(ref); for (const [ds, ...h] of list) place(s0 + ds, ...h); }
   scene.add(misc.mb, true, 'misc');
+  yield;
   const parked = sampler?.paved ? carParks(track, sampler) : [];
   scene.add(miscFence.mb, false, 'misc-fence', null, true);
   return { lights, startLamps, parked };
 }
 
-export { buildTrackside, buildBarriers, bridge, planBridge, FB };
+export { buildTrackside, raiseTrackside, buildBarriers, bridge, planBridge, FB };

@@ -5,8 +5,11 @@ import { sunAt } from './core/sun.js';
 import { getTrack, dropTrack } from './world/track/track.js';
 import { prepareCircuit, releaseCircuit } from './world/track/surveyedroad.js';
 import { circuitById } from './world/circuits/index.js';
+import { pace, breathe, inPieces } from './core/pieces.js';
+import { createFoliageTextures } from './world/vegetation/foliagetex.js';
+import { growVegetation } from './world/vegetation/treegen.js';
 import { circuitShape } from './world/circuits/shape.js';
-import { bakeTextures, PHONE } from './render/textures.js';
+import { bakeTextures, createTextures, PHONE } from './render/textures.js';
 import { generateTerrain, noTerrain, TerrainSampler, configureTerrain } from './world/terrain/terraingen.js';
 import { Terrain } from './world/terrain/terrain.js';
 import { Road } from './world/track/roadmesh.js';
@@ -14,7 +17,7 @@ import { Trees } from './world/vegetation/trees.js';
 import { Grass } from './world/vegetation/grass.js';
 import { ParkedCars } from './world/trackside/parkedcars.js';
 import { Meadow } from './world/vegetation/meadow.js';
-import { applyTier, configureScale, sceneScale, scaleMax, outputRatio, AutoQuality } from './render/quality.js';
+import { applyTier, configureScale, sceneScale, outputRatio, AutoQuality } from './render/quality.js';
 import { PausedFrames } from './render/paused.js';
 import { Renderer } from './render/renderer.js';
 import { Cars } from './render/cars.js';
@@ -24,17 +27,17 @@ import { Rain } from './render/rain.js';
 import { pupilOf } from './render/rainPhysics.js';
 import { StaticScene } from './render/static.js';
 import { RtScene } from './render/rtscene.js';
-import { buildTrackside } from './world/trackside/trackside.js';
+import { raiseTrackside } from './world/trackside/trackside.js';
 import { createSignAtlas } from './world/trackside/signs.js';
 import { installDevHooks } from './devhooks.js';
-import { prototypeCar } from './world/carslot.js';
 import { loadCarModels } from './world/carassets.js';
-import { loadDriverBody } from './world/people/assets.js';
-import { buildFigure } from './world/people/figure.js';
+import { loadFigure } from './world/people/assets.js';
+import { DRIVER_BODY } from './world/people/driverbody.js';
 import { DriverRig } from './world/people/rig.js';
 import { Game, raceSeed } from './game/game.js';
+import { rehearse } from './sim/rehearse.js';
 import { Studio } from './game/studio.js';
-import { OpeningShot } from './game/openingshot.js';
+import { OpeningShot, OpeningRevs } from './game/openingshot.js';
 import { Input } from './game/input.js';
 import { Vibration } from './game/vibration.js';
 import { CAMERA_MODES, CarCamera } from './game/camera.js';
@@ -157,7 +160,7 @@ function applySky(st) {
   const rainExt = st.rate > 0.05 ? Math.PI * 8e6 / (2 * L * L * L) : 0;
   const clearAir = CLEAR_HAZE * (1 + 0.4 * clamp(st.cloud, 0, 1) + 0.3 * st.water);
   r.fog[0] = clearAir + rainExt / 2.5;
-  r.vol.clearShare = clearAir / r.fog[0];
+  r.vol.clearShare = clearAir / r.fog[0]; r.vol.rainExt = rainExt;
   r.vol.setWeather(st.rate);              // (the valley fog thins with the rain's rate)
   r.exposureBias = mix(A.expose, B.expose);
   if (app.rainFx) { app.rainFx.amount = Math.pow(st.rain, 0.7); app.rainFx.rate = st.rate; }
@@ -184,7 +187,6 @@ function applyQuality() {
   autoQuality.reset();
   if (app.renderer) {
     const post = app.renderer.post;
-    post.aa = s.antiAlias === 'taa' ? 'taa' : 'fsr';  // FSR 3.1 Native AA, or the legacy TAA (a switch resets the history)
     if (post.hdrWanted !== (s.hdr !== false)) {
       post.hdrWanted = s.hdr !== false;
       post.setOutput(post.hdrWanted);
@@ -221,17 +223,11 @@ function adaptScale(dt) {
   const r = app.renderer;
   if (!app.autoScale || app.sizeOverride || document.hidden) { r.profile = false; return; }
   let sample = 0;
-  if (gpu.features.has('timestamp-query')) {
-    // Short bursts complement the queue sample without profiling every frame.
-    app._profTimer = (app._profTimer || 0) + Math.min(dt, 0.05);
-    if (app._profTimer >= 0.39) { app._profTimer = 0; app._profBurst = 3; }
-    r.profile = app._profBurst > 0;
-    if (r.profile) app._profBurst--;
-    const res = r.profiler?.results;
-    if (res && res !== app.lastProf) { app.lastProf = res; sample = res.span / 1000; }
-  }
+  r.profile = 'frame';
+  const res = r.profiler?.results;
+  if (res && res !== app.lastProf) { app.lastProf = res; sample = res.span / 1000; }
   const prior = app.autoTier;
-  const changed = autoQuality.update(app, dt, app.frameService, sample, scaleMax(app, canvas.width, canvas.height), PHONE);
+  const changed = autoQuality.update(app, dt, app.frameService, sample, PHONE);
   app.frameService = 0;
   if (changed && app.autoTier !== prior) applyTier(app, app.autoTier);
 }
@@ -245,25 +241,26 @@ const AUDIO_REFL = [0.55, 0.9, 0.75, 0.3, 0.95, 0];   // barrier reflectivity by
 function feedAudio(dt) {
   const g = app.game, race = g.race, au = app.audio;
   if (!au || !au.ok || !race) return;
-  const cam = g.camera, w = cam.world, li = audioFrame.listener, pl = race.player, fc = race.cars[pl ? race.playerIndex : g.follow];
+  const cam = g.camera, w = cam.world, li = audioFrame.listener, pl = race.player;
   li.pos[0] = w[12]; li.pos[1] = w[13]; li.pos[2] = w[14];
   li.right[0] = w[0]; li.right[1] = w[1]; li.right[2] = w[2];
   li.fwd[0] = -w[8]; li.fwd[1] = -w[9]; li.fwd[2] = -w[10];
-  li.vel[0] = fc.vel[0]; li.vel[1] = fc.vel[1]; li.vel[2] = fc.vel[2];
+  li.vel[0] = pl.vel[0]; li.vel[1] = pl.vel[1]; li.vel[2] = pl.vel[2];
   // (at a Le Mans start the camera is in the cabin only once the driver is: g.lmCam, cam.lmInCabin)
-  li.interior = cam.orbit > 0 ? 0 : g.lmCam ? (cam.lmInCabin ? 1 : 0) : cam.mode === 0 ? 0 : (cam.lookBack || cam.view === 'tcam') ? 0.35 : 1;
+  li.interior = g.lmCam ? (cam.lmInCabin ? 1 : 0) : cam.mode === 0 ? 0 : (cam.lookBack || cam.view === 'tcam') ? 0.35 : 1;
   li.nose = li.interior >= 0.9 && !g.lmCam && (cam.view === 'nose' || cam.view === 'wing') ? 1 : 0;
-  audioFrame.player = pl && (app.ui.screen === 'hud' || app.ui.screen === 'intro') ? pl : null;
+  audioFrame.player = app.ui.screen === 'hud' || app.ui.screen === 'intro' ? pl : null;
   audioFrame.cars = race.cars;
-  const e = audioFrame.env, tr = app.track, L = tr.length, s = fc.s;
+  if (app.revs && !g.paused) { audioFrame.revs = pl && app.revs.update(dt, pl); if (!audioFrame.revs) app.revs = null; }
+  const e = audioFrame.env, tr = app.track, L = tr.length, s = pl.s;
   const near = s > L - 90 || s < 300 ? 1 : 0;
   e.crowd += (near - e.crowd) * Math.min(1, dt * 1.5);
-  const f = app.sampler.forest(fc.pos[0], fc.pos[2]);
+  const f = app.sampler.forest(pl.pos[0], pl.pos[2]);
   e.forest += (f - e.forest) * Math.min(1, dt * 2);
-  e.evening = g.evening; e.wind = fc.speed;
+  e.evening = g.evening; e.wind = pl.speed;
   // the barriers beside the car (they throw its own sound back), and where along the lap the listener is (occlusion)
   const ti = Math.floor(tr.wrapS(s) / tr.ds) % tr.n, tL = tr.barType[0][ti], tR = tr.barType[1][ti];
-  e.wallL = tr.wall[0][ti] - fc.d; e.wallR = tr.wall[1][ti] + fc.d;
+  e.wallL = tr.wall[0][ti] - pl.d; e.wallR = tr.wall[1][ti] + pl.d;
   e.reflL = AUDIO_REFL[tL] ?? 0.5; e.reflR = AUDIO_REFL[tR] ?? 0.5; e.postsL = tL === 0; e.postsR = tR === 0;
   e.s = s; e.trackLen = L;
   e.rain = wxNow.rate ? wxNow.rate / 10 : 0; e.wet = app.renderer.wetness;
@@ -285,7 +282,7 @@ function feedStudio(dt) {
 }
 
 // ---- game flow ----------------------------------------------------------------------------------------------------
-const QUALITY_KEYS = new Set(['quality', 'autoFps', 'renderScale', 'antiAlias', 'motionBlur', 'boardLights', 'hdr']);
+const QUALITY_KEYS = new Set(['quality', 'autoFps', 'renderScale', 'motionBlur', 'boardLights', 'hdr']);
 const STEER_KEYS = new Set(AID_KEYS);
 const ASSIST_SET = new Set(ASSIST_KEYS);
 
@@ -295,12 +292,25 @@ function wakeAudio() { app.audio?.setPaused(document.hidden || !!app.paused ); }
 // weather, timeOfDay, laps or duration (a timed race) in place of the circuit's own laps, hotlap (a time trial),
 // season ({ index, name, rounds }: a season's round, with its grid order and seed; qualified: the grid is one the
 // driver qualified for), qualify ({ rivals }: with hotlap, the round's qualifying lap), net (a network race).
-function startRace(o) {
+// The card for the race ahead: what of it is known (ui.js showFilm, showIntro). length: the circuit's; grid: the place on it
+function raceCard(o, def, length, grid) {
+  const { settings } = app.ui, cars = o.hotlap ? 1 : clamp(Math.round(o.cars ?? 20), 1, 20);
+  return { circuit: def.name, length: def.officialLength ?? length, laps: o.hotlap ? 1 : o.laps ?? def.laps, duration: o.duration, cars, grid,
+    weather: o.weather ?? settings.weather, timeOfDay: o.timeOfDay || settings.timeOfDay, hotlap: !!o.hotlap,
+    best: o.hotlap && !o.qualify ? bestOf(loadProfile(), def.id, o.car || settings.car)?.trial : 0,
+    kicker: o.net ? 'Online race' : o.season ? `${o.qualify ? 'Qualifying · ' : ''}Round ${o.season.index + 1} of ${o.season.rounds} · ${o.season.name}` : o.hotlap ? 'Time trial' : undefined };
+}
+// How long a race's card stands before the driving begins (s): over the opening shot, without one, and where there is no card
+const CARD = 3.4, STILL_CARD = 5, NO_CARD = 1;
+// again: the same race once more. Its card has been read, and it opens in the driver's own view
+function startRace(o, again = false) {
   const g = app.game, ui = app.ui, def = app.world.def;
   const lit = !!app.film;                             // (out of the garage: its last picture, full of light, stays until the race's first)
   if (!lit) ui.cover('dark');
+  app.revs = lit && app.studio.film ? new OpeningRevs(app.studio.film) : null;
   app.studio.hide(); app.film = null;
-  app.flash = lit ? { hold: 3, t: 0 } : null; app.renderer.post.whiteout = lit ? 1 : 0;
+  app.flash = lit ? { hold: 3, t: 0 } : null;
+  app.renderer.post.whiteout = lit ? 1 : 0;
   app.lastOptions = o; app.session = null;
   const weather = o.weather ?? ui.settings.weather;
   g.haloInCockpit = ui.settings.haloInCockpit;
@@ -319,16 +329,15 @@ function startRace(o) {
   app.input.shaper.level = steerLevel(o.assists || {});
   ui.restrictSetting('camera', g.camera.views);
   // the race comes into the picture from outside the car, whatever view it is driven in (not on foot: a Le Mans start)
-  app.opening = calm.matches || g.race.lemans ? null : new OpeningShot();
-  g.camera.mode = app.opening ? 0 : Math.max(0, CAMERA_MODES.indexOf(ui.settings.camera));
+  app.opening = again || calm.matches || g.race.lemans ? null : new OpeningShot();
+  g.camera.mode = app.opening ? 0 : ownView();
   g.camera.reset();
-  ui.showIntro({ grid: g.race.playerIndex + 1, circuit: def.name, length: def.officialLength ?? app.track.length, laps, duration: g.race.duration, cars: g.race.cars.length, weather, timeOfDay,
-    tyres: g.race.player?.tyres?.compound.name,
-    kicker: o.net ? 'Online race' : o.season ? `${g.quali ? 'Qualifying · ' : ''}Round ${o.season.index + 1} of ${o.season.rounds} · ${o.season.name}` : o.hotlap ? 'Time trial' : undefined,
-    quali: g.quali && lapTargets(g.quali),
+  // (on the way out of the garage a race's card has been read. The times to beat are only known now)
+  const bare = again || (lit && !g.medals && !g.quali);
+  ui.showIntro({ ...raceCard(o, def, app.track.length, g.race.playerIndex + 1), bare, tyres: g.race.player?.tyres?.compound.name, quali: g.quali && lapTargets(g.quali),
     medals: g.medals, medal: g.medals ? bestOf(loadProfile(), def.id, car)?.medal : undefined });
   if (!lit) uncover();
-  app.flow = 'intro'; app.introClock = 0; app.countLast = 99; app.lastStartLights = 0;
+  app.flow = 'intro'; app.introClock = 0; app.introFor = bare ? NO_CARD : app.opening && !o.net ? CARD : STILL_CARD; app.countLast = 99; app.lastStartLights = 0;
 }
 // The picture is covered while a race is set up; it opens once the GPU has drawn the first frames of it.
 function uncover(frames = 3) {
@@ -341,6 +350,8 @@ function uncover(frames = 3) {
 }
 // From the title to a race the car drives out of the garage (game/driveout.js), and the circuit is built behind that. Where
 // movement is unwelcome or the page is hidden, behind the loading screen. (A network race builds its own first: game/online.js.)
+// PIECE: how long the building may keep the picture waiting at a time (ms), here and at the title
+const PIECE = 5;
 let leaving = false;
 async function goRacing(o) {
   if (leaving) return;                                // (Start pressed twice)
@@ -349,15 +360,18 @@ async function goRacing(o) {
   try {
     await releasing;
     app.coverRun = (app.coverRun || 0) + 1;           // (from here on the picture opens when this says so)
-    if (calm.matches || document.hidden) { await switchCircuit(id); startRace(o); return; }
-    const film = app.film = { loaded: 0, skip: false };
-    app.ui.showFilm(circuitShape(id));
+    if (calm.matches || document.hidden) { pace.piece = Infinity; await switchCircuit(id); startRace(o); return; }
+    const film = app.film = { loaded: 0, skip: false }, shape = circuitShape(id), card = raceCard(o, circuitById(id), shape.length);
+    // (a mixed field lines up by class: the place in it is known once it stands)
+    if (!o.hotlap && o.field !== 'mixed') card.grid = Math.min(o.playerSlot ?? 15, card.cars - 1) + 1;
+    app.ui.showFilm(shape, card);
+    pace.piece = PIECE;
     const end = new Promise((done) => { film.end = done; });
     await app.studio.leave(o.car || app.ui.settings.car);       // (its room is made before the circuit is begun: what is made meanwhile belongs to that)
     await Promise.all([switchCircuit(id), end]);
     startRace(o);
   } catch (e) { console.error(e); app.film = null; app.studio.hide(); }      // (switchCircuit has said what went wrong)
-  finally { leaving = false; }
+  finally { leaving = false; pace.piece = Infinity; }
 }
 // One frame of the way out. The controls are only read for the key that ends it.
 function filmFrame(dt) {
@@ -374,7 +388,7 @@ function filmFrame(dt) {
   unscoped(() => studio.roll(dt, film.loaded));
   const show = studio.film;
   if (film.skip && ready) show.hurry();
-  if (show.flash > 0) app.ui.filmOut();
+  if (show.flash > 0.02) app.ui.filmOut();
   if (show.done) { film.over = true; setTimeout(film.end, 20); }      // (the picture stands, all light, while the race is set up)
 }
 // The title: the driver's car in the studio, with no circuit in memory (the one raced on is released). A circuit is built
@@ -384,7 +398,7 @@ function toTitle(focus, lobby = false) {
   if (switching) return;                              // (a circuit is being built: whoever asked for it goes on from there)
   const { ui } = app, back = !!app.world;
   if (back) ui.cover('dark');
-  app.game = null; app.opening = app.film = app.flash = null; app.session = null; app.flow = 'title';
+  app.game = null; app.opening = app.film = app.flash = app.revs = audioFrame.revs = null; app.session = null; app.flow = 'title';
   ui.online = false;
   ui.showTitle({ focus, lobby });
   wakeAudio();                                        // (out of a pause menu too: an online race can end behind it)
@@ -394,6 +408,32 @@ function toTitle(focus, lobby = false) {
     if (back) { await noCircuit(); uncover(); }
   })().catch((e) => console.error(e));
 }
+// While the title stands still, what the next race needs whatever else is chosen is made ready, a little at a time: the way
+// out of the garage, the trees as they grow, and the survey of the circuit selected. A race that starts meanwhile waits for
+// the step in hand and makes the rest itself.
+let ahead = Promise.resolve(), aheadOf = null, chosen = null, still = 0;
+function readAhead(dt) {
+  const id = app.ui.settings.circuit;
+  if (id === aheadOf) return;
+  still = id !== chosen || app.studio.slide || !app.studio.on || app.world || switching || leaving ? 0 : still + dt;
+  chosen = id;
+  if (still < 1) return;
+  still = 0;
+  const def = circuitById(id), last = ahead, of = aheadOf;
+  aheadOf = id;
+  ahead = (async () => {
+    await last; letGo(of);
+    if (!leaving) pace.piece = PIECE;
+    for (const step of [() => app.studio.wayOut(), createFoliageTextures, () => inPieces(growVegetation(def.env.trees.species === 'country' ? 'country' : 'alpine')),
+      () => prepareCircuit(def), () => getTrack(id)]) {
+      if (leaving || switching) return;
+      await step(); await nextTick();
+    }
+    if (!leaving) pace.piece = Infinity;
+  })().catch((e) => console.warn(e));                 // (the race makes it again, and says so if it cannot)
+}
+// (the survey of a circuit that is not raced on after all)
+function letGo(id) { if (id) { dropTrack(id); releaseCircuit(circuitById(id)); } }
 // The renderer without a circuit, and whatever was built of the last one let go
 async function noCircuit() {
   const w = app.world;
@@ -401,19 +441,24 @@ async function noCircuit() {
   await app.renderer.setTerrain(unscoped(noTerrain));
   disposeWorld(w);
 }
-// The car on show at the title, in the part of the picture the menu leaves free, and the cameras it has for the settings
-const titleFrame = () => (app.renderer.width > app.renderer.height * 1.2 ? { left: 0.4, right: 0.97, top: 0.18, bottom: 0.8 } : { left: 0.05, right: 0.95, top: 0.1, bottom: 0.42 });
+// The car on show at the title, in the part of the picture the menu leaves free (of the garage's size, so that going there
+// does not change the lens), and the cameras it has for the settings
+const titleFrame = () => (app.renderer.width > app.renderer.height * 1.2 ? { left: 0.38, right: 0.98, top: 0.12, bottom: 0.8 } : { left: 0.05, right: 0.95, top: 0.1, bottom: 0.42 });
 async function showCar(id, dir = 0) {
   const m = app.carModels.find((c) => c.id === id) ?? app.carModels[0];
   app.ui.restrictSetting('camera', new CarCamera(m.anchors, m.dims, modelClass(m)).views);
   app.studio.camera.frame = titleFrame();
   return app.studio.show(id, calm.matches ? 0 : dir);
 }
-function enterHud() {
-  // the driver's own view: the opening is cut short where it leads there, or cut where it does not
-  const view = Math.max(0, CAMERA_MODES.indexOf(app.ui.settings.camera));
-  if (app.opening && view === app.game.camera.mode) app.opening.hurry();
-  else if (app.opening) { app.opening = null; app.game.camera.mode = view; app.game.camera.reset(); }
+// The view the driver has chosen. The opening shot leads to the chase view: where another is chosen, it is cut to at the end
+const ownView = () => Math.max(0, CAMERA_MODES.indexOf(app.ui.settings.camera));
+function endOpening() {
+  app.opening = null;
+  if (ownView() !== app.game.camera.mode) { app.game.camera.mode = ownView(); app.game.camera.reset(); }
+}
+// now: the driver asked for it, or the race is on. Otherwise the opening goes on to its end behind the instruments
+function enterHud(now = true) {
+  if (now && app.opening) { if (ownView() === app.game.camera.mode) app.opening.hurry(); else endOpening(); }
   app.ui.showHud(); app.flow = 'race';
   if (app.game) app.game.inputEnabled = true;
   if (app.game?.isLeMansBoarding()) {
@@ -437,7 +482,7 @@ const handlers = {
     settleSession();
     if (app.game) startRace(o); else goRacing(o);
   },
-  onRestart() { settleSession(); startRace(app.lastOptions); },
+  onRestart() { settleSession(); startRace(app.lastOptions, true); },
   // a network race: from its results back to the lobby; from the pause menu, out of it altogether
   onQuit() {
     settleSession();
@@ -491,7 +536,12 @@ function courseMap(tr, def) {
   const idx = (s) => Math.min(np - 1, Math.round(tr.wrapS(s) / tr.length * np));
   return { points: pts, box: [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)], sectorMarks: [idx(tr.sectors[0]), idx(tr.sectors[1])], name: def.name, length: tr.length, corners: tr.corners.filter((c) => c.name && !c.minor).map((c) => ({ name: c.name, index: idx(c.apex) })) };
 }
+// What is made side by side allocates into the same world. All of it is done before an error releases that scope.
+async function together(parts) {
+  for (const result of await Promise.allSettled(parts)) if (result.status === 'rejected') throw result.reason;
+}
 // GPU buffers and textures created while a world is built are recorded (gpu.scope) and destroyed with it.
+// progress: how much of the time it takes has gone, as measured (driveout.js goes by it), and what is made next
 async function buildWorld(id, progress) {
   const def = circuitById(id), w = { id, def }, t0 = performance.now();
   gpu.scope = w.gpu = [];
@@ -500,20 +550,28 @@ async function buildWorld(id, progress) {
     w.track = getTrack(id);
     w.planned = w.track.showPlanned(app.ui.settings.futureBuildings) ? app.ui.settings.futureBuildings : null;   // (null: this circuit plans none)
     w.map = courseMap(w.track, def);
+    // (in the waits for the graphics card. A race can do without it: it only starts less smoothly)
+    const { car, field } = app.ui.settings, raced = app.carModels.filter((m) => field === 'mixed' || m.id === car);
+    const rehearsed = rehearse(w.track, raced, nextTick).catch(console.error);
     configureTerrain(def.env);
-    await progress(0.05, def.env.kind === 'alpine' ? 'Sculpting the valley' : 'Sculpting the countryside');
+    await progress(0.01, def.env.kind === 'alpine' ? 'Sculpting the valley' : 'Sculpting the countryside');
     w.terrainTex = await generateTerrain(w.track);
     w.sampler = new TerrainSampler(w.terrainTex.cpu);
+    await breathe();
     w.terrain = new Terrain(w.terrainTex, def.env);
-    await progress(0.4, 'Laying the circuit');
+    await progress(0.13, 'Laying the circuit');
     w.road = new Road(w.track, app.rainFx.impacts);
-    // All three allocate into the current world. Finish them before releasing that scope on error.
-    const built = await Promise.allSettled([w.terrain.init(), app.renderer.setTerrain(w.terrainTex), w.road.init()]);
-    for (const result of built) if (result.status === 'rejected') throw result.reason;
-    await progress(0.55, 'Raising the grandstands');
+    // (each begins with work of its own: the picture gets its turn between them)
+    const begun = [];
+    for (const begin of [() => w.terrain.init(), () => app.renderer.setTerrain(w.terrainTex), () => w.road.init()]) {
+      const work = begin(); work.catch(() => {});          // (reported by together)
+      begun.push(work); await breathe();
+    }
+    await together(begun);
+    await progress(0.31, 'Raising the grandstands');
     w.rt = new RtScene();                               // the venue's triangles, for ray-traced reflections
     w.scene = new StaticScene(w.rt);
-    w.trackside = buildTrackside(w.track, w.sampler, w.scene);
+    w.trackside = await inPieces(raiseTrackside(w.track, w.sampler, w.scene));
     // These signal overlays are switched at draw time. Only the permanent gantry is in the static reflection BVH.
     w.scene.rt = null;
     const startLamps = w.trackside.startLamps.map((mesh) => {
@@ -527,18 +585,21 @@ async function buildWorld(id, progress) {
       startLamps.forEach(({ chunk, count: indices }, i) => { chunk.mesh.indexCount = i < lit ? indices : 0; });
     };
     for (const L of w.trackside.lights) app.renderer.lights.addStatic(L);
+    await breathe();
     app.renderer.lights.build();
-    await w.scene.init(await createSignAtlas(def.signs), app.renderer.atmo.cubeView); await progress(0.7, 'Planting the forest');
+    await breathe();
+    await w.scene.init(await createSignAtlas(def.signs), app.renderer.atmo.cubeView); await progress(0.47, 'Planting the forest');
     for (const L of startLamps) L.chunk.mesh.indexCount = 0;      // (packing needs the real counts)
     w.parked = new ParkedCars(w.trackside.parked);
-    await w.parked.init();
     w.trees = new Trees(w.track, w.sampler);
-    await w.trees.init(app.renderer.farDepth.view);
-    w.rt.build(w.trees.standing);
-    w.grass = new Grass(w.track, w.sampler);
-    await w.grass.init();
+    await breathe();
+    w.grass = new Grass(w.track, w.sampler, app.fx.air.ubo);
     w.meadow = new Meadow(w.terrainTex, w.track, w.grass, app.renderer.textures.noiseView);
-    await w.meadow.init();
+    await together([w.grass.init().then(() => w.meadow.init()), w.parked.init(), w.trees.init(app.renderer.farDepth.view)]);
+    await progress(0.7);
+    await inPieces(w.rt.building(w.trees.standing));
+    await progress(0.98);
+    w.mould = await rehearsed;
   } catch (e) {
     for (const o of w.gpu) { try { o.destroy(); } catch (x) { /* already gone */ } }
     throw e;
@@ -576,7 +637,7 @@ async function loadWorld(id, progress) {
   const w = await buildWorld(id, progress);
   try {
     installWorld(w);
-    await progress(0.95, 'Preparing the first frame');
+    await progress(0.99, 'Preparing the first frame');
     return w;
   } catch (e) {
     disposeWorld(w);
@@ -594,7 +655,7 @@ async function switchCircuit(id) {
   const film = app.film;
   let failed = false;
   switching = (async () => {
-    await releasing;
+    await releasing; await ahead;
     if (!film) { app.studio.hide(); app.audio?.setPaused(true); }
     while (switchWanted && !isUp(switchWanted)) {
       const next = switchWanted, def = circuitById(next), t0 = performance.now();
@@ -603,6 +664,8 @@ async function switchCircuit(id) {
       app.ui.loadingTrack(circuitShape(next));
       await nextTick();
       disposeWorld(app.world);
+      if (aheadOf !== next) letGo(aheadOf);
+      aheadOf = null;                                   // (its survey goes with the world from here on)
       try {
         await loadWorld(next, (p, label) => { app.ui.setLoading(0.05 + p * 0.9, label); if (film) film.progress = p; return nextTick(); });
         app.ui.setLoading(1, 'Ready');
@@ -647,6 +710,7 @@ function menuTick(dt) {
   inp.touch = ui.touch; inp.mouseCapture = false;
   inp.poll(dt, 0);
   for (const k of ['up', 'down', 'left', 'right', 'accept', 'back']) if (pad[k]) ui.nav(k);
+  readAhead(dt);
   if (ui.screen === 'browse') ui.look((held('KeyD') - held('KeyA') + pad.turn) * 1.9 * dt, (held('KeyW') - held('KeyS') - pad.tilt) * 0.9 * dt);
   return null;
 }
@@ -681,6 +745,7 @@ function flowTick(dt) {
   const a = inp.actions;
   if (onHud && !g.paused) {
     if (a.camera) {
+      app.opening = null;
       const lmView = g.cycleCamera();
       if (lmView) ui.message(lmView === 'eye' ? 'Eye cam' : 'Chase cam', 'info', 1.5);
       else ui.setSetting('camera', CAMERA_MODES[g.camera.mode]);
@@ -689,14 +754,14 @@ function flowTick(dt) {
       const msg = g.roadControls.handle(a, pl.speed);
       if (msg) ui.message(msg, 'info', 1.5);
     }
-    if (a.respawn) g.respawn();
+    if (a.respawn) handlers.onRespawn();
     if (a.skip) skipFormation();
   }
   if (a.netStats) app.netStats = !app.netStats;
   const st = app.netStats && app.online.active ? app.online.net.stats : null;
   ui.setNetStats(st && `round trip ${st.rtt} ms · jitter ${st.jitter} ms\nothers predicted ${Math.round(st.extrapolatedMs)} ms ahead of their newest state\n`
     + `in ${st.inKBps} KB/s · out ${st.outKBps} KB/s`);
-  if (app.flow === 'intro') { app.introClock += dt; if (app.introClock > 5) enterHud(); }
+  if (app.flow === 'intro') { app.introClock += dt; if (app.introClock > app.introFor) enterHud(false); }
   // countdown beeps on the rolling start
   if (onHud && pl && !race.standingStart && race.phase === 'formation' && app.audio.ok) {
     const c = Math.ceil(race.timeToGreen);
@@ -713,7 +778,7 @@ function flowTick(dt) {
     const myCol = e.type === 'collision' && pl && (e.a === race.playerIndex || e.b === race.playerIndex);
     const nearCol = e.type === 'collision' && !myCol && e.x !== undefined && Math.hypot(e.x - cw[12], e.z - cw[14]) < 120;
     const isFinalLapCross = e.type === 'lap' && e.lap >= race.laps;
-    const isGreen = e.type === 'green' && !g.demo && onHud;
+    const isGreen = e.type === 'green' && onHud;
     if (app.audio.ok && !isFinalLapCross) {
       if ((e.type === 'lap' && mine && e.lap === race.laps - 1 && race.laps > 1 && !e.best && !race.duration) || e.type === 'timeUp') app.audio.ui('final');
       else if (mine || myCol || nearCol || isGreen) app.audio.event(e, mine || isGreen || myCol);
@@ -734,7 +799,7 @@ function flowTick(dt) {
     }      // (a place gained needs no banner: the tower's rows and the place figure move)
   }
   // (at rest in menus, in a pause, on foot, and while the keyboard drives)
-  app.vibration.update(dt, pl, onHud && !g.paused && !g.demo && !lmBoarding && inp.usingPad && ui.settings.vibration ? inp.device : null);
+  app.vibration.update(dt, pl, onHud && !g.paused && !lmBoarding && inp.usingPad && ui.settings.vibration ? inp.device : null);
   // the race engineer's radio, twice a second (not in a time trial)
   if (onHud && !g.paused && pl && g.snap && ui.settings.engineer && !g.opts.hotlap && (app.engineerT += dt) >= 0.5) {
     const line = app.engineer.update(app.engineerT, engineerView(g));
@@ -751,7 +816,7 @@ function flowTick(dt) {
 }
 
 // The light the car drove out into falls again in the race, once the first pictures of that are drawn (they take longer)
-const FLASH = 1.25;                                    // (s)
+const FLASH = 0.9;                                    // (s)
 function flashFrame(dt) {
   const f = app.flash;
   if (!f) return;
@@ -763,13 +828,13 @@ const calm = matchMedia('(prefers-reduced-motion: reduce)');
 const NO_KEYS = new Set(), NO_PAD = { turn: 0, tilt: 0, zoom: 0 };
 // One rendered frame. With a game running the car camera drives the view unless a developer view (freeCam) is active.
 function frame(dt, inp = null) {
-  resize();
+  resize(); flashFrame(dt);
   const g = app.game;
   app.renderer.chaseTarget = null;
   if (app.studio.on) {
     const post = app.renderer.post;
     app.renderer.simDt = dt; app.behindGlass = false;
-    post.glass.set(null); post.lensWater.set(0); post.focus.set(0);
+    post.glass.set(null); post.lensWater.set(0);
     // (the player's hands are on the car in the garage only; the track selector stands before a darkened studio)
     const page = app.ui.screen === 'browse' ? app.ui.page : '', garage = page === 'garage';
     app.studio.dim = page === 'tracks' ? 0.2 : 1;
@@ -779,7 +844,6 @@ function frame(dt, inp = null) {
   }
   app.renderer.simDt = dt;                            // game time this frame: 0 while a race is paused (cars.js wipers)
   if (!g && !app.freeCam) return;                      // (between a race and the title)
-  flashFrame(g?.paused ? 0 : dt);
   app.lightning.update(dt, app.renderer, wxNow.rate || 0);   // (the flashes of strikes before this frame's)
   if (g && g.race) {
     // the road lays its rubber along the race's racing line (built with the race; once per line)
@@ -787,7 +851,7 @@ function frame(dt, inp = null) {
     if (app.road && app.road.track === t) {
       app.road.setLeMans(g.race.lemans);
       if (line && t && t._rubberLine !== line) {
-        t._rubberLine = line;
+        t._rubberLine = line; t.rubber = line.rubber;
         t.lineD = Float32Array.from({ length: t.n }, (_, i) => line.offsetAt(i * t.ds));
         app.road.updateData();
       }
@@ -805,43 +869,41 @@ function frame(dt, inp = null) {
     if (!app.freeCam) {
       let world = g.camera.world;
       app.renderer.fovY = g.camera.fovY;
-      if (app.opening && g.race.player) {
+      if (app.opening) {
         world = app.opening.update(g.paused || app.flash?.hold ? 0 : dt, world, g.camera.fovY, g.rs[g.race.playerIndex], g.camera.aspect);
         app.renderer.fovY = app.opening.fovY;
-        if (app.opening.done) app.opening = null;
+        if (app.opening.done) endOpening();
       }
-      const pl = g.race.player ?? g.race.cars[g.follow], post = app.renderer.post;
-      // rain on the lens of a camera outside the car (none from the driver's seat), driven back by the air when the
-      // camera rides on the car
+      const pl = g.race.player, post = app.renderer.post;
+      // Rain on the lens of a camera that rides on the car, driven back by the air. The chase view is a broadcast
+      // camera's, hooded and blown dry: no water stands on it.
       // From the seat of a closed car the rain is on its windscreen (render/windscreen.js); from an open car's it is on
       // the helmet's visor, a lens of its own a few centimetres from the eye.
-      if (g.camera.view === 'chase' && !g.camera.lookBack && !(g.camera.orbit > 0) && !g.lmCam) {
+      if (g.camera.view === 'chase' && !g.camera.lookBack && !g.lmCam) {
         app.renderer.chaseTarget = g.rs[app.cars.cabinCar]?.pos;
       }
       const fi = app.cars.cabinCar ?? -1, glass = g.inCabin && app.cars.glassOf(fi, post.glass.frame);
       const enclosed = g.inCabin && (glass || !!g.carModels[fi]?.interiorCut);
       app.behindGlass = enclosed;                       // (and the rain drums on its glass and roof: feedAudio)
-      const spray = post.glass.sprayAhead(g.race, pl, app.renderer.wetness, g.sprayDepths), ride = pl && !(g.camera.orbit > 0) ? pl.speed : 0;
+      const spray = post.glass.sprayAhead(g.race, pl, app.renderer.wetness, g.sprayDepths);
       post.glass.sky = app.renderer.atmo.cubeView;
       const fxDt = app.renderer.simDt, pupil = pupilOf(app.renderer);                 // (and the water on the lens, visor and glass)
       // A closed cabin never falls back to a screen-space visor, even if its glass mesh
-      // is unavailable. Leave the visor to open cars and lens water to exterior cameras.
-      post.lensWater.set(enclosed ? 0 : app.rainFx.amount, ride, fxDt, g.inCabin ? 'visor' : 'lens',
-        enclosed ? 'glass' : g.camera.view, enclosed ? 0 : spray, app.rainFx.rate, pupil,
-        g.camera.world, g.camera.orbit > 0 ? null : pl, app.fx?.wind);
+      // is unavailable. Leave the visor to open cars and lens water to the cameras on the cars.
+      const dry = enclosed || g.camera.view === 'chase';
+      post.lensWater.set(dry ? 0 : app.rainFx.amount, pl.speed, fxDt, g.inCabin ? 'visor' : 'lens',
+        dry ? 'glass' : g.camera.view, dry ? 0 : spray, app.rainFx.rate, pupil,
+        g.camera.world, pl, app.fx?.wind);
       const driver = g.race.cars[fi];
       post.glass.set(glass ? post.glass.frame : null, app.rainFx.amount, driver?.speed ?? 0, fxDt,
         glass ? app.cars.modelIndex[fi] + ':' + fi : '', spray,
         driver?.accel, driver?.vel, app.fx?.wind, app.rainFx.rate, pupil);
-      // the title's camera focuses on the car it circles (render/focus.js); every driving view is sharp throughout
-      const eye = g.camera.world, hero = g.camera.orbit > 0 ? g.rs[g.follow]?.pos : null;
-      post.focus.set(hero ? Math.hypot(hero[0] - eye[12], hero[1] - eye[13], hero[2] - eye[14]) : 0, g.camera.fovY);
       app.renderer.render(world, dt);
       return;
     }
   }
   // (the free camera and the capture sheets have no lens out in the rain)
-  app.renderer.post.glass.set(null); app.renderer.post.lensWater.set(0); app.renderer.post.focus.set(0); app.behindGlass = false;
+  app.renderer.post.glass.set(null); app.renderer.post.lensWater.set(0); app.behindGlass = false;
   app.renderer.fovY = 55 * DEG;
   app.renderer.render(app.cam, dt);
 }
@@ -910,30 +972,20 @@ function loop(t) {
   if (!startTimer) startTimer = setTimeout(() => { startTimer = 0; if (pendingStart && inflight < app.maxInflight && canRun()) startFrame(performance.now()); }, wait);
 }
 
-async function initRenderer(mark) {
-  app.textures = await bakeTextures();
-  await mark('textures', 0.12, 'Compiling shaders');
-  app.renderer = new Renderer();
-  await app.renderer.init(app.textures, null);
-  await mark('shaders', 0.18, 'Loading the drivers');   // (the split build may still be downloading them)
-}
-
-// (models: loadCarModels(), started early at boot; see the hook passed to loadWorld there)
 async function initCars(models) {
-  app.carModels = [...models, prototypeCar()];
+  app.carModels = await models;
   app.cars = new Cars(app.carModels, 20);
   await app.cars.init();
 }
 
 async function initDrivers() {
-  const body = await loadDriverBody();
-  app.people = new People(buildFigure(body), 20);
-  app.driverRig = new DriverRig(body);
+  app.people = new People(await loadFigure(), 20);
+  app.driverRig = new DriverRig(DRIVER_BODY);
   await app.people.init();
 }
 
 function hasTransparentDraws() {
-  return (!app.renderer.room && app.scene.wires.length > 0) || (app.rainFx.amount > 0.01 && app.renderer.post.aa !== 'fsr') || app.fx.live || app.cars.hasGlazing() || app.lightning.hasWork;
+  return (!app.renderer.room && app.scene.wires.length > 0) || app.fx.live || app.cars.hasGlazing() || app.lightning.hasWork;
 }
 
 async function boot() {
@@ -951,6 +1003,8 @@ async function boot() {
   document.getElementById('preload')?.remove();
   if (document.fonts && document.fonts.load) document.fonts.load('italic 820 64px Archivo').catch(() => {});
   try {
+    const models = loadCarModels();                  // (unpacked while the graphics device is on its way)
+    models.catch(() => {});                          // (reported where it is awaited, below)
     await initGPU(canvas);
     gpu.onError = DEV ? showError : null;
     gpu.onLost = (info) => {
@@ -962,10 +1016,12 @@ async function boot() {
     app.fx = new Particles();
     app.rainFx = new Rain();
     app.lightning = new Lightning();
-    // (the RB17 builds in a worker meanwhile: world/cars/rb17worker.js)
-    const modelsReady = loadCarModels();
-    modelsReady.catch(() => {});                     // (reported where it is awaited, below)
-    await Promise.all([initRenderer(mark), initDrivers(), app.fx.init(), app.rainFx.init(), app.lightning.init()]);
+    app.textures = createTextures();
+    app.renderer = new Renderer();
+    // None of these waits for another, and the browser compiles pipelines side by side, so they all start at once.
+    const parts = { textures: bakeTextures(app.textures), renderer: app.renderer.init(app.textures, null), cars: initCars(models), drivers: initDrivers(), effects: Promise.all([app.fx.init(), app.rainFx.init(), app.lightning.init()]) };
+    let done = 0;
+    await Promise.all(Object.entries(parts).map(([k, part]) => part.then(() => mark(k, 0.05 + 0.15 * ++done, 'Compiling shaders'))));
     app.renderer.onGlassPrepass = (enc, r, view) => {
       const carIdx = !app.freeCam && app.cars.interior >= 0 ? app.cars.interior : -1;
       r.post.glass.renderGlassPrepass?.(enc, app.cars, view, carIdx, r.depthView);
@@ -982,18 +1038,16 @@ async function boot() {
     app.renderer.onTransparent = (pass, r) => {
       if (!r.room) app.scene.draw(pass, 'wire', 0, r.main);
       app.cars.drawGlazing(pass, r);
-      app.rainFx.draw(pass, r);
       app.lightning.draw(pass, r);
       app.fx.draw(pass, r);
     };
     app.renderer.onTransparent.hasWork = hasTransparentDraws;
     app.renderer.post.onAfterAA = (enc, target) => app.rainFx.drawPost(enc, target, app.renderer);
     app.studio = new Studio(app); app.input = new Input(); app.vibration = new Vibration();
-    app.audio = new GameAudio(); await mark('renderer', 0.45, 'Loading the cars');
-    await initCars(await modelsReady);
+    app.audio = new GameAudio();
     app.renderer.add(app.cars);                      // (a circuit's drawables go in before the cars, see installWorld)
     app.renderer.add(app.people);
-    await mark('cars', 0.8, 'Lighting the studio');
+    ui.setLoading(0.82, 'Lighting the studio');
     await noCircuit();
     applyQuality();
     await showCar(ui.settings.car);
@@ -1020,7 +1074,7 @@ async function boot() {
       if (!document.hidden) pausedFrames.invalidate();
       if (document.hidden && app.flow === 'race' && app.ui.screen === 'hud' && app.game.state !== 'finished') { app.ui.showPause(); handlers.onPause(); }
       netAway();                                   // a hidden tab stops driving: the room's AI holds the car
-      // (title, intro and results keep the demo engines running otherwise; the pause menu stays silent when shown again)
+      // (intro and results keep the engines running otherwise; the pause menu stays silent when shown again)
       // (before the audio starts too: a page opened in a background tab is paused at its title)
       // (a circuit being built keeps its silence: switchCircuit starts the audio again when the new world is up)
       app.audio?.setPaused(document.hidden || app.paused || app.switching || app.ui.screen === 'pause');

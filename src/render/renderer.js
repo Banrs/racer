@@ -71,7 +71,8 @@ class View {
   upload() { gpu.device.queue.writeBuffer(this.ubo, 0, this.data); }
 }
 
-// Developer GPU profiler: wraps a command encoder so every pass records begin/end timestamps.
+// Wraps a command encoder with GPU timestamps: around every pass for the developer's tables, or (whole) only at the start
+// of the frame's first pass and the end of its last, which is all Auto asks and keeps no pass from overlapping the next.
 // results: { span, passes: [[label, ms], ...] } of the last resolved frame.
 const PROF_MAX = 512;
 class GpuProfiler {
@@ -85,10 +86,16 @@ class GpuProfiler {
   // Times enc's passes; false while the last results are still being read. cont: the same frame's next command
   // encoder (renderer._splitEncoder), its passes numbered on from the last one's. (Own methods on the encoder
   // instance shadow the prototype's.)
-  wrap(enc, cont = false) {
+  wrap(enc, cont = false, whole = this.whole) {
     if (this.busy) return false;
+    this.whole = whole;
     const labels = cont && this.labels ? this.labels : (this.labels = []), qs = this.qs;
     const tw = (desc) => {
+      if (whole) {
+        const at = !labels.length ? { beginningOfPassWriteIndex: 0 } : desc.label?.startsWith('final') ? { endOfPassWriteIndex: 1 } : null;
+        if (!labels.length) labels.push('frame');
+        return at ? { ...desc, timestampWrites: { querySet: qs, ...at } } : desc;
+      }
       if (labels.length >= PROF_MAX) return desc;
       const i = labels.length; labels.push((this.prefix || '') + (desc.label || '?'));
       return { ...desc, timestampWrites: { querySet: qs, beginningOfPassWriteIndex: i * 2, endOfPassWriteIndex: i * 2 + 1 } };
@@ -539,18 +546,11 @@ class Renderer {
     }
     this._previousSunSin = this.sunSin;
     m4.perspective(this._proj, this.fovY, this.width / this.height, this.near);
-    // a new anti-aliasing mode starts from no history. Post's targets are reallocated for it here, before anything
-    // records commands or fsr.update reads its sizes; the velocity history that ssr and gi bind is kept (Post.resize
-    // keeps it while the display size is the same).
-    if (this.targets && this.post._aaAlloc !== this.post.aa) { this.post.resize(...this.post._resizeArgs); this.resetHistory = true; }
-    // Halton(2, 3) jitter in render pixels, the image shifting by +jitter. FSR (fsr3.js): 8 x (display / render)^2
-    // phases, a count fixed per render size (a resize resets the history), with its y offset downward (NDC y is up).
-    // TAA: more phases as the render scale drops, so every display pixel is visited by samples (TAAU).
-    const fsr = this.post.aa === 'fsr', s = Math.min(this.width / this.outW, 1);
-    const phases = fsr ? (this.fsrPhases = jitterPhaseCount(this.width, this.outW))
-      : Math.min(64, Math.max(16, Math.ceil(8 / (s * s))));
+    // Halton(2, 3) jitter in render pixels, the image shifting by +jitter: 8 x (display / render)^2 phases (fsr3.js), a
+    // count fixed per render size (a resize resets the history), with its y offset downward (NDC y is up).
+    const phases = jitterPhaseCount(this.width, this.outW);
     const i = this.frame % phases + 1;
-    const jx = (halton(i, 2) - 0.5) * 2 / this.width, jy = (halton(i, 3) - 0.5) * (fsr ? -2 : 2) / this.height;
+    const jx = (halton(i, 2) - 0.5) * 2 / this.width, jy = (halton(i, 3) - 0.5) * -2 / this.height;
     // camera cut (teleport, camera change, new subject): no reprojection across it, no blur streaks from it
     const W = view.world, mv = Math.hypot(camWorld[12] - W[12], camWorld[13] - W[13], camWorld[14] - W[14]);
     const turn = camWorld[8] * W[8] + camWorld[9] * W[9] + camWorld[10] * W[10];
@@ -572,7 +572,7 @@ class Renderer {
     vd[V.prevDt + 1] = this.flag || 0;      // the light panels (static.js SM.MATRIX): 0 dark, 1 yellow, -1 green
 
     let enc = d.createCommandEncoder();
-    const timed = this.profile && gpu.features.has('timestamp-query') && (this.profiler ||= new GpuProfiler()).wrap(enc);
+    const timed = this.profile && gpu.features.has('timestamp-query') && (this.profiler ||= new GpuProfiler()).wrap(enc, false, this.profile === 'frame');
     this._prof = timed ? this.profiler : null;
     // The panorama and environment probes are independent of screen size.
     const refreshSky = cut || (this.resetHistory && !this._scaleChanged);
@@ -748,7 +748,7 @@ class Renderer {
     if (this.ddgiReset) { this.ddgi.reset(enc); this.ddgiReset = false; }
     const latest = 1 - this.post.flip;
     this.clouds.run(enc);
-    this.ssr.run(enc, latest, this.resetHistory, cut, view.pos, this.wetness, this.sunSin);
+    this.ssr.run(enc, latest, this.resetHistory, cut, view.pos, this.sunSin);
     // the cars' rays, this frame's band of probes, then the light at every pixel (gi.run)
     const traced = !!this.gi.raw && this.ssr.runGI(enc, latest, this.gi.raw);
     if (!this.room) this.ddgi.update(enc, view.pos, this.sunDir);
@@ -775,7 +775,7 @@ class Renderer {
     this.post.update(this.sunSin, dt, this._cars()?.interior >= 0);
     if (this.post.motionBlur) this.post.spin(this._cars(), view.pos, vd[V.venue + 3] / 60 / Math.max(dt, 1 / 400));
     this.post.heat.on = this.post.lens; this.post.heat.commit(view.pos[0], view.pos[1], view.pos[2], this.time);
-    if (this.post.aa === 'fsr') this.post.fsr.update(this.near, this.fsrPhases, this.resetHistory, jx, jy);
+    this.post.fsr.update(this.near, phases, this.resetHistory, jx, jy);
     this.post.run(enc, gpu.context.getCurrentTexture().createView(), refreshSky);
     d.queue.submit([enc.finish()]);
     this.post.collect();

@@ -361,10 +361,14 @@ fn heightProfile(hf: f32, top: f32) -> f32 {
 // 100 m at the edge, over the outer part of the margin), so from below a cloud's underside curves up into its edges
 // instead of meeting vertical sides at a corner. A factor on the extinction, applied after the erosion. (Not in a
 // closed rain deck: its base is the precipitating, ragged underside of a deep layer.)
+// A small cumulus is nearly all margin: a few hundred metres deep it holds a fifth to a third of the adiabatic water, one
+// of a kilometre and more keeps its core. So the small ones are thin, soft and see-through at the edge, not little
+// copies of the big ones in white plaster.
+fn stout() -> f32 { return max(smoothstep(250.0, 1300.0, gC), gSc); }
 fn adiabatic(h: f32, wx: vec2f) -> f32 {
   let m = 1.0 - wx.x;
   let zb = h - cu.layer.x - 100.0 * m * m;
-  return mix(pow(clamp(zb / 120.0, 0.0, 1.6), 0.6667), 1.0, cu.extra.z);
+  return mix(pow(clamp(zb / 120.0, 0.0, 1.6), 0.6667) * mix(0.3, 1.0, stout()), 1.0, cu.extra.z);
 }
 // The cloud's envelope without its billows, a signed distance (m, > 0 inside) at height z above the base. The slice
 // at z is where the field's excess passes ez, the cut whose dome reaches z (the inverse of Hr q (2 - q)): a, the
@@ -499,9 +503,10 @@ fn erode(b: f32, xz: vec2f, h: f32, hf: f32, dist: f32) -> f32 {
   if (cu.extra.z >= 1.0) { return deck; }
   // A heap's surface is displaced by the detail, in metres, over a reach that scales with the cloud (gRe; the dome was
   // grown by its mean in baseDensity, so the cloud keeps its size), and is dense within tens of metres of that
-  // surface. Eaten out of a density that ramps over hundreds of metres, the same detail barely moved the outline.
+  // surface where the cloud is stout, over the whole of a small one's margin. (Eaten out of a density that ramps over
+  // hundreds of metres, the same detail barely moves the outline of a big one.)
   let far = smoothstep(20000.0, 45000.0, dist);
-  let d1 = sat((gS - gRe * mix(dm, 0.45, far)) / (45.0 + 0.004 * dist));
+  let d1 = sat((gS - gRe * mix(dm, 0.45, far)) / (mix(170.0, 45.0, stout()) + 0.004 * dist));
   return mix(d1 * (0.45 + 0.55 * b), deck, cu.extra.z);
 }`;
 
@@ -544,7 +549,8 @@ fn initFrameConsts(lane: u32) {
     let skyUp = skyRad(vec3f(0.0, 1.0, 0.0));
     let gnd = vec3f(0.11) * (sunB * max(Ls.y, 0.0) / PI + ambUp);
     let topE = sunT * max(Ls.y, 0.0) + skyUp * PI;
-    let glow = mix(vec3f(luma(topE)), topE, 0.12) * vec3f(0.86, 1.015, 1.105) / PI;
+    // (6500-6800 K from below, the middle of the measured range of overcast skies: Lee & Hernandez-Andres 2005, Appl. Opt. 44)
+    let glow = mix(vec3f(luma(topE)), topE, 0.12) * vec3f(0.975, 1.0, 1.04) / PI;
     wFC[0] = vec4f(ambUp, 0.0); wFC[1] = vec4f(side, 0.0); wFC[2] = vec4f(gnd, 0.0);
     wFC[3] = vec4f(sunT, 0.0); wFC[4] = vec4f(sunB, 0.0);
     // The low rain deck returns some of the upward spill beyond the immediate
@@ -743,7 +749,7 @@ fn marchClouds(rd: vec3f, n: i32, ls: i32, jit: f32, ljit: f32, tMax: f32) -> Cl
   // the top comes out underneath. No beam of the sun survives, so the sun term loses its colour and its lobe too.
   var glow = vec3f(0.0); var deckAir = vec3f(0.0);
   if (over > 0.0) {
-    glow = wFC[5].xyz;              // (water cloud is faintly blue-grey from below)
+    glow = wFC[5].xyz;
     // The air under the deck is lit by the deck alone, so the sky toward the horizon is that air and not the clear
     // sky: under a uniform overcast the horizon has about a third of the zenith's luminance (the CIE standard
     // overcast sky, L = Lz (1 + 2 sin(elevation)) / 3; Moon & Spencer 1942). Lz from the irradiance probe, which holds
@@ -1100,8 +1106,16 @@ ${WGSL_CLOUD_U}
 @group(0) @binding(6) var lin: sampler;
 @group(0) @binding(7) var outColor: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(8) var outDepth: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(9) var domeTex: texture_2d<f32>;
 ${WGSL_VIEW_RAY}
 ${CLOUD_PATTERN}
+${WGSL_DOME_UV}
+// Behind ground and trees nothing is traced, but the gaps in a crown, finer than this buffer, look through here: the panorama's
+// clouds, or a closed deck would show specks of blue between the needles.
+fn behind(dir: vec3f) -> vec4f {
+  if (dir.y <= 0.0) { return vec4f(0.0, 0.0, 0.0, 1.0); }
+  return textureSampleLevel(domeTex, lin, domeUV(normalize(dir)), 0.0);
+}
 ${wgslCatmull5('histCR', 'vec4f', (uv) => `textureSampleLevel(histColor, lin, ${uv}, 0.0)`)}
 @compute @workgroup_size(8, 8) fn resolve(@builtin(global_invocation_id) id: vec3u) {
   let dims = cu.dims.xy;
@@ -1131,7 +1145,7 @@ ${wgslCatmull5('histCR', 'vec4f', (uv) => `textureSampleLevel(histColor, lin, ${
   // A 3x3 footprint containing only solid ground, without any shaft
   // shadow, never reads sky colour. Leave no stale history for disocclusion.
   if (cd.b == 0.0 && sn == 0.0 && vmn == 1.0 && mx.a == mn.a && all(mx.rgb == vec3f(0.0))) {
-    textureStore(outColor, id.xy, vec4f(0.0, 0.0, 0.0, 1.0));
+    textureStore(outColor, id.xy, behind(dir));
     textureStore(outDepth, id.xy, vec4f(60000.0, 1.0, 0.0, 1.0));
     return;
   }
@@ -1186,6 +1200,7 @@ ${wgslCatmull5('histCR', 'vec4f', (uv) => `textureSampleLevel(histColor, lin, ${
     oc = select(textureSampleLevel(traceColor, lin, suv, 0.0), cur, skyLike);
     od = cd.r; ov = cd.g;
   }
+  if (!skyLike && cd.b < 0.25) { oc = behind(dir); }
   textureStore(outColor, id.xy, half4(oc, vec4f(0.0, 0.0, 0.0, 1.0)));
   // (b: 1 where this holds the sky's clouds; a: the draws in its history)
   textureStore(outDepth, id.xy, finite4(vec4f(od, ov, select(0.0, 1.0, skyLike), on), vec4f(60.0, 1.0, 0.0, 1.0)));
@@ -1321,8 +1336,7 @@ class Clouds {
     this.version = 0;
     this.data = new Float32Array(60);
     this.dims = [1, 1, 1, 1];
-    this._fullSun = [0, 0, 0];
-    this._hasFullSun = false;
+    this._sunWas = [0, 0, 0];
     this._shBuild = [0, 0];
     this._shDone = [0, 0];
     this._hasShDone = false;
@@ -1439,7 +1453,7 @@ class Clouds {
     this.parity = 0;
     const tcV = this.traceC.createView(), tdV = this.traceD.createView(), lin = sampler('linear');
     this.gTrace = bindGroup(this.pTrace, 0, [viewUbo, this.ubo, ...this.marchRes, tcV, tdV, depthView, this.shadowView, this.terrView, blueNoiseView()]);
-    this.gResolve = [0, 1].map((p) => bindGroup(this.pResolve, 0, [viewUbo, this.ubo, tcV, tdV, this.outViews[1 - p], this.outDViews[1 - p], lin, this.outViews[p], this.outDViews[p]]));
+    this.gResolve = [0, 1].map((p) => bindGroup(this.pResolve, 0, [viewUbo, this.ubo, tcV, tdV, this.outViews[1 - p], this.outDViews[1 - p], lin, this.outViews[p], this.outDViews[p], this.domeView]));
     this.reset = true;
   }
 
@@ -1476,12 +1490,12 @@ class Clouds {
     if (this.terrOn) { const ta = this.terrArea; u[44] = ta[0]; u[45] = ta[1]; u[46] = ta[2]; u[47] = 1; } else u[47] = 0;
     // The panorama and the shadow map are refreshed a quarter at a time, so each texel every fourth frame (the layer
     // drifts by 2 m in that time, the map's texels are 100 m): all at once after a reset, a jump of the sun (over
-    // about 0.4 degrees) or when the shadow comes back on. The shadow map is built row by row around a centre held for
-    // the four frames, and copied over the one in use on the last of them, so the lighting always samples a whole map
-    // around the centre it was built for.
-    const ps = this._fullSun, shadowOn = strength > 0;
-    const full = refreshDome || !this._hasFullSun || ps[0] * sunDir[0] + ps[1] * sunDir[1] + ps[2] * sunDir[2] < 0.99998 || (shadowOn && !this.shadowOn);
-    if (full) { ps[0] = sunDir[0]; ps[1] = sunDir[1]; ps[2] = sunDir[2]; this._hasFullSun = true; }
+    // about 0.4 degrees in a frame) or when the shadow comes back on. The shadow map is built row by row around a centre
+    // held for the four frames, and copied over the one in use on the last of them, so the lighting always samples a
+    // whole map around the centre it was built for.
+    const ps = this._sunWas, shadowOn = strength > 0;
+    const full = refreshDome || ps[0] * sunDir[0] + ps[1] * sunDir[1] + ps[2] * sunDir[2] < 0.99998 || (shadowOn && !this.shadowOn);
+    ps[0] = sunDir[0]; ps[1] = sunDir[1]; ps[2] = sunDir[2];
     this.quarter = full ? 3 : (this.quarter + 1) & 3;
     this.fullRefresh = full;
     if (full || this.quarter === 0) { this._shBuild[0] = sx; this._shBuild[1] = sz; }

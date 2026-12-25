@@ -4,7 +4,8 @@
 import { gpu, shader, renderPipeline, vertexBuffer, indexBuffer, uniformBuffer, buffer } from '../../gpu/device.js';
 import { WGSL_WET, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, WGSL_PUDDLES, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN } from '../../render/common.js';
 import { TERRAIN, WGSL_FIELDS, WGSL_TEX_BIL } from './terraingen.js';
-import { MAT, MAT_LOD_SHIFT } from '../../render/textures.js';
+import { MAT, wildAt, MAT_LOD_SHIFT } from '../../render/textures.js';
+import { inPieces } from '../../core/pieces.js';
 import { aabbInFrustum, clamp, smoothstep } from '../../core/math.js';
 
 const NODE_FLOATS = 4;
@@ -189,7 +190,9 @@ fn fieldLine(x: f32, period: f32, w: f32, fw: f32) -> f32 {
   // soft beds weather back into ledges that hold scree, grass and snow; hard beds stand as walls
   let steep = smoothstep(0.1, 0.3, slope);
   let slopeE0 = slope + (m60.r - 0.5) * 0.12;
-  let wRockPre0 = smoothstep(0.25, 0.42, slopeE0 + alpine * 0.15);
+  // (rock stands out of the wild slopes; the banks dug and heaped up for the circuit are earth under turf)
+  let wall = alpine * 0.15 - 0.22 * (1.0 - smoothstep(40.0, 110.0, beyond));
+  let wRockPre0 = smoothstep(0.25, 0.42, slopeE0 + wall);
   let wScreeBase = sat(smoothstep(0.05, 0.3, talus) + (1.0 - turf) * smoothstep(0.06, 0.18, slope) * (0.4 + 0.6 * m60.g));
   ${env.lake ? `let lowBank = smoothstep(120.0, 200.0, beyond) * (1.0 - smoothstep(50.0, 230.0, alt - ${(env.lake.level || 0).toFixed(2)}));` : 'let lowBank = 0.0;'}
   var hard = 0.5;
@@ -197,6 +200,7 @@ fn fieldLine(x: f32, period: f32, w: f32, fw: f32) -> f32 {
   var runnel = 0.0;
   var joint = 0.0;
   var parting = 0.0;
+  var seam = 0.0;
   var st = vec4f(0.0);
   var slopeE = slopeE0;
   var wRock = 0.0;
@@ -230,6 +234,8 @@ fn fieldLine(x: f32, period: f32, w: f32, fw: f32) -> f32 {
     let aaB = fwidth(ub);
     partRes = 1.0 - smoothstep(0.12, 0.35, aaB);
       parting = mix(2.0 * wP, 1.0 - smoothstep(wP - aaB, wP + aaB, dI), partRes);
+    // (its recess for the relief, whose slope is read over two pixels: sides one pixel wide would come out as dashes)
+    seam = mix(2.0 * wP, 1.0 - smoothstep(0.0, wP + 4.0 * aaB, dI), partRes);
     // runnels and buttresses: noise stretched down the fall line, on whichever vertical plane the face looks along
     let an = abs(N.xz) + vec2f(1e-4);
     let gw = an * an / dot(an, an);
@@ -253,7 +259,7 @@ fn fieldLine(x: f32, period: f32, w: f32, fw: f32) -> f32 {
     joint = smoothstep(0.64, 0.91, jA.a * gw.x + jB.a * gw.y);
 
     slopeE = slope + ((hard - 0.5) * 0.15 + (gu.r - 0.5) * 0.12) * steep + (m60.r - 0.5) * 0.12;
-    wRock = smoothstep(0.25, 0.42, slopeE + alpine * 0.15);
+    wRock = smoothstep(0.25, 0.42, slopeE + wall);
     ${env.lake ? `wRock *= 1.0 - lowBank * 0.8;` : ''}
     wScree = wScreeBase * (1.0 - wRock);
   }
@@ -287,7 +293,7 @@ ${country ? `  let canopyN = fD * smoothstep(${(env.trees.reach - 25).toFixed(1)
   let wild = smoothstep(7.0, 24.0, beyond);
   // forest floor
   if (nearK > 0.0 && fD * wN > 0.004) {
-    var floorL = layWild(${MAT.FOREST_FLOOR}, p.xz / 2.9, gx / 2.9, gy / 2.9);
+    var floorL = ${wildAt('FOREST_FLOOR')};
     // last year's leaves have weathered to a grey brown, darkest where they lie damp, and moss, ivy and wood rush have
     // grown through them in patches a few metres across
     let herbs = smoothstep(0.4, 0.6, m9.g * 0.5 + m60.r * 0.3 + (1.0 - floorL.h) * 0.2);
@@ -315,7 +321,7 @@ ${country ? `  let canopyN = fD * smoothstep(${(env.trees.reach - 25).toFixed(1)
   var dirt = Lay(vec3f(0.0), 0.0, vec2f(0.0), 0.0, 0.0);
   if (wDirt > 0.0 ${country ? '|| plot > 0.0' : ''}) {
     dirt = layAvg(${MAT.DIRT});
-    if (nearK > 0.0) { dirt = layMix(dirt, layWild(${MAT.DIRT}, p.xz / 3.7, gx / 3.7, gy / 3.7), nearK); }
+    if (nearK > 0.0) { dirt = layMix(dirt, ${wildAt('DIRT')}, nearK); }
   }
   if (wDirt > 0.0) { ground = hblend(ground, dirt, wDirt); }
 ${country ? `  var tended = 0.0; var inField = 0.0; var rowRelief = 0.0;
@@ -381,7 +387,7 @@ ${country ? `  var tended = 0.0; var inField = 0.0; var rowRelief = 0.0;
     if (nearK > 0.0 && wRock > 0.002) {
       let aN = abs(N);
       let tw = aN / (aN.x + aN.y + aN.z);
-      let rs = 6.5;
+      let rs = 4.0;
       let rx = layWild(${MAT.ROCK}, p.zy / rs, sx.zy / rs, sy.zy / rs);
       let rz = layWild(${MAT.ROCK}, p.xy / rs, sx.xy / rs, sy.xy / rs);
       let ry = layWild(${MAT.ROCK}, p.xz / rs, gx / rs, gy / rs);
@@ -408,7 +414,7 @@ ${country ? `  var tended = 0.0; var inField = 0.0; var rowRelief = 0.0;
 
   // shoreline pebbles
   ${env.lake ? `if (shore > 0.0) {
-    let peb = layWild(${MAT.GRAVEL}, p.xz / 2.1, gx / 2.1, gy / 2.1);
+    let peb = ${wildAt('GRAVEL')};
     L = hblend(L, peb, shore * 0.95);
     // (wet up to the run-up of the lake's small waves and the water drawn up the gravel: a hand's breadth or two)
     let wet = smoothstep(0.25, 0.02, alt - ${(env.lake.level || 0).toFixed(2)});
@@ -425,7 +431,7 @@ ${country ? `  var tended = 0.0; var inField = 0.0; var rowRelief = 0.0;
   // snow last
   if (wSnow > 0.0) {
     var snow = layAvg(${MAT.SNOW});
-    if (nearK > 0.0 && wSnow > 0.002) { snow = layMix(snow, layWild(${MAT.SNOW}, p.xz / 4.1, gx / 4.1, gy / 4.1), nearK); }
+    if (nearK > 0.0 && wSnow > 0.002) { snow = layMix(snow, ${wildAt('SNOW')}, nearK); }
     L = hblend(L, snow, wSnow);
   }
   // paving: the pit apron of a surveyed circuit with its lines, and the paddocks, roads and promenades (grounds.js)
@@ -437,7 +443,7 @@ ${country ? `  var tended = 0.0; var inField = 0.0; var rowRelief = 0.0;
     let edge = pv.r + ((m9.g - 0.39) * 0.14 + (ground.h - 0.5) * 0.12) * (1.0 - pv.g);
     let paveW = smoothstep(0.5 - pw, 0.5 + pw, edge) * (1.0 - smoothstep(0.028, 0.036, slope + (m9.g - 0.39) * 0.012)) * (1.0 - apronW);
     if (max(apronW, paveW) > 0.0) {
-      var asp = layWild(${MAT.ASPHALT}, p.xz / 0.97, gx / 0.97, gy / 0.97);
+      var asp = ${wildAt('ASPHALT')};
       // service asphalt: greyer than the track, weathered in patches, relaid here and there, dusty along its edges
       let worn = 1.18 + 0.5 * (m9.r - 0.5) + 0.35 * (m60.r - 0.5) + 0.3 * (1.0 - smoothstep(0.5, 0.8, edge));
       asp.c *= mix(worn * vec3f(1.03, 1.0, 0.95), vec3f(1.0), apronW);
@@ -448,7 +454,7 @@ ${country ? `  var tended = 0.0; var inField = 0.0; var rowRelief = 0.0;
       asp.c = mix(asp.c, vec3f(0.7, 0.7, 0.68), apronW * share);` : ''}
       if (pv.g > 0.0) {
         // promenades: pale slabs in courses parallel to the stand, a darker band every few metres
-        var slab = layWild(${MAT.CONCRETE}, p.xz / 2.1, gx / 2.1, gy / 2.1);
+        var slab = ${wildAt('CONCRETE')};
         let across = fwidth(beyond);
         let joint = fieldLine(beyond, 1.2, 0.012, across);
         let band = fieldLine(beyond, 7.2, 0.3, across);
@@ -471,7 +477,7 @@ ${country ? `  var tended = 0.0; var inField = 0.0; var rowRelief = 0.0;
   let crownK = 1.0 - smoothstep(1.5, 4.0, fp);
   let jointK = 1.0 - smoothstep(3.0, 7.0, fp);
   let relief = rockK * ((hard - 0.5) * 4.8 + (gu.r - 0.5) * 24.0 * (0.46 + 1.33 * m60.g) - runnel * 6.0 - joint * 3.4 * jointK + (m9.a - 0.5) * 3.0 * fine4
-      - parting * 0.9 * partRes * jointK)
+      - seam * 0.9 * partRes * jointK)
     + wScree * (1.0 - wSnow) * (gu.r - 0.5) * 6.0
     + farForest * crown * ${CROWN_H} * crownK
     + inField * rowRelief * (1.0 - apronW)
@@ -515,16 +521,16 @@ class Terrain {
     this.tex = tex;
     this.gridN = profile(env).grid;
     this.r0 = 150;
-    this._buildMinMax();
   }
 
-  _buildMinMax() {
+  // The lowest and highest ground of every node, leaves first (a job: core/pieces.js)
+  *_buildMinMax() {
     const T = TERRAIN, cpu = this.tex.cpu;
     const L0 = T.farSize / T.leafSize;
     const k = T.farRes / L0;
     let mn = new Float32Array(L0 * L0).fill(Infinity), mx = new Float32Array(L0 * L0).fill(-Infinity);
     const fr = T.farRes, far = cpu.farH;
-    for (let z = 0; z < L0; z++) for (let x = 0; x < L0; x++) {
+    for (let z = 0; z < L0; z++, yield) for (let x = 0; x < L0; x++) {
       let a = Infinity, b = -Infinity;
       for (let dz = -1; dz <= k; dz++) {
         const tz = clamp(z * k + dz, 0, fr - 1);
@@ -538,7 +544,7 @@ class Terrain {
     const nr = T.nearRes, near = cpu.nearH;
     const per = nr / (T.nearSize / T.leafSize);                    // near texels per leaf
     const ox = Math.round((T.nearOrigin[0] - T.farOrigin[0]) / T.leafSize), oz = Math.round((T.nearOrigin[1] - T.farOrigin[1]) / T.leafSize);
-    for (let z = 0; z < nr; z++) {
+    for (let z = 0; z < nr; z++, yield) {
       const lz = oz + Math.floor(z / per);
       for (let x = 0; x < nr; x++) {
         const i = lz * L0 + ox + Math.floor(x / per), v = near[z * nr + x];
@@ -560,6 +566,7 @@ class Terrain {
   }
 
   async init() {
+    await inPieces(this._buildMinMax());
     // All grids are multiples of four. Each quadrant starts on an even
     // vertex, preserving both the morph and the alternating diagonal.
     const d = gpu.device, N = this.gridN >> 1;

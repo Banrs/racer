@@ -8,6 +8,7 @@
 //
 // --host: whichever bot is the room's host starts a race once every bot is in (otherwise a person hosts).
 import { pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
 import { NetClient } from '../src/net/client.js';
 import { circuitById } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
@@ -89,22 +90,6 @@ function startBot({ url, name, latency = 0, jitter = 0, host = null, log = () =>
   return bot;
 }
 
-function parse(argv) {
-  const o = { url: 'ws://localhost:8642/net', bots: 3, latency: [0, 30, 80], jitter: 5, host: false, circuit: 'arvenne', laps: 1 };
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i], v = () => { if (i + 1 >= argv.length) throw new Error(`missing value for ${a}`); return argv[++i]; };
-    if (a === '--url') o.url = v();
-    else if (a === '--bots') { o.bots = Number(v()); if (!Number.isInteger(o.bots) || o.bots < 1) throw new Error('invalid --bots'); }
-    else if (a === '--latency') o.latency = v().split(',').map(Number);
-    else if (a === '--jitter') { o.jitter = Number(v()); if (!Number.isFinite(o.jitter) || o.jitter < 0) throw new Error('invalid --jitter'); }
-    else if (a === '--host') o.host = true;
-    else if (a === '--circuit') o.circuit = v();
-    else if (a === '--laps') { o.laps = Number(v()); if (!Number.isInteger(o.laps) || o.laps < 1) throw new Error('invalid --laps'); }
-    else throw new Error('unknown option ' + a);
-  }
-  return o;
-}
-
 // A host that starts once `count` players are in the lobby.
 function autoHost(count, settings, laps) {
   let started = false;
@@ -119,11 +104,15 @@ function autoHost(count, settings, laps) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const o = parse(process.argv.slice(2));
+  const text = (value) => ({ type: 'string', default: value }), { values: o } = parseArgs({ options: {
+    url: text('ws://localhost:8642/net'), bots: text('3'), latency: text('0,30,80'), jitter: text('5'),
+    host: { type: 'boolean' }, circuit: text('arvenne'), laps: text('1'),
+  } });
+  const count = +o.bots, latency = o.latency.split(',').map(Number);
   const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
-  const host = o.host ? autoHost(o.bots, { circuit: o.circuit, grid: 20 }, o.laps) : null;
-  const bots = Array.from({ length: o.bots }, (_, i) => startBot({
-    url: o.url, name: `Bot ${i + 1}`, latency: o.latency[i % o.latency.length], jitter: o.jitter, host, log,
+  const host = o.host ? autoHost(count, { circuit: o.circuit, grid: 20 }, +o.laps) : null;
+  const bots = Array.from({ length: count }, (_, i) => startBot({
+    url: o.url, name: `Bot ${i + 1}`, latency: latency[i % latency.length], jitter: +o.jitter, host, log,
   }));
   const statusTimer = setInterval(() => {
     for (const b of bots) {

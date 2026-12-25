@@ -19,7 +19,7 @@ import { placeOf } from './shot.js';
 import { TEAMS, paintCar, tyreColor } from './teams.js';
 
 const HEIGHT = 1500;                    // where the room hangs (m): above every circuit, out of reach of every ray that meets land
-const EXPOSURE = 1 / 390;
+const EXPOSURE = 1 / 235;
 const NO_GLOW = new Float32Array(4);
 const SLIDE = 1.05, HASTE = 2;          // from one studio to the next (s), and how much faster when more steps wait
 const WAKE = [0.05, 0.22, 0.32, 0.5, 0.6], RISE = 0.5;       // when each panel comes up after the room is entered, and how long it takes (s)
@@ -51,6 +51,8 @@ class Studio {
     panels.mesh.indexCount = 0;
     return { drawables: [scene, this.app.cars], rt, signTex: this.signs, faces: null, exposure: EXPOSURE, day, blind };
   }
+  // The room with the way out, made before it is needed (leave)
+  wayOut() { return this._open(true); }
   _open(exit) { const key = exit ? 'exit' : 'show'; return (this.rooms ??= {})[key] ??= this._room(exit).catch((e) => { this.rooms[key] = null; throw e; }); }
 
   // Opens on a car (its id), or changes to it: dir -1 or 1 travels to it from the left or the right, 0 puts it there.
@@ -74,24 +76,25 @@ class Studio {
     else this.slide = { at: 0, dir, next: model, then: null, haste: 1 };
   }
   _enter(room) {
-    const { renderer: r, cars, fx, rainFx } = this.app;
+    const { renderer: r, cars, fx } = this.app;
     this.kept ??= { visible: cars.visible, blur: r.post.motionBlur, interior: cars.interior };
     this.woke = 0; this.slide = null; this.room = room;
     cars.visible = 1; cars.interior = -1; cars.cabinCar = 0;
-    fx?.clear(); rainFx.amount = 0;
+    fx?.clear();
     this._air();
     this.levels.fill(0); this._relight(true);
     r.setRoom(room);
     this.on = true;
   }
-  // No weather and no sun in here, whatever the circuit being built sets meanwhile
+  // No weather and no sun in here, whatever the last race left, a setting changed or the circuit being built sets meanwhile
   _air() {
-    const r = this.app.renderer;
+    const { renderer: r, rainFx, fx } = this.app;
+    rainFx.amount = rainFx.rate = 0; if (fx) fx.film = 0;
     r.lights.clearDynamic(); r.lights.level = 0;
     r.wetness = r.rain = r.rainRate = 0; r.fog[0] = 1e-7; r.flash[0] = 0;
     r.clouds.coverage = -1; r.clouds.cirrus = 0; r.clouds.genus = [0, 0, 0, 0]; r.clouds.overcast = 0;
     r.setMoonlit(false); r.sunDir[0] = 0; r.sunDir[1] = 1; r.sunDir[2] = 0; r.sunSin = 0.5; r.chaseTarget = null;
-    r.shadows.anchor = null; r.vol.setClock(0); r.profile = false;
+    r.shadows.anchor = null; r.vol.setClock(0); r.vol.setWeather(0); r.vol.clearShare = 1; r.vol.rainExt = 0; r.profile = false;
     r.post.motionBlur = this.kept.blur && !!(this.slide || this.film); r.post.whiteout = this.film?.flash ?? 0;
   }
   // The panels at this.levels: in the light on the car, in what its paint and the floor mirror
@@ -103,7 +106,7 @@ class Studio {
     room.rt.dimLamps((q) => levels[q - 1]);
     if (!all) this.app.renderer.atmo.relightRoom(room.faces);
   }
-  // Back to the circuit. The caller starts its race or its demo again, which sets every car, the light and the weather.
+  // Back to the circuit. The caller starts its race, which sets every car, the light and the weather.
   hide() {
     this.wanted = false; this.film = null; this.app.renderer.post.whiteout = 0;
     if (!this.on) return false;
@@ -114,6 +117,11 @@ class Studio {
     return true;
   }
 
+  // The room every car the game has fits into: the camera's one scale for all of them
+  _largest() {
+    const most = (key) => Math.max(...this.app.carModels.map((m) => m.dims[key] || 0));
+    return { length: most('length'), width: most('width'), height: most('height') };
+  }
   // Stands a model on the floor in its works livery, at rest: wheels down, wings at full attack, the running lamps on.
   _place(index) {
     const { cars, carModels } = this.app, m = this.car = carModels[index], rs = this.rs, team = TEAMS[0];
@@ -156,7 +164,7 @@ class Studio {
       side = (k < 1 ? k : k - 2) * s.dir;
       if (s.at >= 1) { this.slide = null; side = 0; if (s.then) this._go(s.then.model, s.then.dir); }
     }
-    C.update(dt, this.car.dims, r.width / r.height, still);
+    C.update(dt, this.fit ??= this._largest(), r.width / r.height, still);
     this.world.set(C.world); this.world[13] += HEIGHT;
     if (side) {
       // as far to the side as the room is wide where the camera stands

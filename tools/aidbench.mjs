@@ -1,180 +1,140 @@
 #!/usr/bin/env node
-// Driving-aid bench: how traction control and ABS behave on each car class, with no browser.
+// Driving-aid bench: how the aids behave on each car class at each level, on the flat test pad (skidpad.mjs), with no browser.
 //
-//   node tools/aidbench.mjs [--class f1|lmh|both] [--keys] [--circuit id]
+//   node tools/aidbench.mjs [--class f1|lmh|gt3] [--keys] [--speeds 40,60,80,100,130,160,200]
 //
-// Scenarios on a flat, straight piece of the circuit (and a constant-radius exit for the corner case):
-//   launch   from rest, full throttle (keys: launch control)            -> 0-100 / 0-200 km/h, wheelspin
-//   rollon   at 70 / 120 / 180 km/h in the gear reset() picks (gearForSpeed), lift 0.4 s then full throttle (turbo spool + motor ramp)
-//   exit     steady cornering at ~55 % of the grip, then full throttle with the key held -> rear slip, yaw excess
-//   brake    300 -> 100 km/h at full pedal                              -> distance, peak front/rear slip ratio / its peak
-// Columns: spin = time with a rear slip ratio over 1.25 x its peak (s); kMax = peak rear slip ratio / its peak;
-// cut = mean TC drive factor while on the throttle; aMax rear slip angle / its peak.
-import { circuitById, DEFAULT_CIRCUIT } from '../src/world/circuits/index.js';
-import { prepareCircuit } from '../src/world/track/surveyedroad.js';
-import { getTrack } from '../src/world/track/track.js';
+//   launch   from rest, full throttle                                          -> 0-100 / 0-200 km/h, wheelspin
+//   rollon   at 70 / 120 / 180 km/h, lift 0.4 s, then full throttle            -> speed won in 2 s (turbo and motor included)
+//   exit     a hairpin (30 m) and a long corner (95 m) held at 70 / 60 % of the grip, then full throttle -> slide, width used
+//   brake    300 -> 100 km/h at full pedal                                     -> distance, peak front / rear slip
+//   grip     at a held speed, the lateral g with the steering key held down, as a share of the best the car reaches without
+//            help over a sweep of fixed steering angles: under ~0.95 is understeer the aid makes, over 1 its other tools
+// spin: time with a rear slip ratio over 1.25 x its peak (s); kMax, aMax: the largest rear slip ratio and angle over their peaks;
+// cut: the share of the engine's torque the aids let through while on the throttle.
+import { parseArgs } from 'node:util';
+import { skidpad } from './skidpad.mjs';
 import { Race } from '../src/sim/race.js';
 import { slipLoadScale } from '../src/sim/tire.js';
 import { AID_PRESETS } from '../src/sim/aids.js';
 
-const HZ = 60, DT = 1 / HZ;
-const o = { cls: 'both', keys: false, circuit: DEFAULT_CIRCUIT };
-for (let i = 2; i < process.argv.length; i++) {
-  const a = process.argv[i];
-  const next = () => { if (i + 1 >= process.argv.length) throw new Error(`missing value for ${a}`); return process.argv[++i]; };
-  if (a === '--class') o.cls = next();
-  else if (a === '--keys') o.keys = true;
-  else if (a === '--circuit') o.circuit = next();
-  else throw new Error('unknown option ' + a);
-}
-await prepareCircuit(circuitById(o.circuit));
-const track = getTrack(o.circuit);
-
-// the straightest 700 m of the lap (start of it)
-function straightAt() {
-  let best = 0, bestK = Infinity;
-  for (let s = 0; s < track.length; s += 25) {
-    let k = 0; for (let x = 0; x < 700; x += 10) k += Math.abs(track.frame(s + x).k) + Math.abs(track.frame(s + x).grade || 0) * 0.02;
-    if (k < bestK) { bestK = k; best = s; }
-  }
-  return best;
-}
-const S0 = straightAt();
-
-function makeRace(cls, assists) {
-  const race = new Race({ track, carCount: 1, playerSlot: 0, models: [{ class: cls }], assists: { ...assists, autoGears: true, autoBoost: true } });
-  for (let i = 0; i < 40 * HZ && race.phase !== 'racing'; i++) { race.step(DT, { steer: 0, throttle: 0, brake: 0 }); race.clearEvents(); }
-  race.player.boostEnergy = 1;
-  return race;
-}
-
-// A wheel's peaks scale with its surface and load, as the aids' targets do (aids.js).
-const peakScale = (car, w) => w.slipScale * slipLoadScale(car.tire, w.load);
-
-function sample(car, acc) {
-  const p = car.p, W = car.wheels;
-  let kr = 0, ar = 0;
-  for (let i = 2; i < 4; i++) {
-    const w = W[i]; if (!w.onGround) continue;
-    const sc = peakScale(car, w);
-    kr = Math.max(kr, (w.slipRatio || 0) / (p.tire.peakSlipRatio * sc));
-    ar = Math.max(ar, Math.abs(w.slipAngle || 0) / (p.tire.peakSlipAngle * sc));
-  }
-  acc.kMax = Math.max(acc.kMax || 0, kr); acc.aMax = Math.max(acc.aMax || 0, ar);
-  if (kr > 1.25) acc.spin = (acc.spin || 0) + DT;
-  if (car.throttle > 0.05) { acc.cutN = (acc.cutN || 0) + 1; acc.cut = (acc.cut || 0) + car.tcF * car.scCut; }
-}
-const fin = (acc) => ({ ...acc, cut: acc.cutN ? +(acc.cut / acc.cutN).toFixed(2) : 1, cutN: undefined });
+const { values: opt } = parseArgs({ options: {
+  class: { type: 'string', multiple: true, default: ['f1', 'lmh', 'gt3'] }, keys: { type: 'boolean', default: false },
+  speeds: { type: 'string', default: '40,60,80,100,130,160,200' },
+} });
+const DT = 1 / 60, S0 = 100, STRAIGHT = 800;                      // (S0: on the first straight, clear of the grid)
+const HAIRPIN = [30, 0.7], LONG = [95, 0.6];                     // radius, share of the grip
+const COAST = { steer: 0, throttle: 0, brake: 0 };
 const r2 = (x) => (x === undefined ? '-' : (+x).toFixed(2));
 
-function launch(cls, A) {
-  const race = makeRace(cls, A), car = race.player;
-  car.reset(S0, 0, 0);
-  const acc = {};
-  let t = 0, t100, t200;
-  while (t < 12 && !(t200)) {
-    race.step(DT, { steer: 0, throttle: 1, brake: 0, keyboardSteer: o.keys }); race.clearEvents(); t += DT;
-    sample(car, acc);
-    const v = car.speed * 3.6;
-    if (!t100 && v >= 100) t100 = t;
-    if (!t200 && v >= 200) t200 = t;
-  }
-  return { ...fin(acc), t100, t200 };
+// One car on a pad with corners of radius R, racing, at (s, d) and v m/s.
+function carOn(R, cls, assists, autoBoost, s, d, v) {
+  const race = new Race({ track: skidpad(R, STRAIGHT), carCount: 1, playerSlot: 0, models: [{ class: cls }], assists: { ...assists, autoGears: true, autoBoost } });
+  while (race.phase !== 'racing') { race.step(DT, COAST); race.clearEvents(); }
+  const car = race.player;
+  car.boostEnergy = 1;
+  car.reset(s, d, v);
+  // steps for `seconds`, or until `input`, called with the time before every step, returns nothing
+  const drive = (seconds, input, after = () => {}) => {
+    for (let t = 0; t < seconds; t += DT) {
+      const controls = input(t);
+      if (!controls) return;
+      race.step(DT, { ...COAST, keyboardSteer: opt.keys, ...controls });
+      race.clearEvents();
+      after(t + DT);
+    }
+  };
+  return { car, drive };
 }
 
-function rollon(cls, A, kmh) {
-  const race = makeRace(cls, A), car = race.player;
-  car.reset(S0, 0, kmh / 3.6);
-  // settle at speed (cruise throttle), lift, then full
-  let t = 0; const acc = {};
-  for (; t < 1.5; t += DT) { const thr = car.speed * 3.6 < kmh ? 0.6 : 0.2; race.step(DT, { steer: 0, throttle: thr, brake: 0, keyboardSteer: o.keys }); race.clearEvents(); }
-  for (let k = 0; k < 0.4 * HZ; k++) { race.step(DT, { steer: 0, throttle: 0, brake: 0, keyboardSteer: o.keys }); race.clearEvents(); }
-  const v0 = car.speed;
-  for (t = 0; t < 2; t += DT) { race.step(DT, { steer: 0, throttle: 1, brake: 0, keyboardSteer: o.keys }); race.clearEvents(); sample(car, acc); }
-  return { ...fin(acc), dv: (car.speed - v0) * 3.6, gear: car.gear };
+// A wheel's slip over the peaks of its tyre, which scale with its surface and load, as the aids' targets do (aids.js).
+function slipShare(car, w) {
+  const { tire } = car.p, scale = w.slipScale * slipLoadScale(car.tire, w.load);
+  return w.onGround ? [w.slipRatio / (tire.peakSlipRatio * scale), Math.abs(w.slipAngle) / (tire.peakSlipAngle * scale)] : [0, 0];
 }
+const slide = (car) => Math.abs(Math.atan2(car.vel[0] * car.right[0] + car.vel[2] * car.right[2], Math.max(car.speed, 1)));
 
-// Pure pursuit along the centreline (offset d): the driver's steering input is integrated on the path curvature error,
-// so every steering level is asked for the same path.
-function follower(car, track, d) {
-  let st = 0;
-  return (dt) => {
-    const u = Math.max(car.speed, 3), look = Math.max(10, 0.45 * u);
-    const tgt = track.toWorld(car.s + look, d);
-    const dx = tgt[0] - car.pos[0], dz = tgt[2] - car.pos[2], D2 = dx * dx + dz * dz;
-    const lat = dx * car.right[0] + dz * car.right[2];
-    const kCmd = 2 * lat / D2, kAct = -car.angVelB[1] / u;              // + right
-    st = Math.max(-1, Math.min(1, st + 6 * (kCmd - kAct) * car.p.wheelbase / Math.tan(car.p.steerLock) * dt * 8));
-    return st;
+// What the rear wheels do under power: a function to call after every step, and its summary.
+function rearWatch(car) {
+  let kMax = 0, aMax = 0, spin = 0, cut = 0, n = 0;
+  return {
+    step() {
+      const [k, a] = [2, 3].map((i) => slipShare(car, car.wheels[i])).reduce((x, y) => x.map((v, j) => Math.max(v, y[j])));
+      kMax = Math.max(kMax, k); aMax = Math.max(aMax, a);
+      if (k > 1.25) spin += DT;
+      if (car.throttle > 0.05) { n++; cut += car.tcF * car.scCut; }
+    },
+    text: () => `spin ${r2(spin)} kMax ${r2(kMax)} aMax ${r2(aMax)} cut ${r2(n ? cut / n : 1)}`,
   };
 }
-function apexSpeed(car, R, frac) { let v = 20; for (let i = 0; i < 30; i++) v = Math.sqrt(frac * car._latGrip(v) * R); return v; }
 
-function exit(cls, A, sApex, R, frac, hold = 0.6) {
-  const race = makeRace(cls, A), car = race.player;
-  const v = apexSpeed(car, R, frac);
-  car.reset(sApex - 40, 0, v);
-  car.gear = Math.max(1, car.gear);
-  const steer = follower(car, track, 0);
-  const acc = {}; let t;
-  for (t = 0; t < hold; t += DT) { const thr = car.speed < v ? 0.45 : 0.1; race.step(DT, { steer: steer(DT), throttle: thr, brake: 0 }); race.clearEvents(); }
-  const v0 = car.speed; let slideMax = 0, dMax = 0;
-  for (t = 0; t < 2; t += DT) {
-    race.step(DT, { steer: steer(DT), throttle: 1, brake: 0 }); race.clearEvents(); sample(car, acc);
-    const vbx = car.vel[0] * car.right[0] + car.vel[2] * car.right[2];
-    slideMax = Math.max(slideMax, Math.abs(Math.atan2(vbx, Math.max(car.speed, 1))) * 57.3);
-    dMax = Math.max(dMax, Math.abs(car.d));
-  }
-  return { ...fin(acc), v: v * 3.6, dv: (car.speed - v0) * 3.6, slideMax, dMax };
+function launch(cls, A) {
+  const { car, drive } = carOn(60, cls, A, true, S0, 0, 0), rear = rearWatch(car), at = {};
+  drive(12, () => !at[200] && { throttle: 1 }, (t) => { rear.step(); for (const v of [100, 200]) if (car.speed * 3.6 >= v) at[v] ??= t; });
+  return `0-100 ${r2(at[100])} 0-200 ${r2(at[200])}  ${rear.text()}`;
 }
-
+function rollon(cls, A, kmh) {
+  const { car, drive } = carOn(60, cls, A, true, S0, 0, kmh / 3.6), rear = rearWatch(car);
+  drive(1.5, () => ({ throttle: car.speed * 3.6 < kmh ? 0.6 : 0.2 }));
+  drive(0.4, () => COAST);
+  const v0 = car.speed;
+  drive(2, () => ({ throttle: 1 }), rear.step);
+  return `+${r2((car.speed - v0) * 3.6)} km/h in gear ${car.gear}  ${rear.text()}`;
+}
+function exit(cls, A, [R, share]) {
+  const track = skidpad(R, STRAIGHT), apex = STRAIGHT + R * Math.PI / 3;
+  const { car, drive } = carOn(R, cls, A, true, apex - 40, 0, 20);
+  let v = 20, st = 0, slideMax = 0, dMax = 0;
+  for (let i = 0; i < 30; i++) v = Math.sqrt(share * car._latGrip(v) * R);
+  car.reset(apex - 40, 0, v);
+  // Pure pursuit along the centreline, the error of the path's curvature integrated: every level is asked for the same path.
+  const steer = () => {
+    const u = Math.max(car.speed, 3), to = track.toWorld(car.s + Math.max(10, 0.45 * u), 0), dx = to[0] - car.pos[0], dz = to[2] - car.pos[2];
+    const want = 2 * (dx * car.right[0] + dz * car.right[2]) / (dx * dx + dz * dz), is = -car.angVelB[1] / u;       // + right
+    return st = Math.max(-1, Math.min(1, st + 48 * DT * (want - is) * car.p.wheelbase / Math.tan(car.p.steerLock)));
+  };
+  drive(0.6, () => ({ steer: steer(), throttle: car.speed < v ? 0.45 : 0.1, keyboardSteer: false }));
+  const v0 = car.speed, rear = rearWatch(car);
+  drive(2, () => ({ steer: steer(), throttle: 1, keyboardSteer: false }), () => { rear.step(); slideMax = Math.max(slideMax, slide(car)); dMax = Math.max(dMax, Math.abs(car.d)); });
+  return `${r2(v * 3.6)} km/h +${r2((car.speed - v0) * 3.6)}  slide ${r2(slideMax * 57.3)} deg |d| ${r2(dMax)} m  ${rear.text()}`;
+}
 function brake(cls, A) {
-  const race = makeRace(cls, A), car = race.player;
-  car.reset(S0, 0, 300 / 3.6);
-  car.gear = car.p.gears.length;
-  const acc = {}; let x = 0, kF = 0, kR = 0;
-  for (let t = 0; t < 8 && car.speed > 100 / 3.6; t += DT) {
-    race.step(DT, { steer: 0, throttle: 0, brake: 1, keyboardSteer: o.keys }); race.clearEvents();
+  const { car, drive } = carOn(60, cls, A, true, S0, 0, 300 / 3.6), k = [0, 0];
+  let x = 0;
+  drive(8, () => car.speed > 100 / 3.6 && { brake: 1 }, () => {
     x += car.speed * DT;
-    car.wheels.forEach((w, i) => {
-      if (!w.onGround) return;
-      const k = -(w.slipRatio || 0) / (car.p.tire.peakSlipRatio * peakScale(car, w));
-      if (i < 2) kF = Math.max(kF, k); else kR = Math.max(kR, k);
-    });
-  }
-  return { x, kF, kR };
+    car.wheels.forEach((w, i) => { k[i >> 1] = Math.max(k[i >> 1], -slipShare(car, w)[0]); });
+  });
+  return `${r2(x)} m  kF ${r2(k[0])} kR ${r2(k[1])}`;
 }
 
-function findCorners() {
-  if (o.circuit === 'arvenne') return [[2970, 30, 0.7], [4080, 95, 0.6]];   // (Arvenne: the hairpin, and the long right)
-  const picks = [];
-  for (const [sMin, rMax, frac] of [[200, 60, 0.7], [200, 150, 0.6]]) {
-    let bestS = -1, bestK = 0;
-    for (let s = sMin; s < track.length - 200; s += 20) {
-      const k = Math.abs(track.frame(s).k);
-      if (k > 1 / rMax && k > bestK && !picks.some(([ps]) => Math.abs(ps - s) < 400)) { bestK = k; bestS = s; }
-    }
-    if (bestS >= 0) picks.push([bestS, Math.round(1 / bestK), frac]);
-  }
-  return picks;
+// The steady lateral g with the steering at `st` (+ right) at a held speed, or 0 if the car spun or left the asphalt.
+function lateral(cls, A, kmh, st, keyboardSteer) {
+  const v = kmh / 3.6, seconds = Math.min(2.2, Math.max(1.4, 120 / v / 2.2)), { car, drive } = carOn(60, cls, A, false, S0, 40, v);
+  let sum = 0, n = 0, lost = false;
+  drive(seconds, () => {
+    const over = car.speed - v;
+    return !lost && { steer: st, throttle: over < 0 ? Math.min(1, 0.35 - over * 0.4) : 0.2, brake: over > 1.5 ? Math.min(1, over * 0.08) : 0, keyboardSteer };
+  }, (t) => {
+    lost ||= car.offTrack || Math.abs(car.d) > 52 || slide(car) > 0.3;
+    if (t > seconds * 0.6) { sum += Math.abs(car.angVelB[1]) * car.speed; n++; }
+  });
+  return lost || Math.abs(car.speed - v) > 0.12 * v ? 0 : sum / n / 9.81;
 }
-const EXITS = findCorners();
-const classes = o.cls === 'both' ? ['lmh', 'f1'] : [o.cls];
-console.log(`straight at s=${S0.toFixed(0)} on ${o.circuit}, keys=${o.keys}`);
-for (const cls of classes) {
+function grip(cls, kmh) {
+  let best = 0;
+  for (let st = 0.06; st <= 1.0001; st += 0.06) best = Math.max(best, lateral(cls, { ...AID_PRESETS.full, steerHelp: 0, sc: 0 }, kmh, st, false));
+  const share = (A) => { const g = lateral(cls, A, kmh, 1, true); return g ? (g / best).toFixed(3) : 'spin'; };
+  return `${r2(best)} g  medium ${share(AID_PRESETS.medium)} full ${share(AID_PRESETS.full)}`;
+}
+
+for (const cls of opt.class) {
   console.log(`\n=== ${cls}`);
   for (const [name, A] of Object.entries(AID_PRESETS)) {
-    const L = launch(cls, A);
-    console.log(`${name.padEnd(6)} launch  0-100 ${r2(L.t100)} 0-200 ${r2(L.t200)}  spin ${r2(L.spin || 0)} kMax ${r2(L.kMax)} cut ${L.cut}`);
-    for (const v of [70, 120, 180]) {
-      const R = rollon(cls, A, v);
-      console.log(`       rollon ${v} g${R.gear} dv2s ${r2(R.dv)}  spin ${r2(R.spin || 0)} kMax ${r2(R.kMax)} cut ${R.cut}`);
-    }
-    for (const [sA, R, f] of EXITS) {
-      const E = exit(cls, A, sA, R, f);
-      console.log(`       exit s${sA} ${r2(E.v)}km/h dv2s ${r2(E.dv)}  spin ${r2(E.spin || 0)} kMax ${r2(E.kMax)} aMax ${r2(E.aMax)} slide ${r2(E.slideMax)}deg |d| ${r2(E.dMax)} cut ${E.cut}`);
-    }
-    const B = brake(cls, A);
-    console.log(`       brake 300-100 ${r2(B.x)} m  kF ${r2(B.kF)} kR ${r2(B.kR)}`);
+    const line = (what, text) => console.log(`${name.padEnd(7)}${what.padEnd(12)}${text}`);
+    line('launch', launch(cls, A));
+    for (const v of [70, 120, 180]) line(`rollon ${v}`, rollon(cls, A, v));
+    for (const corner of [HAIRPIN, LONG]) line(`exit R${corner[0]}`, exit(cls, A, corner));
+    line('brake', brake(cls, A));
   }
+  for (const kmh of opt.speeds.split(',').map(Number)) console.log(`${'grip'.padEnd(7)}${String(kmh).padStart(3)} km/h    ${grip(cls, kmh)}`);
 }

@@ -13,6 +13,8 @@ import { assistsOf, circuitOf, conditionsText, lapsText, minutesText, MENU_CARS,
 const roundLength = (r) => (r.duration ? minutesText(r.duration) : lapsText(circuitOf(r.circuit).laps));
 const roundLine = (r) => circuitOf(r.circuit).name + ' · ' + roundLength(r) + ' · ' + conditionsText(r.timeOfDay, r.weather);
 const carName = (id) => MENU_CARS.find((c) => c.id === id)?.name || 'Your car';
+// The car a season is driven in: the one it began with, or the first of the list if that one has left the game.
+const seasonCar = (s) => (MENU_CARS.some((c) => c.id === s.car) ? s.car : MENU_CARS[0].id);
 const count = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
 const card = (...kids) => { const n = el('div', 'ag-card'); n.append(...kids); return n; };
 // one table row: a place or mark, a name, a figure
@@ -28,7 +30,7 @@ function createCareer({ settings, setSetting, call, menu, back }) {
     const s = loadSeason(), r = s && nextRound(s);
     if (!r) return;
     if (r.circuit !== settings.circuit) setSetting('circuit', r.circuit);       // (its world loads; the race starts when it is up)
-    launch({ season: { index: r.index, name: r.name, rounds: CALENDAR.length, qualified: r.qualified }, car: s.car, difficulty: s.difficulty, cars: s.cars, playerSlot: r.playerSlot, grid: r.playerSlot + 1,
+    launch({ season: { index: r.index, name: r.name, rounds: CALENDAR.length, qualified: r.qualified }, car: seasonCar(s), difficulty: s.difficulty, cars: s.cars, playerSlot: r.playerSlot, grid: r.playerSlot + 1,
       order: r.order, seed: r.seed, weather: r.weather, timeOfDay: r.timeOfDay, duration: r.duration, field: 'same' });
   }
   // the round's qualifying: one flying lap alone, in the dry, in the round's light
@@ -36,7 +38,7 @@ function createCareer({ settings, setSetting, call, menu, back }) {
     const s = loadSeason(), r = s && nextRound(s);
     if (!r) return;
     if (r.circuit !== settings.circuit) setSetting('circuit', r.circuit);
-    launch({ season: { index: r.index, name: r.name, rounds: CALENDAR.length }, hotlap: true, qualify: { rivals: r.rivals }, car: s.car, difficulty: s.difficulty, seed: r.seed, weather: 'clear', timeOfDay: r.timeOfDay });
+    launch({ season: { index: r.index, name: r.name, rounds: CALENDAR.length }, hotlap: true, qualify: { rivals: r.rivals }, car: seasonCar(s), difficulty: s.difficulty, seed: r.seed, weather: 'clear', timeOfDay: r.timeOfDay });
   }
   function begin() {
     saveSeason(newSeason({ car: settings.car, difficulty: settings.difficulty, cars: settings.gridSize }));
@@ -92,7 +94,7 @@ function createCareer({ settings, setSetting, call, menu, back }) {
     const quali = { label: r.qualified ? 'Qualify again' : 'Qualify for round ' + n, primary: !r.qualified, run: qualify,
       hint: r.qualified ? 'This lap replaces your previous time.' : 'One dry flying lap sets your grid slot. No rewinds.' };
     const race = { label: 'Race round ' + n, primary: r.qualified, run: raceRound,
-      hint: (r.qualified ? 'Qualified P' + (r.playerSlot + 1) : 'Start last at P' + s.cars) + ' of ' + s.cars + ' · ' + carName(s.car) };
+      hint: (r.qualified ? 'Qualified P' + (r.playerSlot + 1) : 'Start last at P' + s.cars) + ' of ' + s.cars + ' · ' + carName(seasonCar(s)) };
     return [
       { node: () => card(el('h3', '', r.name), el('p', '', roundLine(r))) },
       ...(r.qualified ? [race, quali] : [quali, race]), rivalsRow,

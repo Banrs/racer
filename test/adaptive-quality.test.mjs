@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { AutoQuality, configureScale, sceneScale, scaleMax, outputRatio } from '../src/render/quality.js';
+import { AutoQuality, configureScale, sceneScale, outputRatio } from '../src/render/quality.js';
 
-function setup({ hz = 60, target = 60, scale = 1, tier = 'high', phone = false, aa = 'fsr' } = {}) {
-  const app = { autoTier: tier, refreshHz: hz, renderer: { post: { aa } },
+function setup({ hz = 60, target = 60, scale = 1, tier = 'high', phone = false } = {}) {
+  const app = { autoTier: tier, refreshHz: hz,
     ui: { settings: { quality: 'auto', renderScale: scale, autoFps: target } } };
   configureScale(app);
   const governor = new AutoQuality();
@@ -13,7 +13,7 @@ function setup({ hz = 60, target = 60, scale = 1, tier = 'high', phone = false, 
   let time = 0;
   function frame(ms, busy, stamp = 0) {
     time += ms / 1000;
-    if (governor.update(app, ms / 1000, busy / 1000, stamp / 1000, scaleMax(app, 1920, 1080), phone)) {
+    if (governor.update(app, ms / 1000, busy / 1000, stamp / 1000, phone)) {
       events.push([time, app.autoTier, current()]);
     }
   }
@@ -51,6 +51,16 @@ test('Auto trades expensive lighting before falling to half resolution and resto
   q.run(1800, 1000 / 60, 4);
   assert.equal(q.app.autoTier, 'high');
   assert.equal(q.current(), 1);
+});
+
+test('Auto stops climbing back into a resolution that the next stretch of road takes away again', () => {
+  // ten seconds of open track (9 ms a frame at full resolution) between ten of woods (19 ms)
+  const q = setup();
+  for (let t = 0; t < 400;) {
+    const work = (t % 20 < 10 ? 19 : 9) * (0.27 + 0.73 * q.current() ** 2), ms = Math.max(1000 / 60, work);
+    q.frame(ms, work, work); t += ms / 1000;
+  }
+  assert.ok(q.events.filter(([t]) => t > 100).length <= 2, q.events.length + ' changes');
 });
 
 test('The target follows slower displays and the display option reacts above 60 Hz', () => {

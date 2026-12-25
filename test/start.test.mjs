@@ -9,7 +9,14 @@ const track = await course(DEFAULT_CIRCUIT);
 const CARS = 12;
 const field = (cls, opts) => new Race({ track, carCount: CARS, playerSlot: -1, models: Array(CARS).fill({ class: cls }), ...opts });
 const run = (race, seconds) => { for (let f = 0; f < seconds * 60; f++) { race.step(1 / 60, null); race.clearEvents(); } };
-const sound = (race) => race.cars.every((c) => c.pos.every(Number.isFinite) && Number.isFinite(c.speed));
+// The field is away: racing, every car at speed, within `seconds`. `each` sees every frame.
+const awayWithin = (race, seconds, each) => {
+  for (let f = 0; f < seconds * 60; f++) {
+    race.step(1 / 60, null); race.clearEvents(); each?.();
+    if (race.phase === 'racing' && race.cars.every((c) => c.speed > 15)) return;
+  }
+  assert.fail(`${race.phase} after ${seconds} s, at ${race.cars.map((c) => c.speed.toFixed(1))} m/s`);
+};
 
 test('the default start follows the class; an F1 field never takes a Le Mans start', () => {
   assert.equal(field('f1').start, 'standing');
@@ -29,10 +36,9 @@ for (const cls of ['f1', 'lmh', 'gt3']) {
       assert.equal(race.phase, start === 'standing' ? 'grid' : 'formation');
       if (start === 'formation') race.skipFormation();
       // (the grid's lights take up to 8 s; a rolling run-up about 20 s; a skipped formation lap lands on the grid or at the green)
-      run(race, 45);
-      assert.equal(race.phase, 'racing');
-      assert.ok(sound(race));
-      assert.ok(race.cars.every((c) => c.speed > 15), 'every car is at speed');
+      awayWithin(race, 45);
+      run(race, 3);
+      assert.ok(race.cars.every((c) => c.pos.every(Number.isFinite) && c.speed > 15), 'every car stays at speed');
     });
   }
 }
@@ -55,40 +61,22 @@ test('lmh: a formation lap ahead of a rolling start sets off just past the line 
   assert.equal(race.phase, 'formation');
 });
 
-test('lemans: the cars stand in echelon until their drivers are in, then all get away', () => {
+test('lemans: each door opens for its driver and is shut before the car moves; then all get away', () => {
   const race = field('lmh', { start: 'lemans' });
   assert.equal(race.phase, 'grid');
-  const at = race.cars.map((c) => [c.pos[0], c.pos[2]]);
-  let moved = false;                       // a car left its place before its driver's timetable ran out
-  for (let f = 0; f < 40 * 60; f++) {
-    race.step(1 / 60, null); race.clearEvents();
-    if (race.phase !== 'racing') continue;
-    race.cars.forEach((c, k) => { if (race.time < c.board.end - 0.02 && Math.hypot(c.pos[0] - at[k][0], c.pos[2] - at[k][1]) > 0.3) moved = true; });
-  }
-  assert.equal(race.phase, 'racing');
-  assert.ok(!moved, 'no car moves before its driver is in');
-  assert.ok(race.cars.every((c) => c.board.end > 4 && c.board.end < 11), 'boarding takes a few seconds');
-  assert.ok(sound(race));
-  assert.ok(race.cars.every((c) => c.speed > 15), 'every car is at speed');
-});
-
-test('lemans: each door opens as its driver arrives and is shut again before the car moves', () => {
-  const race = field('lmh', { start: 'lemans' });
   assert.ok(race.cars.every((c) => race.doorOpen(c) === 0), 'shut while the drivers wait');
-  const open = race.cars.map(() => 0), early = race.cars.map(() => 0), late = race.cars.map(() => 0);
-  for (let f = 0; f < 20 * 60; f++) {
-    race.step(1 / 60, null); race.clearEvents();
-    race.cars.forEach((c, k) => {
-      const d = race.doorOpen(c), b = c.board;
-      assert.ok(d >= 0 && d <= 1);
-      open[k] = Math.max(open[k], d);
-      if (race.phase === 'racing' && race.time < b.react + b.run - 0.3) early[k] = Math.max(early[k], d);
-      if (race.phase === 'racing' && race.time >= b.end) late[k] = Math.max(late[k], d);
-    });
-  }
+  const at = race.cars.map((c) => [c.pos[0], c.pos[2]]), open = race.cars.map(() => 0);
+  awayWithin(race, 40, () => race.cars.forEach((c, k) => {
+    const d = race.doorOpen(c), b = c.board;
+    assert.ok(d >= 0 && d <= 1);
+    open[k] = Math.max(open[k], d);
+    if (race.phase !== 'racing') return;
+    if (race.time < b.react + b.run - 0.3) assert.equal(d, 0, 'no door moves before its driver is there');
+    if (race.time < b.end - 0.02) assert.ok(Math.hypot(c.pos[0] - at[k][0], c.pos[2] - at[k][1]) <= 0.3, 'no car moves before its driver is in');
+    if (race.time >= b.end) assert.equal(d, 0, 'the door is shut when the car is free to go');
+  }));
   assert.ok(open.every((d) => d === 1), 'every door opens fully');
-  assert.ok(early.every((d) => d === 0), 'no door moves before its driver is there');
-  assert.ok(late.every((d) => d === 0), 'every door is shut when the car is free to go');
+  assert.ok(race.cars.every((c) => c.board.end > 4 && c.board.end < 11), 'boarding takes a few seconds');
   const rolling = field('lmh', { start: 'rolling' });
   assert.ok(rolling.cars.every((c) => rolling.doorOpen(c) === 0), 'no boarding outside a Le Mans start');
 });
@@ -98,13 +86,28 @@ const lemansSolo = () => new Race({ track, carCount: 4, playerSlot: 0, models: A
 
 test('lemans: a respawn while the driver is on foot is refused', () => {
   const race = lemansSolo(), pl = race.player;
-  for (let f = 0; f < 10 * 60 && race.phase !== 'racing'; f++) { race.step(1 / 60, null); race.clearEvents(); }
+  while (race.phase !== 'racing' && race.time < 10) run(race, 0.5);
   assert.equal(race.phase, 'racing');
   const state = pl.runner.state, pos = [...pl.pos];
   const done = race.respawnPlayer();
   assert.equal(pl.runner.state, state);
   assert.deepEqual([...pl.pos], pos, 'the car stays in its place');
   assert.equal(done, false);
+});
+
+test('lemans: a car handed to the AI while its driver climbs in waits for them, then drives off from where it stood', () => {
+  const race = lemansSolo(), pl = race.player, at = [pl.pos[0], pl.pos[2]];
+  let handed = false;
+  for (let f = 0; f < 60 * 60 && pl.runner?.state !== 'away'; f++) {
+    race.step(1 / 60, null); race.clearEvents();
+    if (!handed && pl.runner.state === 'enter') { pl.board.enter = 6; race.takeOver(pl); handed = true; }
+    assert.ok(Math.hypot(pl.pos[0] - at[0], pl.pos[2] - at[1]) < 0.3, 'the car stands until its driver is in');
+  }
+  assert.ok(handed && pl.runner.state === 'away');
+  race.step(1 / 60, null);
+  assert.ok(pl.speed < 1 && Math.hypot(pl.pos[0] - at[0], pl.pos[2] - at[1]) < 0.3, 'and is not put back on the road');
+  run(race, 8);
+  assert.ok(pl.speed > 15, `away at ${pl.speed.toFixed(1)} m/s`);
 });
 
 test('lemans: a jump start just before the lights go out ends the session with no green', () => {

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { Cars, cabinFromGlass } from '../src/render/cars.js';
+import { Cars } from '../src/render/cars.js';
 import { mirrorEye, mirrorFaces } from '../src/render/mirrors.js';
 import { Windscreen } from '../src/render/windscreen.js';
 import { RoadControls } from '../src/game/roadControls.js';
@@ -13,6 +13,7 @@ import { PKG } from '../src/world/cars/rb17/package.js';
 import { ghEvalAtSW, windscreenTrim } from '../src/world/cars/rb17/greenhouse.js';
 import { addDoorJournals } from '../src/world/cars/rb17/doors.js';
 import { CarMesh } from '../src/world/cars/rb17/cad.js';
+import { cabinFromGlass } from '../tools/bake/cabin.mjs';
 import { bindMotion } from '../tools/rb17/preview/motion.js';
 
 const car = buildRB17Car({ sections: ['greenhouse', 'suspension'] });
@@ -125,7 +126,7 @@ test('the side glass and door moulding follow the same hinge and leave the other
 
 test('the RB17 pane follows the two rendered wiper poses through manual operation and parking', () => {
   const cars = new Cars(car, 1), water = new Windscreen();
-  const cabin = cars._cabins[0] = cabinFromGlass(car);
+  const cabin = car.cabin = cabinFromGlass(car);
   assert.ok(cabin?.glass, 'driverEye locates the closed cabin');
   assert.equal(cars.glassOf(-1, water.frame), false);
   const frame = water.frame, u = water.u, rig = car.wiper;

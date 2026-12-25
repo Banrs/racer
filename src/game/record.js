@@ -15,10 +15,9 @@ import { saveTrace } from './trial.js';
 // ctx: { game, opts (the race as main.js startRace took it), circuit (its id), car, difficulty }
 function enterSession(r, ctx) {
   const o = ctx.opts, g = ctx.game;
-  if (o.net) return r;
   const profile = loadProfile(), season = o.season && loadSeason(), waiting = season && season.rounds.length === o.season.index;
   // (qualifying: the grid the lap earned is the round's; a lap run again replaces it)
-  if (waiting && r.qualifying) { if (setGrid(season, r.qualifying.grid)) saveSeason(season); }
+  if (waiting && r.qualifying) { setGrid(season, r.qualifying.grid); saveSeason(season); }
   // (the round is entered once: the season must still be waiting for it)
   else if (waiting) {
     // (a car still running when the session closed after the flag did not finish: not classified, so no points; a
@@ -48,10 +47,8 @@ class SessionRecord {
     if (this.entered) return this.entered;
     const r = this.ctx.game.results(), o = this.ctx.opts;
     r.round = o.season || null;
-    if (o.net) return r;
-    if (!r.final && !settle) { r.pending = true; return r; }
-    this.entered = enterSession(r, this.ctx);
-    return this.entered;
+    r.pending = !o.net && !r.final && !settle;
+    return o.net || r.pending ? r : (this.entered = enterSession(r, this.ctx));
   }
 
   // Puts the results up; then, called every frame, brings the page up to date twice a second until they are final.

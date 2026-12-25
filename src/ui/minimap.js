@@ -1,209 +1,99 @@
-// HUD minimap (full circuit and zoomed heading-up modes), corner call-out lookup, and intro circuit SVG.
-import { clamp } from '../core/math.js';
-import { outline } from './front.js';
+// The HUD's map: the whole circuit or the road ahead (the Track map setting), and the name of the corner the car is at.
+import { clamp, mod, wrapAngle } from '../core/math.js';
 
-const disc = (c, x, y, r, fill) => { c.fillStyle = fill; c.beginPath(); c.arc(x, y, r, 0, 6.2832); c.fill(); };
+const INK = 'rgba(245,242,236,.94)', NIGHT = 'rgba(7,10,18,.8)', CORAL = '#ff8655', ICE = '#9fd8ff';
 
-function createMinimap(canvas) {
-  const T = {};           // the circuit (main.js courseMap), with n points and its corners in order
-  const map = { sc: 1, ox: 0, oz: 0, px: 0, layer: null, ctx: null, fade: null, near: -1, ang: null, look: 300, tPrev: 0 };
-
-  function mapLayout() {
-    if (!map.ro) { map.ro = new ResizeObserver(() => { map.css = canvas.clientWidth; }); map.ro.observe(canvas); }
-    const css = map.css ??= canvas.clientWidth;
-    if (!css) return false;
-    const px = Math.round(css * Math.min(window.devicePixelRatio || 1, 3));
-    if (px === map.px) return true;
-    map.px = px; canvas.width = canvas.height = px;
-    map.ctx = canvas.getContext('2d');
-    // the zoomed map's rim fade (drawZoom)
-    const fade = map.fade = map.ctx.createRadialGradient(px / 2, px * 0.5, px * 0.36, px / 2, px * 0.5, px * 0.49);
-    fade.addColorStop(0, 'rgba(0,0,0,1)'); fade.addColorStop(1, 'rgba(0,0,0,0)');
-    const [x0, z0, x1, z1] = T.box, pad = px * 0.1, sc = Math.min((px - 2 * pad) / (x1 - x0), (px - 2 * pad) / (z1 - z0));
-    map.sc = sc; map.ox = (px - (x1 - x0) * sc) / 2 - x0 * sc; map.oz = (px - (z1 - z0) * sc) / 2 - z0 * sc;
-    const layer = map.layer || (map.layer = document.createElement('canvas'));
-    layer.width = layer.height = px;
-    const c = layer.getContext('2d'), P = T.points;
-    c.beginPath();
-    for (let i = 0; i < T.n; i++) { const x = P[2 * i] * sc + map.ox, y = P[2 * i + 1] * sc + map.oz; if (i) c.lineTo(x, y); else c.moveTo(x, y); }
-    c.closePath();
-    c.lineJoin = 'round';
-    c.strokeStyle = 'rgba(7,10,18,.62)'; c.lineWidth = px * 0.05; c.stroke();
-    c.strokeStyle = 'rgba(243,239,232,.92)'; c.lineWidth = Math.max(1.5, px * 0.017); c.stroke();
-    const tick = (idx, len, color, width) => {
-      const i = ((idx % T.n) + T.n) % T.n, j = (i + 1) % T.n;
-      const x = P[2 * i] * sc + map.ox, y = P[2 * i + 1] * sc + map.oz;
-      let dx = P[2 * j] - P[2 * i], dy = P[2 * j + 1] - P[2 * i + 1];
-      const d = Math.hypot(dx, dy) || 1; dx /= d; dy /= d;
-      c.beginPath(); c.moveTo(x - dy * len, y + dx * len); c.lineTo(x + dy * len, y - dx * len);
-      c.strokeStyle = color; c.lineWidth = width; c.stroke();
-    };
-    for (const sm of T.sectorMarks) if (sm % T.n !== 0) tick(sm, px * 0.035, 'rgba(159,216,255,.95)', Math.max(1.5, px * 0.012));
-    tick(0, px * 0.05, '#ff8a5b', Math.max(2, px * 0.02));
-    return true;
-  }
-
-  function drawMap(mm, st) {
-    if (!mapLayout()) return;
-    const c = map.ctx, px = map.px, cars = mm.cars, n = cars.length >> 1, me = mm.playerIndex, sc = map.sc;
-    c.clearRect(0, 0, px, px);
-    c.drawImage(map.layer, 0, 0);
-    const r = Math.max(2, px * 0.019);
-    // the other cars in their team colours, last place first so the leaders sit on top
-    for (let i = n - 1; i >= 0; i--) {
-      if (i === me) continue;
-      const x = cars[2 * i] * sc + map.ox, y = cars[2 * i + 1] * sc + map.oz;
-      disc(c, x, y, r * 1.4, 'rgba(11,13,20,.85)');
-      disc(c, x, y, r, st[i].color);
-    }
-    const x = cars[2 * me] * sc + map.ox, y = cars[2 * me + 1] * sc + map.oz;
-    disc(c, x, y, r * 3.1, 'rgba(255,138,91,.28)');
-    disc(c, x, y, r * 1.75, '#0b0d14');
-    disc(c, x, y, r * 1.3, '#ff8a5b');
-  }
-
-  // Centreline point nearest (x, z): a short search around the last answer (which also keeps to the right piece of
-  // road where two run side by side), the whole lap when that one is lost.
-  function nearIdx(x, z) {
-    const P = T.points, n = T.n;
-    let best = -1, bd = Infinity;
-    const scan = (from, count) => {
-      for (let k = 0; k < count; k++) { const i = ((from + k) % n + n) % n, dx = P[2 * i] - x, dz = P[2 * i + 1] - z, d = dx * dx + dz * dz; if (d < bd) { bd = d; best = i; } }
-    };
-    if (map.near >= 0) scan(map.near - 24, 49);
-    if (best < 0 || bd > 3600) scan(0, n);
-    map.near = best;
-    return best;
-  }
-
-  // Zoomed map: the road around the car, drawn heading-up with the car low in the frame so most of it is road
-  // still to come. It looks further ahead as the speed rises (about four and a half seconds of road, 180 to 420 m)
-  // and fades out at its rim.
-  function drawZoom(mm, st, speed, now) {
-    if (!mapLayout()) return;
-    const cars = mm.cars, me = mm.playerIndex, nc = cars.length >> 1;
-    const c = map.ctx, px = map.px, P = T.points, n = T.n;
-    const x0 = cars[2 * me], z0 = cars[2 * me + 1], i0 = nearIdx(x0, z0);
-    const dt = map.tPrev ? Math.min(0.25, (now - map.tPrev) / 1000) : 0;
-    map.tPrev = now;
-    // heading: the road's own direction here (steadier than the car's), eased so the map turns smoothly
-    const ia = ((i0 - 2) % n + n) % n, ib = (i0 + 3) % n;
-    const target = -Math.PI / 2 - Math.atan2(P[2 * ib + 1] - P[2 * ia + 1], P[2 * ib] - P[2 * ia]);
-    if (map.ang == null || !dt) map.ang = target;
-    else { let d = (target - map.ang) % 6.283185; if (d > Math.PI) d -= 6.283185; else if (d < -Math.PI) d += 6.283185; map.ang += d * (1 - Math.exp(-dt / 0.14)); }
-    const want = clamp(speed * 4.5, 180, 420);
-    map.look += (want - map.look) * (dt ? 1 - Math.exp(-dt / 0.9) : 1);
-    const cx = px / 2, cy = px * 0.72, sc = (cy - px * 0.08) / map.look, co = Math.cos(map.ang) * sc, si = Math.sin(map.ang) * sc;
-    const X = (x, z) => cx + (x - x0) * co - (z - z0) * si, Y = (x, z) => cy + (x - x0) * si + (z - z0) * co;
-    c.clearRect(0, 0, px, px);
-    // the road: from a little behind the car to well past the top of the frame
-    const perM = n / T.length, from = i0 - Math.ceil(map.look * 0.45 * perM), count = Math.min(n, Math.ceil(map.look * 2.1 * perM));
-    c.beginPath();
-    for (let k = 0; k <= count; k++) { const i = ((from + k) % n + n) % n, x = X(P[2 * i], P[2 * i + 1]), y = Y(P[2 * i], P[2 * i + 1]); if (k) c.lineTo(x, y); else c.moveTo(x, y); }
-    const road = Math.max(px * 0.068, 12 * sc);
-    c.lineJoin = c.lineCap = 'round';
-    c.strokeStyle = 'rgba(7,10,18,.8)'; c.lineWidth = road + px * 0.034; c.stroke();
-    c.strokeStyle = 'rgba(243,239,232,.94)'; c.lineWidth = road; c.stroke();
-    // the line and the sector marks, where they are in view
-    const tick = (idx, color) => {
-      const i = ((idx % n) + n) % n, d = ((i - from) % n + n) % n;
-      if (d > count) return;
-      const j = (i + 1) % n, x = X(P[2 * i], P[2 * i + 1]), y = Y(P[2 * i], P[2 * i + 1]);
-      let dx = X(P[2 * j], P[2 * j + 1]) - x, dy = Y(P[2 * j], P[2 * j + 1]) - y;
-      const len = Math.hypot(dx, dy) || 1, h = road * 0.5 + px * 0.03; dx /= len; dy /= len;
-      c.beginPath(); c.moveTo(x - dy * h, y + dx * h); c.lineTo(x + dy * h, y - dx * h);
-      c.strokeStyle = color; c.lineWidth = Math.max(2, px * 0.016); c.lineCap = 'butt'; c.stroke();
-    };
-    for (const sm of T.sectorMarks) if (sm % n !== 0) tick(sm, 'rgba(159,216,255,.95)');
-    tick(0, '#ff8a5b');
-    // the other cars in their team colours, last place first so the leaders sit on top
-    const r = Math.max(3, px * 0.03);
-    for (let i = nc - 1; i >= 0; i--) {
-      if (i === me) continue;
-      const x = X(cars[2 * i], cars[2 * i + 1]), y = Y(cars[2 * i], cars[2 * i + 1]);
-      if (x < -r || y < -r || x > px + r || y > px + r) continue;
-      disc(c, x, y, r * 1.38, 'rgba(11,13,20,.9)');
-      disc(c, x, y, r, st[i].color);
-    }
-    // fade the rim, so the road dissolves instead of being cut off
-    c.globalCompositeOperation = 'destination-in'; c.fillStyle = map.fade; c.fillRect(0, 0, px, px);
-    c.globalCompositeOperation = 'source-over';
-    // the player: an arrowhead pointing up the road
-    const a = px * 0.062;
-    c.beginPath(); c.moveTo(cx, cy - a * 1.25); c.lineTo(cx + a * 0.88, cy + a * 0.85); c.lineTo(cx, cy + a * 0.38); c.lineTo(cx - a * 0.88, cy + a * 0.85); c.closePath();
-    c.lineJoin = 'round'; c.strokeStyle = '#0b0d14'; c.lineWidth = Math.max(3, px * 0.03); c.stroke();
-    c.fillStyle = '#ff8a5b'; c.fill();
-  }
-
-  // Corner call-out: the name of the corner the player is approaching or in.
-  function cornerAt(x, z) {
-    const n = T.n, best = nearIdx(x, z);
-    const perM = n / T.length, ahead = 170 * perM, behind = 55 * perM;
-    for (const c of T.corners) {
-      const d = ((c.index - best) % n + n) % n;
-      if (d <= ahead || n - d <= behind) return c.name;
-    }
-    return '';
-  }
-
-  function trackSvg() {
-    // the loop sits between two margins wide enough for the corner names
-    const [x0, z0, x1, z1] = T.box, n = T.n, W = 470, padX = 120, pad = 14;
-    const sc = (W - 2 * padX) / Math.max(x1 - x0, 1), H = Math.round((z1 - z0) * sc + 2 * pad);
-    const { d, x: X, y: Y, step } = outline(T, sc, padX, pad, 420);
-    let cx = 0, cy = 0;
-    for (let i = 0; i < n; i += step) { cx += X(i); cy += Y(i); }
-    const cnt = Math.ceil(n / step); cx /= cnt; cy /= cnt;
-    let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Circuit map"><path d="' + d + '" fill="none" stroke="rgba(7,10,18,.6)" stroke-width="7" stroke-linejoin="round"/>'
-      + '<path d="' + d + '" fill="none" stroke="rgba(243,239,232,.92)" stroke-width="2" stroke-linejoin="round"/>'
-      + '<circle cx="' + X(0).toFixed(1) + '" cy="' + Y(0).toFixed(1) + '" r="3.6" fill="#ff8a5b"/>';
-    // corner names sit outside the loop on the side of their corner, nudged apart so they never stack
-    const seen = {}, sides = [[], []], ends = [], boxes = [];
-    const dot = (x, y) => '<circle cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="1.7" fill="#ffc39a"/>';
-    const label = (x, y, anchor, name) => {
-      const w = name.length * 5.4 + 4, x0 = anchor === 'start' ? x : anchor === 'end' ? x - w : x - w / 2;
-      boxes.push([x0, y - 9, x0 + w, y + 2]);
-      return '<text x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" text-anchor="' + anchor + '">' + name + '</text>';
-    };
-    for (const c of T.corners) {
-      if (seen[c.name]) continue;
-      seen[c.name] = 1;
-      const i = ((c.index % n) + n) % n, x = X(i), y = Y(i), name = String(c.name).replace(/[<>&]/g, '');
-      if (Math.abs(y - cy) > Math.abs(x - cx) * 1.6) ends.push({ x, y, name, up: y < cy });   // top or bottom of the loop
-      else sides[x > cx ? 1 : 0].push({ x, y, ty: y + 3, east: x > cx, name });
-    }
-    for (const side of sides) {
-      side.sort((a, b) => a.ty - b.ty);
-      for (let k = 1; k < side.length; k++) if (side[k].ty - side[k - 1].ty < 12) side[k].ty = side[k - 1].ty + 12;
-      for (const c of side) s += dot(c.x, c.y) + label(c.x + (c.east ? 9 : -9), c.ty, c.east ? 'start' : 'end', c.name);
-    }
-    // names at the loop's ends go beyond it, stepping further out while they would touch another name
-    for (const c of ends) {
-      const w = c.name.length * 5.4 + 4;
-      let ty = c.up ? c.y - 7 : c.y + 14;
-      for (let tries = 0; tries < 4; tries++) {
-        const hit = boxes.some((b) => c.x - w / 2 < b[2] && c.x + w / 2 > b[0] && ty - 9 < b[3] && ty + 2 > b[1]);
-        if (!hit) break;
-        ty += c.up ? -12 : 12;
-      }
-      s += dot(c.x, c.y) + label(c.x, ty, 'middle', c.name);
-    }
-    return s + '</svg>';
-  }
-
-  function setTrack(track) {
-    Object.assign(T, track, { n: track.points.length >> 1, corners: track.corners.toSorted((a, b) => a.index - b.index) });
-    map.px = 0; map.near = -1; map.ang = null;
-  }
-
-  function draw(mode, s, now) {
-    if (mode === 'full') drawMap(s.minimap, s.standings);
-    else drawZoom(s.minimap, s.standings, s.speed, now);
-  }
-  function reset() { map.near = -1; map.ang = null; }
-  function invalidate() { map.px = 0; }
-
-  return { track: T, setTrack, draw, cornerAt, trackSvg, reset, invalidate };
+// A canvas with as many pixels as the screen gives its box: fit() returns how many to a CSS pixel. The box is observed, for
+// reading it would lay the page out; it is 0 wide until the page has been.
+function sharpCanvas(canvas) {
+  let box = { width: 0, height: 0 };
+  new ResizeObserver(([e]) => { box = e.contentRect; }).observe(canvas);
+  return {
+    ctx: canvas.getContext('2d'),
+    fit() {
+      const k = Math.min(devicePixelRatio || 1, 3), w = Math.round(box.width * k), h = Math.round(box.height * k);
+      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+      return k;
+    },
+  };
 }
 
-export { createMinimap };
+function createMinimap(canvas) {
+  const { ctx: c, fit } = sharpCanvas(canvas);
+  let T = null, n = 0;                         // the circuit (main.js courseMap): n points at equal distances from the line
+  let turn = 0, look = 300, last = 0;          // the road ahead: how far the map is turned, and how many metres it shows
+
+  function draw(whole, s, now) {
+    fit();
+    const px = canvas.width;
+    if (!px) return;
+    const P = T.points, { cars, playerIndex: me } = s.minimap, dt = (now - last) / 1000, ease = (tau) => (dt > 0.5 ? 1 : 1 - Math.exp(-dt / tau));
+    const x = (i) => P[2 * mod(i, n)], z = (i) => P[2 * mod(i, n) + 1], here = Math.round(s.distance / T.length * n);
+    last = now;
+    // the direction of the road at the car: steadier than the car's own
+    const heading = Math.atan2(z(here + 3) - z(here - 2), x(here + 3) - x(here - 2));
+    // The view: the point (x0, z0) stands at (cx, cy), at sc pixels a metre. The road ahead points up, with the car low in
+    // the frame, and more of it is shown at speed: about four and a half seconds.
+    let x0, z0, cy, sc, from, count, road;
+    if (whole) {
+      const [l, t, r, b] = T.box;
+      x0 = (l + r) / 2; z0 = (t + b) / 2; cy = px / 2; sc = px * 0.8 / Math.max(r - l, b - t);
+      turn = 0; from = 0; count = n; road = px * 0.018;
+    } else {
+      x0 = cars[2 * me]; z0 = cars[2 * me + 1]; cy = px * 0.72;
+      turn += wrapAngle(-Math.PI / 2 - heading - turn) * ease(0.14);
+      look += (clamp(s.speed * 4.5, 180, 420) - look) * ease(0.9);
+      sc = px * 0.64 / look; from = here - Math.ceil(look * 0.45 * n / T.length); count = Math.min(n, Math.ceil(look * 2.1 * n / T.length));
+      road = Math.max(px * 0.068, 12 * sc);
+    }
+    const cx = px / 2, co = Math.cos(turn) * sc, si = Math.sin(turn) * sc;
+    const X = (wx, wz) => cx + (wx - x0) * co - (wz - z0) * si, Y = (wx, wz) => cy + (wx - x0) * si + (wz - z0) * co;
+    const line = (width, color) => { c.lineWidth = width; c.strokeStyle = color; c.stroke(); };
+    const disc = (dx, dy, r, color) => { c.beginPath(); c.arc(dx, dy, r, 0, 6.2832); c.fillStyle = color; c.fill(); };
+
+    c.clearRect(0, 0, px, px);
+    c.lineJoin = 'round'; c.lineCap = 'butt';
+    c.beginPath();
+    for (let k = 0, step = Math.ceil(count / 600); k <= count; k += step) c.lineTo(X(x(from + k), z(from + k)), Y(x(from + k), z(from + k)));
+    if (whole) c.closePath();
+    line(road + px * 0.034, NIGHT); line(road, INK);
+    // the sector marks and the line, across the road
+    for (const i of [...T.sectorMarks, 0]) {
+      if (mod(i - from, n) > count) continue;
+      const a = Math.atan2(z(i + 1) - z(i), x(i + 1) - x(i)) + turn, h = road / 2 + px * 0.03, dx = -Math.sin(a) * h, dy = Math.cos(a) * h, mx = X(x(i), z(i)), my = Y(x(i), z(i));
+      c.beginPath(); c.moveTo(mx - dx, my - dy); c.lineTo(mx + dx, my + dy);
+      line(Math.max(2, px * 0.016), i ? ICE : CORAL);
+    }
+    // the other cars in their teams' colours, the last first so that the leaders lie on top
+    const r = px * (whole ? 0.02 : 0.03);
+    for (let i = cars.length / 2 - 1; i >= 0; i--) {
+      const dx = X(cars[2 * i], cars[2 * i + 1]), dy = Y(cars[2 * i], cars[2 * i + 1]);
+      if (i === me || dx < -r || dy < -r || dx > px + r || dy > px + r) continue;
+      disc(dx, dy, r * 1.4, NIGHT);
+      disc(dx, dy, r, s.standings[i].color);
+    }
+    if (!whole) {                              // (the road dissolves at the rim)
+      const rim = c.createRadialGradient(cx, cx, px * 0.36, cx, cx, px * 0.49);
+      rim.addColorStop(0, '#000'); rim.addColorStop(1, '#0000');
+      c.globalCompositeOperation = 'destination-in'; c.fillStyle = rim; c.fillRect(0, 0, px, px);
+      c.globalCompositeOperation = 'source-over';
+    }
+    // the player: an arrowhead up the road
+    const a = px * (whole ? 0.045 : 0.062);
+    c.save();
+    c.translate(X(cars[2 * me], cars[2 * me + 1]), Y(cars[2 * me], cars[2 * me + 1])); c.rotate(heading + turn + Math.PI / 2);
+    c.beginPath(); c.moveTo(0, -a * 1.25); c.lineTo(a * 0.88, a * 0.85); c.lineTo(0, a * 0.38); c.lineTo(-a * 0.88, a * 0.85); c.closePath();
+    line(a / 2, '#0b0d14'); c.fillStyle = CORAL; c.fill();
+    c.restore();
+  }
+
+  // the corner at this distance round the lap: from 170 m before its middle to 55 m past it, or ''
+  function cornerAt(distance) {
+    const at = distance / T.length * n;
+    return T.corners.find((k) => { const ahead = mod(k.index - at, n) / n * T.length; return ahead < 170 || T.length - ahead < 55; })?.name ?? '';
+  }
+
+  return { setTrack(track) { T = { ...track, corners: track.corners.toSorted((a, b) => a.index - b.index) }; n = track.points.length / 2; }, draw, cornerAt };
+}
+
+export { sharpCanvas, createMinimap };

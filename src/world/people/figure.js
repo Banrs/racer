@@ -6,7 +6,7 @@
 // with (`flex`: shoulder, elbow, hip, knee) and on which side of the body (`side`: -1 left .. 1 right); the pose gives how
 // far each joint is bent (rig.js), and the vertex moves from its standing place toward its seated one by that much.
 import { PZONE } from './assets.js';
-import { BONE, HELMET_SLOT } from './skeleton.js';
+import { BONE, BONE_NAMES, HELMET_SLOT } from './skeleton.js';
 import { ease, Mesh } from './form.js';
 import { addBoot, addRestraint, addHarness } from './gear.js';
 import { POST, lifted, buildHelmet } from './helmet.js';
@@ -119,7 +119,7 @@ function buildFigure(body) {
   neck.forEach((e, i) => cap(M, base + i, at + e[0]));
   const middle = base + neck.length;
   M.zones[middle] = PZONE.BALACLAVA; M.normals[middle * 3 + 1] = M.seatNormals[middle * 3 + 1] = 1;
-  M.joints[middle * 4] = BONE.upperChest; M.weights[middle * 4] = 255;
+  M.joints[middle * 4] = BONE.spine5; M.weights[middle * 4] = 255;
   for (const e of neck) for (let k = 0; k < 3; k++) M.positions[middle * 3 + k] += cloth.standing[e[0] * 3 + k] / neck.length;
   M.positions[middle * 3 + 1] -= 0.012;
   const next = new Map(neck.map((e, i) => [e[0], i]));
@@ -138,17 +138,17 @@ function buildFigure(body) {
 
 // The belts ride with the trunk: each row as the cloth beneath it does (the legs' share given to the hips), with the
 // overall's own build and creases there; over the shoulders with the restraint. What a row takes is blended along its belt.
-const TRUNK = [BONE.hips, BONE.spine, BONE.chest, BONE.upperChest];
 function layBelts(M, [standing, seated], skin, rides, base, at) {
   M.positions.set(standing.positions, base * 3); M.normals.set(standing.normals, base * 3); M.seatNormals.set(seated.normals, base * 3); M.zones.set(standing.zones, base);
-  // a row: the trunk's four weights, four creases, the build's morph, the side
+  // a row: the weights of the trunk's joints (hips .. spine5, the first in the palette), four creases, the build's morph, the side
+  const top = BONE.spine5, n = top + 1;
   const belts = rides.map((rows) => {
     let out = rows.map(({ at: touch, high }) => {
-      const v = new Float64Array(12), from = at + touch;
-      if (touch === null) { v[3] = 1; return v; }
-      for (let k = 0; k < 4; k++) { const j = M.joints[from * 4 + k], w = M.weights[from * 4 + k] / 255; v[j >= BONE.thighL ? 0 : j <= BONE.upperChest ? TRUNK.indexOf(j) : 3] += w * (1 - high); v[4 + k] = M.flex[from * 4 + k]; }
-      for (let k = 0; k < 3; k++) v[8 + k] = M.build[from * 3 + k];
-      v[3] += high; v[11] = M.side[from];
+      const v = new Float64Array(n + 8), from = at + touch;
+      if (touch === null) { v[top] = 1; return v; }
+      for (let k = 0; k < 4; k++) { const j = M.joints[from * 4 + k], w = M.weights[from * 4 + k] / 255; v[LEG[j] ? 0 : min(j, top)] += w * (1 - high); v[n + k] = M.flex[from * 4 + k]; }
+      for (let k = 0; k < 3; k++) v[n + 4 + k] = M.build[from * 3 + k];
+      v[top] += high; v[n + 7] = M.side[from];
       return v;
     });
     for (let it = 0; it < 24; it++) out = out.map((v, i) => v.map((x, k) => x * 0.5 + (out[max(0, i - 1)][k] + out[min(out.length - 1, i + 1)][k]) * 0.25));
@@ -156,10 +156,10 @@ function layBelts(M, [standing, seated], skin, rides, base, at) {
   });
   skin.forEach(([belt, row], i) => {
     const v = base + i, r = belts[belt][row];
-    let left = 255;
-    for (let k = 0; k < 4; k++) { const q = k === 3 ? left : min(left, Math.round(r[k] * 255)); M.joints[v * 4 + k] = TRUNK[k]; M.weights[v * 4 + k] = q; left -= q; M.flex[v * 4 + k] = Math.round(r[4 + k]); }
-    for (let k = 0; k < 3; k++) { M.seat[v * 3 + k] = seated.positions[i * 3 + k] - standing.positions[i * 3 + k]; M.build[v * 3 + k] = r[8 + k]; }
-    M.side[v] = Math.round(r[11]);
+    strongest(M, v, Array.from(r.subarray(0, n), (w, j) => [j, w]));
+    for (let k = 0; k < 4; k++) M.flex[v * 4 + k] = Math.round(r[n + k]);
+    for (let k = 0; k < 3; k++) { M.seat[v * 3 + k] = seated.positions[i * 3 + k] - standing.positions[i * 3 + k]; M.build[v * 3 + k] = r[n + 4 + k]; }
+    M.side[v] = Math.round(r[n + 7]);
     M.pattern[v * 3] = standing.uv[i * 2]; M.pattern[v * 3 + 2] = standing.uv[i * 2 + 1];
   });
 }
@@ -229,7 +229,7 @@ function refineGloves(body, head) {
         const { m, up, out } = inside(P, i), r = hypot(...out), w = ease(-0.030, -0.004, up);
         if (!w || r < 1e-4) continue;
         let near = -2, limit = r;
-        for (const p of m.ring) { const d = p.map((v, k) => v - m.mean[k]), l = hypot(...d), c = (d[0] * out[0] + d[1] * out[1] + d[2] * out[2]) / (l * r); if (c > near) { near = c; limit = l * 0.88 - 0.003; } }
+        for (const p of m.ring) { const d = p.map((v, k) => v - m.mean[k]), l = hypot(...d), c = (d[0] * out[0] + d[1] * out[1] + d[2] * out[2]) / (l * r); if (c > near) { near = c; limit = l * 0.78 - 0.002; } }
         if (r > limit) for (let k = 0; k < 3; k++) P[i * 3 + k] -= out[k] * (1 - limit / r) * w;
       }
     },
@@ -265,21 +265,25 @@ function cap(M, v, from) {
   M.side[v] = M.side[from]; M.zones[v] = PZONE.BALACLAVA; M.normals[v * 3 + 1] = M.seatNormals[v * 3 + 1] = 1;
 }
 
-// The four strongest of two skins' joints, meaned.
-function meanSkin(M, v, a, b) {
-  const sum = new Map();
-  for (const s of [a, b]) for (let k = 0; k < 4; k++) { const w = M.weights[s * 4 + k]; if (w) sum.set(M.joints[s * 4 + k], (sum.get(M.joints[s * 4 + k]) || 0) + w); }
-  const best = [...sum].sort((x, y) => y[1] - x[1]).slice(0, 4), scale = 255 / best.reduce((s, x) => s + x[1], 0);
+// A vertex hung on the four strongest of [joint, weight].
+function strongest(M, v, list) {
+  const best = list.sort((x, y) => y[1] - x[1]).slice(0, 4), scale = 255 / best.reduce((s, x) => s + x[1], 0);
   let left = 255;
   best.forEach(([joint, w], k) => { const q = k === best.length - 1 ? left : min(left, Math.round(w * scale)); M.joints[v * 4 + k] = joint; M.weights[v * 4 + k] = q; left -= q; });
 }
+function meanSkin(M, v, a, b) {
+  const sum = new Map();
+  for (const s of [a, b]) for (let k = 0; k < 4; k++) { const w = M.weights[s * 4 + k]; if (w) sum.set(M.joints[s * 4 + k], (sum.get(M.joints[s * 4 + k]) || 0) + w); }
+  strongest(M, v, [...sum]);
+}
 
 // Which joints a vertex of the overall creases with.
+const LEG = BONE_NAMES.map((n) => /^(thigh|shin|foot|toe)/.test(n)), ARM = BONE_NAMES.map((n, j) => !LEG[j] && j >= BONE.upperArmL);
 function creases(M, v, head) {
   let arm = 0, leg = 0;
   for (let k = 0; k < 4; k++) {
     const j = M.joints[v * 4 + k], w = M.weights[v * 4 + k] / 255;
-    if (j >= BONE.upperArmL && j <= BONE.handR) arm += w; else if (j >= BONE.thighL) leg += w;
+    if (ARM[j]) arm += w; else if (LEG[j]) leg += w;
   }
   const x = M.pattern[v * 3], y = M.pattern[v * 3 + 1], z = M.pattern[v * 3 + 2], s = x < 0 ? 'L' : 'R', trunk = max(0, 1 - arm - leg);
   const along = (a, b) => { const p = head[a + s], q = head[b + s], d = [q[0] - p[0], q[1] - p[1], q[2] - p[2]]; return ((x - p[0]) * d[0] + (y - p[1]) * d[1] + (z - p[2]) * d[2]) / (d[0] ** 2 + d[1] ** 2 + d[2] ** 2); };
@@ -298,7 +302,7 @@ function tethers(M, skin) {
     const ring = [[0.0008, 0.0085], [0.0008, -0.0085], [-0.0008, -0.0085], [-0.0008, 0.0085]];
     for (const [end, p] of [[0, slot], [1, post]]) for (const [out, up] of ring) {
       const n = out > 0 ? 1 : -1, q = [p[0] + s * out + (end ? 0 : 0.0019), p[1] + up * 0.8, p[2] + up * 0.45];
-      M.vertex(q, [s * n * 0.8, 0, n * 0.6], PZONE.STRAP, end, up); skin.push(end ? null : [[BONE.upperChest, 1]]);
+      M.vertex(q, [s * n * 0.8, 0, n * 0.6], PZONE.STRAP, end, up); skin.push(end ? null : [[BONE.spine5, 1]]);
     }
     for (let k = 0; k < 4; k++) { const a = base + k, b = base + (k + 1) % 4, c = a + 4, d = b + 4, F = s > 0 ? [a, b, d, a, d, c] : [a, d, b, a, c, d]; M.i.push(...F); M.far.push(...F); }
   }

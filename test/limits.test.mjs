@@ -9,7 +9,7 @@ import { course } from './helpers.mjs';
 // rejoins at another part of the circuit, and the failsafe that catches a car fallen through the ground measures
 // from the ground under the car, which out there can lie far below the road.
 const track = await course('nurburgring24h'), n = track.n, DT = 1 / 60;
-const LMH = { class: 'lmh' };
+const CAR = { class: 'track' };        // (it comes down the hillside beyond the opening on its wheels; the 499P and the GT3 car roll)
 const IDLE = { throttle: 0, brake: 0, steer: 0 };
 
 // The surveyed GP access on the left of the downhill straight. Its
@@ -20,7 +20,7 @@ const FAR = track.wrapS(sMid + 1500);          // another part of the circuit, 1
 
 // A race under way, the player on the road just before the opening (so the timing has it there).
 function solo() {
-  const race = new Race({ track, carCount: 2, playerSlot: 0, models: [LMH, LMH] });
+  const race = new Race({ track, carCount: 2, playerSlot: 0, models: [CAR, CAR] });
   race.skipFormation();
   assert.equal(race.phase, 'racing');
   race.player.reset(sMid - 40, 0, 30);
@@ -135,7 +135,7 @@ test('the failsafe measures from the ground under the car: a hillside below the 
 });
 
 test('host: another machine\'s car out of the circuit holds its timing until that machine puts it back', () => {
-  const race = new Race({ track, carCount: 3, models: [LMH, LMH, LMH], role: 'host', playerSlot: -1, humanSlots: [1] });
+  const race = new Race({ track, carCount: 3, models: [CAR, CAR, CAR], role: 'host', playerSlot: -1, humanSlots: [1] });
   race.skipFormation();
   const b = race.humans[0];
   assert.ok(b.remote && race.phase === 'racing');

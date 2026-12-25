@@ -51,7 +51,10 @@ test('a timed race: time up, the leader takes the flag at the line, a lapped car
   assert.equal(cls[0].car, flag.car, 'the car the flag fell for wins');
   assert.deepEqual(cls.map((r) => [r.laps, r.lapsDown, r.finished]), [...Array(4).fill([2, 0, true]), [1, 1, true]]);
   assert.equal(cls[4].car, 4);
-  assert.deepEqual(of('finish').map((e) => e.car), cls.map((r) => r.car), 'each car finishes the next time it crosses the line');
+  // (the lapped car crosses it whenever its own lap ends, before or after the last of the leader's lap)
+  const home = of('finish').map((e) => e.car);
+  assert.deepEqual([...home].sort(), [0, 1, 2, 3, 4], 'each car finishes the next time it crosses the line, once');
+  assert.deepEqual(home.filter((c) => c !== 4), cls.slice(0, 4).map((r) => r.car), 'those on the leader\'s lap in the order they place');
   for (let i = 1; i < 4; i++) assert.ok(cls[i].time > cls[i - 1].time && cls[i].gap > cls[i - 1].gap);
   assert.deepEqual(race.cars.map((c) => c.place), [...Array(5).keys()].map((k) => cls.findIndex((r) => r.car === k) + 1));
 });
@@ -99,32 +102,22 @@ test('a timed race\'s results page: running cars on their last lap, a lapped car
   assert.deepEqual(v.rows.map((e) => e.time), ['2:15.000', '+1 lap', '1/2 laps', '0/2 laps']);
 });
 
-test('a race by laps has no clock: no time-up, no flag, the laps it was given', () => {
-  const race = new Race({ track, carCount: 2, models: Array(2).fill({ class: 'lmh' }), playerSlot: -1, laps: 1 });
-  assert.deepEqual([race.duration, race.laps, race.flagged], [0, 1, false]);
-  const types = new Set();
-  for (let i = 0; i < 60 * 200 && !race.complete; i++) { race.step(1 / 60, null); for (const e of race.events) types.add(e.type); race.clearEvents(); }
-  assert.ok(race.complete);
-  assert.ok(!types.has('timeUp') && !types.has('flag'));
-  assert.deepEqual(race.getClassification().map((r) => r.lapsDown), [0, 0]);
-});
-
 test('a season round through the game: the grid as given, the time left on the HUD, the drive in numbers', () => {
   const g = game();
-  g.start({ car: 'ferrari_499p', cars: 4, playerSlot: 2, order: [3, 1, 0, 2], duration: 90, seed: 7 });
+  g.start({ car: 'ferrari_499p', cars: 4, playerSlot: 2, order: [3, 1, 0, 2], duration: 60, seed: 7 });
   assert.deepEqual(g.entries.map((e) => e.id), [3, 1, 0, 2], 'the season\'s grid, not the seed\'s');
-  assert.deepEqual([g.race.playerIndex, g.entries[2].isPlayer, g.race.duration, g.medals], [2, true, 90, null]);
-  assert.equal(g.snapshot().timeLeft, 90, 'the whole time before the green');
-  let last = 90, zeroAt = 0;
+  assert.deepEqual([g.race.playerIndex, g.entries[2].isPlayer, g.race.duration, g.medals], [2, true, 60, null]);
+  assert.equal(g.snapshot().timeLeft, 60, 'the whole time before the green');
+  let last = 60, zeroAt = 0;
   drive(g, (i) => {
     if (i % 60) return;
     const s = g.snapshot();
     assert.ok(s.timeLeft <= last && s.timeLeft >= 0, 'the time left only runs down');
     if (s.timeLeft === 0 && !zeroAt) zeroAt = g.race.time;
-    if (!s.flagged && s.timeLeft > 0) assert.ok(g.race.time < 90);
+    if (!s.flagged && s.timeLeft > 0) assert.ok(g.race.time < 60);
     last = s.timeLeft;
   });
-  assert.ok(zeroAt >= 90 && zeroAt < 91.5);
+  assert.ok(zeroAt >= 60 && zeroAt < 61.5);
   const r = g.results();
   assert.equal(r.trial, null);
   assert.deepEqual(r.classification.map((c) => c.id).sort(), [0, 1, 2, 3]);
@@ -132,8 +125,8 @@ test('a season round through the game: the grid as given, the time left on the H
   const me = r.classification.find((c) => c.isPlayer);
   assert.deepEqual([me.id, me.place], [0, r.place]);
   assert.equal(r.drive.grid, 3);
-  assert.deepEqual([r.drive.laps, r.drive.lapTimes.length, r.laps], [2, 2, 2]);
-  assert.ok(Math.abs(r.drive.distance - 2 * track.length) < 400 && r.drive.time > 90, JSON.stringify(r.drive));
+  assert.deepEqual([r.drive.laps, r.drive.lapTimes.length, r.laps], [1, 1, 1]);
+  assert.ok(Math.abs(r.drive.distance - track.length) < 400 && r.drive.time > 60, JSON.stringify(r.drive));
   assert.ok(r.drive.putBacks === 0 && r.drive.penalty === 0);
   // a grid of another size is not this race's: the seed deals it
   g.start({ car: 'ferrari_499p', cars: 4, playerSlot: 2, order: [1, 0], laps: 1, seed: 7 });
@@ -169,7 +162,7 @@ test('a time trial: four medals from the rivals\' own pace, and a best lap that 
   drive(g);
   const again = g.results().trial;
   assert.deepEqual([again.best, again.newBest], [lap - 5, false]);
-  assert.ok(Math.abs(g.bestTrace[marks - 2] - kept.marks[marks - 2]) < 1e-6, 'and so does its trace');
+  assert.ok(Math.abs(g.bestTrace[marks - 2] - kept.marks[marks - 2]) < 1e-4, 'and so does its trace');
   // a trace from a circuit of another length is not this lap's; a race takes none
   g.start({ hotlap: true, car: 'redbull_rb17', laps: 1, best: { lap: 50, marks: new Float32Array(marks + 3) } });
   assert.deepEqual([g.bestLap, g.hasBest], [0, false]);

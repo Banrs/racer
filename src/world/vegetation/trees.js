@@ -6,7 +6,8 @@
 import { gpu, shader, FULLSCREEN_VS, renderPipeline, computePipeline, buffer, uniformBuffer, sampler, bindGroup } from '../../gpu/device.js';
 import { frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, V } from '../../render/common.js';
 import { createFoliageTextures, buildMips, downsamplePipeline, createAlbedoNormalPair, createMsaaTargets, msaaResolvePass, FOLIAGE_TRANS, LEAF_ROUGH } from './foliagetex.js';
-import { buildVegetation } from './treegen.js';
+import { inPieces } from '../../core/pieces.js';
+import { growVegetation } from './treegen.js';
 import { VEG_WGSL, IMP_WGSL, CROWN_DEPTH, CULL_WGSL, IMP, LEAF_THIN, MAX_TYPES, VIEWS } from './shaders.js';
 import { TERRAIN, blocked } from '../terrain/terraingen.js';
 import { cross } from '../geom.js';
@@ -34,21 +35,21 @@ function hemiDec(u, v) {
 class Trees {
   constructor(track, sampler_) {
     this.track = track; this.sampler = sampler_;
-    this.env = track.def.env.trees.species === 'country' ? 'country' : 'alpine';
+    this.env = track.def.env.trees.species || 'alpine';
     this.k = QUALITY.high;
     this.ready = false;
   }
   setQuality(q) { this.k = QUALITY[q] || QUALITY.high; }
 
   // ---- placement --------------------------------------------------------------------------------------------------
-  _place(types) {
-    const T = TERRAIN, sm = this.sampler, track = this.track, country = this.env === 'country';
+  // (a job: core/pieces.js)
+  *_place(types) {
+    const T = TERRAIN, sm = this.sampler, track = this.track, env = this.env, TS = track.def.env.trees;
     const roles = {};
     types.forEach((t, i) => { (roles[t.def.role] = roles[t.def.role] || []).push(i); });
-    const pick = (role, r) => { const l = roles[role]; return l ? l[Math.min(l.length - 1, Math.floor(r * l.length))] : -1; };
+    const pick = (role, r) => { const l = roles[role]; return l[Math.min(l.length - 1, Math.floor(r * l.length))]; };
     const per = types.map(() => []);
     const add = (t, x, y, z, yaw, scale, seed, tint) => {
-      if (t < 0) return;
       const road = track.surveyRoad;
       if (road && (road.pitAt(x, z, null, 6.5) || road.cover(x, z) !== 0)) return;
       // The grass in the closed GP loop is an open service area.
@@ -58,9 +59,8 @@ class Trees {
     };
     const rnd = mulberry32(90210);
     // Keep new understorey placements independent of the surveyed stands.
-    const coppice = mulberry32(731041);
+    const under = mulberry32(731041);
     const info = {}, loc = {};
-    const TS = track.def.env.trees;
     const melezes = TS.larches ? [track.sOf(TS.larches[0]), track.sOf(TS.larches[1])] : [0, -1];
     const okGround = (x, z, minBeyond) => {
       if (!sm.info(x, z, info) || info.beyond < minBeyond || blocked(x, z) || sm.paved(x, z) > 0.1) return NaN;
@@ -71,10 +71,47 @@ class Trees {
       if (g1 * g1 + g2 * g2 > 2.6) return NaN;
       return y;
     };
+    // The mantle of a wood: a closed belt of thickets along its rim, waist to twice head high and as uneven as the light
+    // they got, brambles running out of it into the grass. ox, oz: the way out of the wood; a hedgerow has none.
+    const mantle = (x, z, ox, oz) => {
+      // the rim runs along the axis on which the wood goes on both ways
+      let along = 0, most = -1;
+      for (let k = 0; k < 4; k++) {
+        const a = k * Math.PI / 4, c = Math.cos(a) * 7, s = Math.sin(a) * 7, m = Math.min(sm.forest(x + c, z + s), sm.forest(x - c, z - s));
+        if (m > most + 0.02) { most = m; along = a; }
+      }
+      const put = (role, out, scale, sink, minBeyond) => {
+        const side = (under() - 0.5) * 4, px = x + ox * out + Math.cos(along) * side, pz = z + oz * out + Math.sin(along) * side, y = okGround(px, pz, minBeyond);
+        if (Number.isFinite(y)) add(pick(role, under()), px, y - sink, pz, -along + (under() - 0.5) * 0.9 + (under() < 0.5 ? Math.PI : 0), scale, under(), under());
+      };
+      const age = vnoise(x / 17 + 4.7, z / 17 + 9.2);
+      put('thicket', 0.5 + 2 * under(), 0.5 + 0.7 * age + 0.3 * under(), 0.1, 7.5);
+      if (under() < 0.6) put('thicket', -2.5 * under(), 0.8 + 0.7 * under(), 0.1, 7.5);
+      for (let k = 0; k < 3; k++) if (under() < 0.75) put('bush', 1.5 + 3 * under() * under() + 1.5 * age, 0.6 + 0.9 * under(), 0.08, 6.5);
+      if (roles.sapling && under() < 0.35) put('sapling', 1 + 4 * under(), 0.35 + 0.75 * under(), 0.05, 7.5);
+    };
+    // the kind of tree a stand has at a place; rim: whether it grew up in the light
+    const kind = (x, z, y, rim, r) => {
+      if (env === 'alpine') {
+        // spruce, with fir in patches and larch along the larch valley and on open ground; beech on the low ground
+        const beech = vnoise(x / 130 + 6.1, z / 130 + 2.3) * smoothstep(T.lakeLevel + 60, T.lakeLevel + 25, y);
+        if (beech > 0.6 && r > 0.25) return rim ? 'broadEdge' : 'broad';
+        let larch = rim ? 0.15 : 0.05;
+        if (info.beyond < 240) { track.locate(x, z, -1, loc); if (loc.s > melezes[0] && loc.s < melezes[1]) larch = 0.55; }
+        if (y > 45) larch += Math.min(0.3, (y - 45) / 200);
+        const sp = r < larch ? 'larch' : vnoise(x / 95 + 1.7, z / 95 + 4.2) > 0.6 && r < larch + 0.7 ? 'fir' : 'spruce';
+        return rim ? sp + 'Edge' : sp;
+      }
+      const grove = vnoise(x / 70 + 11, z / 70 + 5);
+      if (r < (rim ? 0.24 : 0.09)) return 'birch';
+      const dark = env === 'upland' ? 'spruce' : 'pine', share = env === 'upland' ? smoothstep(0.42, 0.56, grove) * 0.93 : 0.85 - smoothstep(0.27, 0.71, grove) * 0.6;
+      const sp = rnd() < share * (rim && env !== 'upland' ? 0.6 : 1) ? dark : 'broad';
+      return rim ? sp + 'Edge' : sp;
+    };
     const spacing = 5.2, n = Math.floor(T.nearSize / spacing);
-    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++, yield) for (let i = 0; i < n; i++) {
       const x = T.nearOrigin[0] + (i + rnd()) * spacing, z = T.nearOrigin[1] + (j + rnd()) * spacing;
-      const r1 = rnd(), r2 = rnd(), r3 = rnd(), r4 = rnd(), r5 = rnd();
+      const r1 = rnd(), r2 = rnd(), r3 = rnd(), tint = rnd(), r5 = rnd(), yaw = rnd() * 6.283;
       if (TS.ellipse) {
         const ex = (x - T.center[0]) / TS.ellipse, ez = (z - T.center[1]) / TS.ellipse;
         if (ex * ex + ez * ez > 1) continue;
@@ -91,101 +128,29 @@ class Trees {
       const open = Math.max(1 - around * 1.15, info.beyond < 22 ? 0.5 : 0);
       // seed: fraction random, integer part how deep inside a stand the tree stands (0..7: sky hidden low down)
       const interior = Math.max(0, Math.min(1, (around - 0.4) / 0.45)) * (info.beyond < 16 ? 0.35 : 1);
-      const seed = rnd() * 0.999 + Math.round(interior * 7), tint = r4;
-      const addHedge = (x, z, spread, s0, s1) => {
-        const ox = x + (rnd() - 0.5) * spread, oz = z + (rnd() - 0.5) * spread, oy = okGround(ox, oz, 6.5);
-        if (Number.isFinite(oy)) add(pick('hedge', rnd()), ox, oy - 0.1, oz, rnd() * 6.283, s0 + s1 * rnd(), rnd(), rnd());
-      };
-      if (country) {
-        const hedge = dens > 0.45 && around < 0.42;
-        if (hedge) {
-          // hedgerow: shrubs close together, a field oak now and then, poplar lines along some
-          const poplars = hash2(Math.floor(x / 160), Math.floor(z / 160)) > 0.84;
-          if (r2 < 0.07) add(pick('field', r3), x, y - 0.15, z, r4 * 6.283, 0.75 + 0.45 * r3, seed, tint);
-          else if (poplars && r2 < 0.5) add(pick('poplar', r3), x, y - 0.15, z, r4 * 6.283, 0.8 + 0.3 * r3, seed, tint);
-          else { add(pick('hedge', r3), x, y - 0.1, z, r4 * 6.283, 0.75 + 0.5 * r3, seed, tint); addHedge(x, z, 4, 0.65, 0.5); }
-          continue;
-        }
-        if (dens < 0.25) {
-          // Pick species, size and yaw separately. Saplings cluster on the
-          // sunny edges of the copses, leaving the fields between them open.
-          const patch = vnoise(x / 35, z / 35);
-          const sc = 0.52 + 0.53 * r2 + 0.17 * patch;
-          add(pick('field', r3), x, y - 0.15, z, r4 * 6.283, sc, seed, r5);
-          if (patch > 0.48 && info.beyond < 235 && r5 < 0.71) {
-            const dir = coppice() * 6.283;
-            for (let k = 0; k < 3; k++) {
-              const a = dir + k * 0.75, d = 3 + 5 * coppice();
-              const px = x + d * Math.cos(a), pz = z + d * Math.sin(a), py = okGround(px, pz, 8);
-              if (Number.isFinite(py)) add(pick('hedge', coppice()), px, py - 0.1, pz, 6.283 * coppice(), 0.55 + coppice() * 0.86, coppice(), coppice());
-            }
-          }
-          continue;
-        }
-        // Younger broadleaves on the light side of a stand interrupt the
-        // uniform band of bare pine trunks. Age and tint vary in groups.
-        const grove = vnoise(x / 57 + 11, z / 57 + 5);
-        const young = vnoise(x / 22 + 4.7, z / 22 + 9.2);
-        const edge = open > 0.34;
-        const mixed = smoothstep(0.27, 0.71, grove) * 0.6 + (edge ? 0.35 : 0.13);
-        const t = r2 < mixed ? pick('broad', r3) : edge && r5 < 0.64 ? pick('edge', r3) : pick('forest', r5);
-        const mature = 0.67 + 0.4 * (seed % 1) + 0.13 * dens;
-        const sc = mature * (edge ? 0.63 + 0.43 * young : 0.84 + 0.26 * young);
-        const band = info.beyond;
-        add(t, x, y - 0.18, z, r4 * 6.283, sc, seed, 0.66 * r3 + 0.34 * grove);
-        if (open > 0.35 && rnd() < 0.6) addHedge(x, z, 6, 0.5, 0.4);
-        if (band < 90 && (edge || young > 0.54) && coppice() < 0.39 + 0.52 * young) {
-          const ax = fx0 - fx1, az = fz0 - fz1;
-          const dir = Math.atan2(az, ax) + (coppice() - 0.5) * 1.35;
-          const n = young > 0.56 ? 3 : 2;
-          for (let k = 0; k < n; k++) {
-            const step = 2.3 + 3.9 * coppice(), angle = dir + k * 0.82;
-            const ox = x + Math.cos(angle) * step, oz = z + Math.sin(angle) * step;
-            const oy = okGround(ox, oz, 7.5);
-            if (!Number.isFinite(oy)) continue;
-            const sapling = !k && coppice() < 0.4;
-            const scale = sapling ? 0.25 + 0.21 * coppice() : 0.49 + 0.76 * coppice();
-            add(pick(sapling ? 'broad' : 'hedge', coppice()), ox, oy - 0.09, oz, coppice() * 6.283, scale, coppice(), 0.37 + 0.62 * coppice());
-          }
-        }
+      const seed = r5 * 0.999 + Math.round(interior * 7);
+      if (env !== 'alpine' && dens > 0.45 && around < 0.42) {
+        // hedgerow: thickets end to end, a tree now and then, poplar lines along some
+        const poplars = roles.poplar && hash2(Math.floor(x / 160), Math.floor(z / 160)) > 0.84;
+        if (poplars && r2 < 0.5) add(pick('poplar', r3), x, y - 0.15, z, yaw, 0.8 + 0.3 * r3, seed, tint);
+        else if (r2 < 0.09) add(pick('broadEdge', r3), x, y - 0.15, z, yaw, 0.65 + 0.4 * r3, seed, tint);
+        mantle(x, z, 0, 0);
         continue;
       }
-      // alpine: spruce, with fir in patches and larch along the larch valley and on open ground; beech in patches on
-      // the low ground (the montane fir-beech-spruce wood, Ellenberg 1988)
-      let sp = 0;
-      const firs = vnoise(x / 95 + 1.7, z / 95 + 4.2);
-      const beech = vnoise(x / 130 + 6.1, z / 130 + 2.3) * smoothstep(T.lakeLevel + 60, T.lakeLevel + 25, y);
-      if (beech > 0.6 && r2 > 0.25 && roles.beech) {
-        const sc = (open > 0.4 ? 0.7 + 0.45 * r3 : 0.8 + 0.35 * r3 * r3 + 0.1 * dens);
-        add(pick(open > 0.4 ? 'beechEdge' : 'beech', r3), x, y - 0.18, z, r4 * 6.283, sc, seed, tint);
-        continue;
-      }
-      let wLarch = open > 0.45 ? 0.3 : 0.08;
-      if (info.beyond < 240) { track.locate(x, z, -1, loc); if (loc.s > melezes[0] && loc.s < melezes[1]) wLarch = 0.68; }
-      if (y > 45) wLarch += Math.min(0.3, (y - 45) / 200);
-      if (r2 < wLarch) sp = 2; else if (firs > 0.6 && r2 < wLarch + 0.75) sp = 1;
-      const edge = open > 0.4;
-      const roleT = sp === 0 ? (edge ? [1] : [0, 2]) : sp === 1 ? (edge ? [4] : [3]) : (edge ? [6] : [5]);
-      const t = roleT[Math.floor(r3 * roleT.length) % roleT.length];
-      const sc = edge ? 0.47 + 0.68 * r5 : 0.69 + 0.48 * r5 * r5 + 0.14 * dens;
-      add(t, x, y - 0.18, z, r4 * 6.283, sc, seed, tint);
-      // graded edge: saplings and shrubs on the open side of edge trees
-      if (open > 0.3 && rnd() < 0.55) {
-        let gx = fx0 - fx1, gz = fz0 - fz1; const gl = Math.hypot(gx, gz) || 1; gx /= gl; gz /= gl;
-        const k = 1 + Math.floor(rnd() * 2);
-        for (let q = 0; q < k; q++) {
-          const dd = 2.5 + rnd() * 4, ox = x + gx * dd + (rnd() - 0.5) * 3, oz = z + gz * dd + (rnd() - 0.5) * 3;
-          const sap = rnd() < 0.6, oy = okGround(ox, oz, sap ? 7.5 : 6.5);
-          if (!Number.isFinite(oy)) continue;
-          if (sap) add(pick('sapling', rnd()), ox, oy - 0.05, oz, rnd() * 6.283, 0.55 + 0.7 * rnd(), rnd(), rnd());
-          else add(pick('bush', rnd()), ox, oy - 0.05, oz, rnd() * 6.283, 0.7 + 0.6 * rnd(), rnd(), rnd());
-        }
+      const alone = dens < 0.25, rim = alone || open > 0.28;
+      const role = alone && env !== 'alpine' ? 'broadEdge' : kind(x, z, y, rim, r2);
+      // trees of a stand are much of an age; along its rim and in the open they come at every one
+      const sc = alone ? 0.5 + 0.55 * r3 : rim ? 0.5 + 0.55 * Math.sqrt(r3) : 0.66 + 0.3 * vnoise(x / 60 + 2.2, z / 60 + 7.1) + 0.26 * Math.sqrt(r3);
+      add(pick(role, r1 / (dens * 0.92 + lone)), x, y - 0.18, z, yaw, sc, seed, tint);
+      if (alone ? r5 < 0.3 : around < (rim ? 0.97 : 0.8)) {
+        const gx = fx0 - fx1, gz = fz0 - fz1, gl = Math.hypot(gx, gz) || 1;
+        mantle(x, z, gx / gl, gz / gl);
       }
     }
     // ---- undergrowth and litter in a band behind the barriers, where the driver sees it
     const tr = track, step = 2.6;
     const rsm = mulberry32(4711);
-    for (let s = 0; s < tr.length; s += step) {
+    for (let s = 0; s < tr.length; s += step, yield) {
       const i = Math.min(tr.n - 1, Math.floor(s / tr.ds));
       for (let side = 0; side < 2; side++) {
         const sg = side === 0 ? 1 : -1, edgeD = tr.wall[side][i];
@@ -199,7 +164,7 @@ class Trees {
           // plants grow in patches
           const patch = vnoise(x / 13 + 5.3, z / 13 + 1.1);
           if (rsm() > smoothstep(0.25, 0.7, patch) + 0.15) continue;
-          const isSapling = dens >= 0.35 && ra >= 0.6 && ra < 0.68 && !country;
+          const isSapling = dens >= 0.35 && ra >= 0.6 && ra < 0.68 && roles.sapling;
           const y = okGround(x, z, isSapling ? 7.5 : 6.5);
           if (!Number.isFinite(y)) continue;
           let t = -1, sc = 1, sink = 0.05;
@@ -209,7 +174,7 @@ class Trees {
           else if (isSapling) { t = pick('sapling', rb); sc = 0.45 + 0.8 * rc; }
           else if (ra < 0.72) { t = pick('log', rb); sc = 0.6 + 0.6 * rc; sink = 0.12; }
           else if (ra < 0.78) { t = pick('stump', rb); sc = 0.7 + 0.6 * rc; sink = 0.08; }
-          else if (ra < 0.84 && !country) { t = pick('rock', rb); sc = 0.35 + 1.1 * rc * rc; sink = 0.25 * sc; }
+          else if (ra < 0.84 && roles.rock) { t = pick('rock', rb); sc = 0.35 + 1.1 * rc * rc; sink = 0.25 * sc; }
           else { t = pick('fern', rb); sc = 0.6 + 0.5 * rc; }
           add(t, x, y - sink, z, rsm() * 6.283, sc, rsm(), rsm());
         }
@@ -221,19 +186,19 @@ class Trees {
     const field = mulberry32(62579);
     for (const [start, end] of TS.fieldEdges || []) for (const sign of [-1, 1]) {
       let s = start + field() * 45;
-      while (s < end) {
+      for (; s < end; yield) {
         const span = 68 + field() * 145, d = 27 + field() * 29, turn = field() * 0.12 - 0.06;
-        const h = 0.52 + field() * 0.32, oak = field() * span;
-        for (let u = 0; u < span && s + u < end; u += 2.7) {
+        const h = 0.5 + field() * 0.35, oak = field() * span;
+        for (let u = 0; u < span && s + u < end; u += 4.2) {
           const i = Math.floor((s + u) / tr.ds);
           const w = sign * (d + u * turn + 1.4 * (field() - 0.5));
           const x = tr.px[i] + tr.lx[i] * w, z = tr.pz[i] + tr.lz[i] * w;
           if (sm.forest(x, z) > 0.22 || field() < 0.095) continue;
           const y = okGround(x, z, 11);
           if (!Number.isFinite(y)) continue;
-          const tree = Math.abs(u - oak) < 1.35;
+          const tree = Math.abs(u - oak) < 2.1;
           const size = tree ? 0.61 + field() * 0.25 : h * (0.62 + field() * 0.55 + 0.16 * Math.sin(u * 0.19));
-          add(pick(tree ? 'field' : 'hedge', field()), x, y - 0.1, z, field() * 6.283, size, field(), field());
+          add(pick(tree ? 'broadEdge' : 'thicket', field()), x, y - 0.1, z, Math.atan2(-tr.lx[i], -tr.lz[i]) + (field() - 0.5) * 0.6, size, field(), field());
         }
         s += span + 15 + field() * 63;
       }
@@ -244,13 +209,13 @@ class Trees {
   // farDepth: view of the renderer's depth pyramid (render/fardepth.js)
   async init(farDepth) {
     const d = gpu.device;
-    const ftP = createFoliageTextures(), veg = buildVegetation(this.env), ft = await ftP;
+    const ft = await createFoliageTextures(), veg = await inPieces(growVegetation(this.env));
     this.foliage = ft;
     this.types = veg.types; this.quadFirst = veg.quadFirst; this.hull = veg.hull;
     this.mesh = veg.mb.upload('vegetation');
     const nT = this.types.length;
     // ---- instances, sorted by type
-    const per = this._place(this.types);
+    const per = await inPieces(this._place(this.types));
     const counts = per.map((a) => a.length / 8), N = counts.reduce((a, b) => a + b, 0);
     this.count = N;
     const inst = new Float32Array(Math.max(1, N) * 8);

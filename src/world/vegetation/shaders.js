@@ -6,7 +6,7 @@ import { MAT } from '../../render/textures.js';
 import { FOLIAGE, LEAF_ROUGH } from './foliagetex.js';
 
 const IMP = { F: 7, FW: 96, FH: 192, ROWS: 5 };  // frames per side, frame size in texels, rows of the impostor hull
-const MAX_TYPES = 16;
+const MAX_TYPES = 18;
 const VIEWS = 5;                                 // main view + four shadow cascades
 
 // Instance: a = base xyz, yaw; b = scale, type, seed, tint.
@@ -15,10 +15,15 @@ const VIEWS = 5;                                 // main view + four shadow casc
 //       prof0, prof1.xy: the crown's half-width (share of the impostor's) at the hull's six rows in a side view;
 //       leaf.x: the share of the translucency the mesh's leaves keep on average for their thickness (LEAF_THIN)
 const LEAF_THIN = [0.55, 1.1];                  // share of a type's translucency from the thickest to the thinnest texel
-const LEAF_GREY = 0.24;                         // how far a leaf's colour, with its tree's tint, is drawn toward grey
+// How far a leaf's colour is drawn toward grey. The atlas has the hue of single leaves scanned flat; photographs of beech,
+// birch and mixed woods beside Spa and the Nordschleife have crowns of blue 0.60-0.77 of green (sRGB), where those leaves
+// have 0.51-0.54: their cuticles mirror the sky at every angle.
+const LEAF_GREY = 0.18;
 const WGSL_VEG_TYPES = /* wgsl */`
 struct Inst { a: vec4f, b: vec4f }
 struct TypeI { lod: vec4f, imp: vec4f, look: vec4f, misc: vec4f, prof0: vec4f, prof1: vec4f, leaf: vec4f }
+// No two trees of a stand are as broad for their height: the plant's scale across and up
+fn stature(I: Inst) -> vec3f { let w = I.b.x * mix(0.8, 1.2, fract(I.b.z * 5.31)); return vec3f(w, I.b.x, w); }
 fn standAO(stand: vec2f, lh: f32) -> f32 { return 1.0 - stand.x * 0.6 * (1.0 - sat(lh / max(stand.y * 0.8, 1.0))); }`;
 
 // Wind, in three levels (Sousa, "Vegetation Procedural Animation and Shading in Crysis", GPU Gems 3 ch. 16, 2007;
@@ -114,8 +119,9 @@ fn outsideLod(pixel: vec2f, interval: vec2f) -> bool {
 }
 fn rotY(p: vec3f, c: f32, s: f32) -> vec3f { return vec3f(c * p.x + s * p.z, p.y, -s * p.x + c * p.z); }
 fn unrotY(p: vec3f, c: f32, s: f32) -> vec3f { return vec3f(c * p.x - s * p.z, p.y, s * p.x + c * p.z); }
-// instance tint: per tree a shift between darker blue-green and lighter yellow-green
-fn treeTint(t: f32) -> vec3f { return mix(vec3f(0.68, 0.8, 1.04), vec3f(1.39, 1.29, 0.81), t); }
+// Instance tint: from tree to tree a stand differs by a quarter in brightness and a little in hue, one in twenty-five
+// more: it leafed out or is turning before the rest
+fn treeTint(t: f32) -> vec3f { return mix(vec3f(0.78, 0.83, 0.92), vec3f(1.18, 1.14, 0.95), t) * mix(vec3f(1.0), vec3f(1.12, 1.0, 0.86), smoothstep(0.96, 1.0, t)); }
 `;
 
 const VEG_WGSL = /* wgsl */`
@@ -161,7 +167,7 @@ fn flutterK(code: u32) -> f32 { return select(1.0, 3.0, code == ${8 + FOLIAGE.PO
 // world position of a vertex at time t: yaw, main bending, then branch and leaf motion
 fn windPos(v: VIn, I: Inst, H: f32, t: f32) -> vec3f {
   let c = cos(I.a.w); let s = sin(I.a.w);
-  let lp = rotY(v.pos * I.b.x, c, s);
+  let lp = rotY(v.pos * stature(I), c, s);
   let seed = fract(I.b.z);
   let g = gustAt(I.a.xyz, t);
   let dir = vec3f(view.wind.x, 0.0, view.wind.y);
@@ -298,12 +304,11 @@ fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad, front: bool) -> 
     // a leaf lit from behind its visible face transmits, it does not reflect)
     let Nc = Nv + Nl * (2.0 * max(-dot(Nv, Nl), 0.0));
     o.N = normalize(Nl * (1.0 - wc) + Nc * wc);
-    var col = ta.rgb * in.look.rgb;
+    var col = mix(ta.rgb, vec3f(luma(ta.rgb)), ${LEAF_GREY}) * in.look.rgb;
     // sprays differ: some darker and bluer, some brighter
     let r = in.col.a;
-    col *= mix(vec3f(0.7, 0.8, 0.93), vec3f(1.27, 1.16, 0.96), r);
-    col *= mix(vec3f(0.78, 0.82, 0.9), vec3f(1.2, 1.14, 0.92), in.bough);
-    col = mix(col, vec3f(luma(col)), ${LEAF_GREY});
+    col *= mix(vec3f(0.74, 0.8, 0.9), vec3f(1.25, 1.18, 1.0), r);
+    col *= mix(vec3f(0.82, 0.85, 0.9), vec3f(1.16, 1.12, 0.96), in.bough);
     var rough = LEAF_ROUGH[layer];
     if (!front && layer >= ${FOLIAGE.OAK} && layer != ${FOLIAGE.DEAD}) {
       col = mix(col * 1.3, vec3f(luma(col) * 1.3), 0.18);
@@ -466,13 +471,15 @@ struct GOutD {
   let I = inst[id];
   let T = types[u32(I.b.y)];
   let c = cos(I.a.w); let s = sin(I.a.w);
-  let sc = I.b.x;
+  let sc = I.b.x; let size = stature(I);
   let cy = (T.imp.y + T.imp.z) * 0.5;
   let ctr = I.a.xyz + vec3f(0.0, cy * sc, 0.0);
   let shadow = du.view > 0u;
   var eyeW = -view.camFwd.xyz;
   if (!shadow) { eyeW = normalize(view.camPos.xyz - ctr); }
-  var el = unrotY(eyeW, c, s);
+  // (in the baked tree's own space, where this one's stature is taken out: a line of sight stays one)
+  var el = unrotY(eyeW, c, s) / size;
+  let squash = 1.0 / length(el);                               // metres here to a metre there, along the line of sight
   el = normalize(vec3f(el.x, max(el.y, 0.0), el.z) + vec3f(0.0, 1e-4, 0.0));
   let g = clamp(hemiEnc(el) * (F - 1.0), vec2f(0.0), vec2f(F - 1.0 - 1e-3));
   let rV = frameRight(el); let uV = cross(el, rV);
@@ -501,12 +508,12 @@ struct GOutD {
   let bulge = select(0.0, front, col == 1u && !shadow);
   let q = rV * (corner.x * hx) + uV * (corner.y * hy) + el * bulge;
   // world position with the wind's main bending (about the plant's base, as on the mesh)
-  let lp = rotY(q * sc, c, s) + vec3f(0.0, cy * sc, 0.0);
+  let lp = rotY(q * size, c, s) + vec3f(0.0, cy * sc, 0.0);
   let H = T.imp.z * sc; let seed = fract(I.b.z); let t = view.camPos.w;
   let p = I.a.xyz + bendKeep(lp, mainSway(lp.y, H, seed, I.a.xyz, t));
   let pPrev = I.a.xyz + bendKeep(lp, mainSway(lp.y, H, seed, I.a.xyz, t - view.camFwd.w));
   o.dsw = p - pPrev;
-  o.bul = rotY(el * (bulge * sc), c, s);
+  o.bul = rotY(el * size * bulge, c, s);
   var f0 = round(g); // shadow silhouette from the nearest grid frame along the light direction
   if (!shadow) {
     let cell = floor(g); let f = g - cell;
@@ -517,13 +524,16 @@ struct GOutD {
     o.uv1 = projectFrame(T, f1, q, hx);
     o.uv2 = projectFrame(T, f2, q, hx);
     o.fr.y = f1.x + f1.y * F; o.fr.z = f2.x + f2.y * F;
-    o.w = w;
+    // Halfway between two frames a bough is seen twice, half a metre apart, and the crown's outline blurs: the nearest
+    // frame rules, and the change to the next is kept short.
+    w = max(w * w * w / dot(w * w, w) - 0.02, vec3f(0.0));
+    o.w = w / (w.x + w.y + w.z);
   }
   o.uv0 = projectFrame(T, f0, q, hx);
   o.fr.x = f0.x + f0.y * F;
   o.world = p;
   // World metres per pixel at the billboard centre. A shadow cascade is orthographic.
-  let texel = 2.0 * hx * sc / ${IMP.FW}.0;
+  let texel = 2.0 * hx * size.x / ${IMP.FW}.0;
   var pix = 2.0 * view.misc.y * view.size.w;
   if (!shadow) { pix *= dot(ctr - view.camPos.xyz, view.camFwd.xyz); }
   let lvl = clamp(log2(max(pix / texel, 1.0)), 0.0, select(4.0, 2.0, shadow));
@@ -532,7 +542,7 @@ struct GOutD {
   o.stand = vec4f(floor(I.b.z) / 7.0, T.imp.z * sc, I.a.y, T.misc.z);
   o.fade = lodInterval(id);
   // the bake's depth radius (trees.js: hypot(crown radius, half height)), for the shadow caster's depth offset
-  o.dz = vec4f(eyeW, length(vec2f(T.imp.x, (T.imp.z - T.imp.y) * 0.5)) * sc);
+  o.dz = vec4f(eyeW, length(vec2f(T.imp.x, (T.imp.z - T.imp.y) * 0.5)) * squash);
   o.pos = view.viewProj * vec4f(p, 1.0);
   return o;
 }
@@ -555,7 +565,6 @@ fn impNormal(fr: f32, uv: vec2f, layer: i32, lvl: f32) -> vec4f {
 fn impShade(in: IOut, offset: bool) -> GOutD {
   if (outsideLod(in.pos.xy, in.fade)) { discard; }
   let layer = i32(in.rot.w); let lvl = in.rot.z;
-  let boost = 1.0 + lvl * 0.3;
   var w = in.w;
   if (!offset) {
     if (w.z <= min(w.x, w.y)) { w.z = 0.0; } else if (w.x <= w.y) { w.x = 0.0; } else { w.y = 0.0; }
@@ -573,9 +582,10 @@ fn impShade(in: IOut, offset: bool) -> GOutD {
   if (use2) { a2 = impSample(in.fr.z, in.uv2, layer, lvl); }
   let cov = a0.a * w.x + a1.a * w.y + a2.a * w.z;
   // The outline of a crown is made of sprays with daylight between them: there the baked coverage is a fraction, and a
-  // random cut fixed to the crown (as alphaCut in VEG_WGSL) lets that share of the pixels stand.
+  // random cut fixed to the crown (as alphaCut in VEG_WGSL) lets that share of the pixels stand. The cut runs over the
+  // whole range: any narrower one fills the gaps in, and a spruce of ragged boughs turns to a clipped cypress far off.
   let q = in.uv0 * vec2f(${IMP.FW}.0, ${IMP.FH}.0) * 2.6 / exp2(floor(lvl));
-  if (cov * boost < mix(0.5, hash21(floor(q) + floor(in.stand.yz * 7.0)), 0.5)) { discard; }
+  if (cov < clamp(hash21(floor(q) + floor(in.stand.yz * 7.0)), 0.04, 0.96)) { discard; }
   let cw0 = w.x * a0.a; let cw1 = w.y * a1.a; let cw2 = w.z * a2.a;
   let inv = 1.0 / max(cw0 + cw1 + cw2, 1e-4);
   let b0 = cw0 * inv; let b1 = cw1 * inv; let b2 = cw2 * inv;
@@ -590,10 +600,7 @@ fn impShade(in: IOut, offset: bool) -> GOutD {
   let depthZ = z0 + z1 + z2;
   let ao = o0 + o1 + o2;
   var s = surfaceDefault();
-  // the tree's tint goes in where the mesh has it, before the step toward grey (which the bake took without a tint):
-  // laid over the baked colour it made every tree change its shade as the mesh handed over
-  let tinted = max((col - vec3f(luma(col) * ${LEAF_GREY})) / ${1 - LEAF_GREY}, vec3f(0.0)) * in.look.rgb;
-  s.albedo = mix(tinted, vec3f(luma(tinted)), ${LEAF_GREY});
+  s.albedo = col * in.look.rgb;
   s.N = rotY(Nl, in.rot.x, in.rot.y);
   // depth: the baked crown surface (in units of the depth radius along the frame's direction, measured from the
   // plane through the crown's centre: the hull's bulge taken out), or the hull's own
@@ -726,7 +733,7 @@ fn lodCutoffs(T: TypeI, dist: f32, size: f32, hasImp: bool, lateral: f32) -> u32
   if (!(m0 || m1 || m2)) { return; }
   vis[i] = packed;
   let ctr = I.a.xyz + vec3f(0.0, (T.imp.y + T.imp.z) * 0.5 * sc, 0.0);
-  let span = vec2f(T.imp.x, (T.imp.z - T.imp.y) * 0.5) * sc;
+  let span = vec2f(T.imp.x, (T.imp.z - T.imp.y) * 0.5) * stature(I).xy;
   let rad = length(span) + 0.8;
   let off = u32(T.misc.x);
   for (var v = 0u; v < cu.n.y; v++) {

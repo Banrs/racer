@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 
 // settings.js reads and writes window.localStorage: a small in-memory one stands in for it
 const store = new Map();
@@ -142,6 +141,4 @@ test('jump start banner: the seconds the race gave', () => {
   assert.equal(jumpStartText({}, null), 'Jump start');
   assert.equal(jumpStartText({}, { penalty: 0 }), 'Jump start');
   assert.equal(jumpStartText({ dsq: true, penalty: 0 }, { penalty: 9999 }), 'Jump start — DISQUALIFIED');
-  // main.js needs a browser, so read it: the banner is this text for the event and the driver's car
-  assert.match(readFileSync(new URL('../src/main.js', import.meta.url), 'utf8'), /e\.type === 'jumpStart' && mine\) ui\.message\(jumpStartText\(e, pl\),/);
 });

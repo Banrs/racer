@@ -34,10 +34,7 @@ const medalFor = (lap, times) => (lap > 0 ? times.findLastIndex((t) => lap <= t)
 
 // The stored best lap for a circuit and car: { lap (s), marks (the lap time at each mark along the lap) }, or null.
 // (The game takes it only if the circuit still has as many marks: game.js start.)
-function loadTrace(circuit, car) {
-  const t = loadJSON(TRACE_KEY + circuit + '.' + car);
-  return t && t.lap > 0 && Array.isArray(t.marks) ? { lap: t.lap, marks: Float32Array.from(t.marks, (x) => +x || 0) } : null;
-}
+const loadTrace = (circuit, car) => loadJSON(TRACE_KEY + circuit + '.' + car);
 const saveTrace = (circuit, car, lap, marks) => saveJSON(TRACE_KEY + circuit + '.' + car, { lap, marks: Array.from(marks, (x) => Math.round(x * 1000) / 1000) });
 
 export { MEDAL_PACE, soloLap, medalTimes, medalFor, loadTrace, saveTrace };

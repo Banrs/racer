@@ -8,11 +8,16 @@ import { WGSL_COMMON } from './common.js';
 import { WGSL_FARFIELD } from './farfield.js';
 import { clamp } from '../core/math.js';
 
-const SUN_ILLUMINANCE = [120000, 118000, 114500];   // lux above the atmosphere, slightly warm white
+// The sun and the air in linear sRGB. A sky computed at three wavelengths and shown as red, green and blue comes out too
+// deep and too green by day and magenta after sunset, because the primaries are not single wavelengths. So these are the
+// values with which this model's sun and sky meet a spectral one (15 wavelengths, 400-680 nm, the solar spectrum and ozone
+// cross-section of Bruneton 2017, CIE 1931 observer) within some 2 % at suns from 61 degrees up to 3.5 below the horizon.
+const SUN_ILLUMINANCE = [145900, 128800, 128400];   // lux above the atmosphere (132,500 in all)
+const RAY_S = [7.11e-3, 14.24e-3, 33.05e-3], OZO_A = [2.51e-3, 1.749e-3, 0.08e-3];       // Rayleigh scattering and ozone absorption per km
 // The full moon as the light source: about 0.32 lux above the atmosphere (0.27 at the ground with the moon high), a
 // little redder than sunlight (the lunar soil's albedo rises toward the red). The moonlit sky is the daylit sky
 // scattered from this source, so the same model renders it.
-const MOONLIGHT = [2.75e-6, 2.67e-6, 2.45e-6];
+const MOONLIGHT = [2.45e-6, 2.38e-6, 2.18e-6];
 const SKY_VIEW_SIZE = [192, 108];
 const TRANS_SIZE = [256, 64];
 const MS_SIZE = 32;
@@ -24,16 +29,16 @@ const RG = 6360, RT = 6460;
 // Mie (aerosol) coefficients per km at sea-level density, as Hillaire 2020 and UE's SkyAtmosphere give them:
 // scattering 3.996e-3 and extinction 4.440e-3, so absorption 0.444e-3 and a single-scattering albedo of 0.9, that of
 // continental aerosol (OPAC, Hess et al. 1998).
-const RAY_S = [5.802e-3, 13.558e-3, 33.1e-3], MIE_S = 3.996e-3, MIE_A = 0.444e-3, OZO_A = [0.65e-3, 1.881e-3, 0.085e-3];
+const MIE_S = 3.996e-3, MIE_A = 0.444e-3;
 const PRE_COUNT = 40, IRR_SQ = 10;
 
 const WGSL_ATMO = /* wgsl */`
 const RG = 6360.0;
 const RT = 6460.0;
-const RAY_S = vec3f(5.802e-3, 13.558e-3, 33.1e-3);
-const MIE_S = 3.996e-3;
-const MIE_A = 0.444e-3;
-const OZO_A = vec3f(0.65e-3, 1.881e-3, 0.085e-3);
+const RAY_S = vec3f(${RAY_S});
+const MIE_S = ${MIE_S};
+const MIE_A = ${MIE_A};
+const OZO_A = vec3f(${OZO_A});
 struct AtmoU {
   sunDir: vec4f,     // xyz light direction, w night skyglow
   p0: vec4f,         // x = camera altitude (km above sea level), y = haze amount, z = haze scale height (km), w = haze base altitude (km)
@@ -468,7 +473,10 @@ class Atmosphere {
     // extinction of 0.052 / km, and with the air's 0.012 a meteorological range (Koschmieder, V = 3.912 / extinction)
     // of about 60 km, within the 40-80 km of a clear summer day in the Alps.
     this.setAir();
-    this.hazeScale = 0.45;    // km
+    // It fills the boundary layer, on a summer day a kilometre or two deep: with the circuits' surface values that makes an
+    // aerosol optical depth of 0.08 to 0.17, as AERONET measures over western Europe. A shallow layer leaves the air of a
+    // high summit above it: a dark, deep blue sky, and shade that is lit by nothing else.
+    this.hazeScale = 1.5;    // km
     this.groundAlbedo = 0.25;
     this.mieG = 0.78;
     this.sunColor = [0, 0, 0];

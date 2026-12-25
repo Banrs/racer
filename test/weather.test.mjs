@@ -5,59 +5,55 @@ import { Weather, gripOf, waterHeld } from '../src/sim/weather.js';
 import { Race } from '../src/sim/race.js';
 import { REFERENCE_FILM, sweptFilm, CAP_VOLUME, MIN_RESOLVED, PANE_BINS, PaneRain } from '../src/render/rainPhysics.js';
 import { LensWater } from '../src/render/windscreen.js';
-import { rainBudget, streakBudget, classShare } from '../src/render/rain.js';
+import { faintest, reachOf } from '../src/render/rain.js';
 import { Volumetrics } from '../src/render/volumetrics.js';
+import { LANES } from '../src/world/track/drainage.js';
 import { course } from './helpers.mjs';
 
-test('dense rain consolidates the small drops continuously, retaining the large drops and light showers', () => {
-  for (const cap of [150000, 400000, 800000, 1500000]) {
-    let last = [1, 1, 1, 1, 1, 1];
-    for (let i = 0; i <= 80; i++) {
-      const rate = i / 4;
-      const shares = last.map((_, bin) => classShare(bin, rate, cap));
-      for (let bin = 0; bin < shares.length; bin++) {
-        const p = shares[bin];
-        assert.ok(p >= 0.16 && p <= last[bin] && last[bin] - p < 0.05);
-        if (rate <= 1.5 || bin >= 4) assert.equal(p, 1);
-        if (bin) assert.ok(p >= shares[bin - 1]);
-        assert.ok(p <= classShare(bin, rate, 1500000));
-      }
-      last = shares;
-    }
-    assert.ok(last[0] < 0.5 && last[3] > 0.8);
+test('a streak is drawn as far off as it can be seen, and no more of them than the tier holds', () => {
+  const blur = 0.42 * 2 * 0.52 / 1080, tau = 0.25 / 50;
+  for (const [r, a] of [[0.5e-3, 4], [0.5e-3, 70], [1.5e-3, 8], [3e-3, 9]]) {
+    // the coverage at the middle of a streak at the distance of reachOf is the least one drawn
+    const z = reachOf(r, a, blur, 0.002), sg = blur * z;
+    assert.ok(Math.abs(0.5 * r * r / (sg * Math.hypot(sg, tau * a)) / 0.002 - 1) < 1e-6);
+    assert.ok(reachOf(r, a * 2, blur, 0.002) < z && reachOf(r, a, blur, 0.004) < z && reachOf(r * 1.5, a, blur, 0.002) > z);
+  }
+  const falling = [0.35, 0.5, 0.7, 1, 1.5, 3].map((mm, i) => [mm * 1e-3, 900 / 2.2 ** i, [0, -3 - i, 0]]);
+  const rushing = falling.map(([r, n, v]) => [r, n, [0, v[1], -70]]);
+  let last = 0;
+  for (const cap of [100000, 250000, 500000, 1000000]) {
+    const still = faintest(0.92, 0.52, blur, falling, 0.4, cap), fast = faintest(0.92, 0.52, blur, rushing, 1.2, cap);
+    assert.ok(still.count <= cap && fast.count <= cap && still.count > 0.5 * Math.min(cap, last || cap));
+    // at speed each streak is fainter, so fewer are in reach and a tier has less to leave out
+    assert.ok(fast.faint <= still.faint && fast.faint >= 0.002);
+    last = still.count;
   }
 });
 
-test('faint streak sampling leaves sparse rain intact and preserves integrated opacity through the fade', () => {
-  assert.equal(streakBudget(1, -1, false), 3e-4);
-  const limit = streakBudget(25, -0.4, false);
-  assert.ok(streakBudget(25, 0.5, false) < limit);
-  assert.ok(streakBudget(25, -0.4, true) < limit);
-  assert.ok(limit < 0.008);
-  for (const peak of [3e-4, 0.001, 0.0025, limit * 0.99, limit, 0.2]) {
-    const p = Math.min(1, peak / limit), s = 0.45 * Math.min(p, 1 - p);
-    let sum = 0;
-    for (let k = 0; k < 65536; k++) {
-      const rank = (k + 0.5) / 65536;
-      const x = p === 1 ? 1 : Math.min(1, Math.max(0, (p - rank + s) / (2 * s)));
-      const gain = x * x * (3 - 2 * x) / p;
-      if (peak >= limit) assert.equal(gain, 1);
-      sum += gain;
-    }
-    assert.ok(Math.abs(sum / 65536 - 1) < 1e-6);
-  }
-});
-
-test('water picked up by a tyre follows bank, drainage length, rainfall and residual wetness', () => {
-  const flat = { hw: 5, slope: 0, grade: 0, edgeShift: 0.7 };
-  const bank = { ...flat, slope: 0.03 };
-  const uphill = sweptFilm(bank, 3.7, 10, 1);
-  const downhill = sweptFilm(bank, -2.3, 10, 1);
+test('water picked up by a tyre follows fall, drainage length, rainfall and residual wetness', () => {
+  const at = (run, fall = 0.03) => ({ run, fall }), uphill = sweptFilm(at(2), 10, 1), downhill = sweptFilm(at(8), 10, 1);
   assert.ok(Math.abs(downhill / uphill - 4 ** 0.43) < 1e-6);
-  assert.ok(Math.abs(sweptFilm(bank, -2.3, 20, 1) / downhill - 2 ** 0.59) < 1e-6);
-  assert.ok(Math.abs(sweptFilm(flat, 3.7, 10, 1) - sweptFilm(flat, -2.3, 10, 1)) < 1e-9);
-  assert.equal(sweptFilm(flat, 0, 0, 0.5), REFERENCE_FILM * 0.25);
-  assert.equal(sweptFilm(flat, 0, 21, 0), 0);
+  assert.ok(Math.abs(sweptFilm(at(8), 20, 1) / downhill - 2 ** 0.59) < 1e-6);
+  assert.ok(sweptFilm(at(8, 0.01), 10, 1) > downhill);
+  assert.equal(sweptFilm(at(5), 0, 0.5), REFERENCE_FILM * 0.25);
+  assert.equal(sweptFilm(at(5), 21, 0), 0);
+});
+
+test('rain runs down the road it falls on: more of it the lower the place, and none lost on the way', async () => {
+  for (const id of ['spa', 'arvenne']) {
+    const track = await course(id), { rows, run, across } = track.drainage, low = [], high = [];
+    assert.ok(run.every((m) => m > 0 && m <= 120));
+    for (let j = 0; j < rows; j++) {
+      const fall = across[j * LANES + 6];
+      if (Math.abs(fall) < 0.03) continue;
+      const [a, b] = fall > 0 ? [1, LANES - 2] : [LANES - 2, 1];      // (it rises to the left with the lane's number)
+      low.push(run[j * LANES + a]); high.push(run[j * LANES + b]);
+    }
+    const mean = (x) => x.reduce((s, v) => s + v, 0) / x.length;
+    assert.ok(low.length > 100 && mean(low) > 2.5 * mean(high), `${id}: ${mean(low)} m against ${mean(high)}`);
+    const f = track.frame(700.25), here = track.drainage.at(f, 0);
+    assert.ok(here.run > 0 && Math.abs(here.fall - Math.hypot(f.slope, f.grade)) < 0.02);
+  }
 });
 
 test('lens integrates headwind, spray and rain at the same rate across frame times', () => {
@@ -67,7 +63,7 @@ test('lens integrates headwind, spray and rain at the same rate across frame tim
     const lens = new LensWater();
     let events = 0;
     for (let i = 0; i <= 3 * hz; i++) {
-      lens.set(1, 48, 1 / hz, 'lens', 'chase', spray, 10, 0.003, camera, car);
+      lens.set(1, 48, 1 / hz, 'lens', 'nose', spray, 10, 0.003, camera, car);
       if (i > 0) events += lens.u[44];
       lens.reset = false; // the GPU consumes reset at the end of each frame
     }
@@ -82,15 +78,15 @@ test('lens integrates headwind, spray and rain at the same rate across frame tim
 
 test('lens pauses, drains and never overlays the enclosed cockpit', () => {
   const lens = new LensWater();
-  lens.set(1, 45, 1/30, 'lens', 'chase');
+  lens.set(1, 45, 1/30, 'lens', 'nose');
   assert.ok(lens.active);
   lens.reset = false;
   const seed = lens.seed;
-  lens.set(1, 45, 0, 'lens', 'chase');
+  lens.set(1, 45, 0, 'lens', 'nose');
   assert.equal(lens.seed, seed);
-  lens.set(0, 0, 1/30, 'lens', 'chase');
+  lens.set(0, 0, 1/30, 'lens', 'nose');
   assert.ok(lens.active);
-  for (let i = 0; i < 300; i++) lens.set(0, 0, 1/30, 'lens', 'chase');
+  for (let i = 0; i < 300; i++) lens.set(0, 0, 1/30, 'lens', 'nose');
   assert.ok(!lens.active);
   lens.set(1, 35, 1/30, 'visor', 'glass', 4e-7);
   assert.ok(!lens.active);
@@ -152,16 +148,6 @@ test('moving glass encounters more, finer drops with a frame-rate independent si
   };
   const counts = run(60);
   for (const hz of [24, 30, 120]) assert.deepEqual(run(hz), counts);
-});
-
-test('rain budgets allow room for the sweep and size-class fade before a camera cut', () => {
-  for (const cap of [150000, 400000, 800000, 1500000]) {
-    const still = rainBudget(0.92, 0.52, 1200, 0.1, cap);
-    const moving = rainBudget(0.92, 0.52, 1200, 0.65, cap);
-    const wide = rainBudget(1.44, 0.65, 1200, 0.65, cap);
-    assert.ok(still.radius > moving.radius && moving.radius > wide.radius && wide.radius > 0.5);
-    for (const view of [still, moving, wide]) assert.ok(view.planned * 1.125 < cap);
-  }
 });
 
 test('the still kinds keep the grip the Weather setting always had', () => {

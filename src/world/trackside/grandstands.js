@@ -244,10 +244,11 @@ function buildStand(scene, lights, B0, seed) {
     for (let k = 0; k < nb; k++) {
       const m = k + 0.5, t = b.tg - FLOOD / b.reach, at = (du, dt, dh) => { const q = b.at(uOf(m), t + dt), p = C3(m, q.l, q.h - dh), T = Tk(m); return [p[0] + T[0] * du, p[1], p[2] + T[2] * du]; };
       const pane = (w, r, dh, mat, col, uv) => S.quad(at(-w, -r / b.reach, dh), at(w, -r / b.reach, dh), at(w, r / b.reach, dh), at(-w, r / b.reach, dh), mat, col, DOWN, uv);
-      pane(0.8, 0.28, 0.015, SM.PAINT, COL.graphite); pane(0.72, 0.2, 0.03, SM.LAMP, COL.lamp, [90000, 0, 90000, 0]);
-      if (k % 4 === 2) lights.push({ pos: at(0, -0.6 / b.reach, 0.6), at: W(m, -B.st[k].dF * 0.85, -FLOOR), color: [1.0, 0.95, 0.88], cd: 650000, range: 90, outer: 56 });
-      // work lights under the roof onto the seats
-      if (k % 4 === 0) { const r = n >> 1, tr = (b.lt - rowL(r) + 2) / b.reach, q = b.at(uOf(m), tr); lights.push({ pos: C3(m, q.l, q.h - 0.6), at: W(m, rowL(r), rowH(r)), color: [1.0, 0.9, 0.78], cd: 24000, range: 28, outer: 72 }); }
+      pane(0.8, 0.28, 0.015, SM.PAINT, COL.graphite); pane(0.72, 0.2, 0.03, SM.LAMP, COL.lamp, [40000, 0, 40000, 0]);
+      if (k % 4 === 2) lights.push({ pos: at(0, -0.6 / b.reach, 0.6), at: W(m, -B.st[k].dF * 0.85, -FLOOR), color: [1.0, 0.95, 0.88], cd: 160000, range: 90, outer: 56 });
+      // work lights under the roof onto the seats (some fifty lux: a stand is no studio, and beside a road lit by headlamps ten
+      // times that is a white hole in the picture)
+      if (k % 4 === 0) { const r = n >> 1, tr = (b.lt - rowL(r) + 2) / b.reach, q = b.at(uOf(m), tr); lights.push({ pos: C3(m, q.l, q.h - 0.6), at: W(m, rowL(r), rowH(r)), color: [1.0, 0.9, 0.78], cd: 5000, range: 28, outer: 72 }); }
     }
     scene.add(S.mb, true, 'grandstand');
     scene.add(G.mb, false, 'grandstand-glass', null, true);
@@ -356,9 +357,9 @@ function buildStand(scene, lights, B0, seed) {
         for (const h of [hm - 1.05, hm - 0.3]) {
           const q = (du, l, dh) => P(k + 0.5, du, l, h + dh);
           S.beam(q(-1.35, lm - 0.75, 0), q(1.35, lm - 0.75, 0), 0.4, 0.4, 0.4, SM.PAINT, COL.graphite);
-          S.quad(q(-1.3, lm - 0.96, -0.18), q(1.3, lm - 0.96, -0.18), q(1.3, lm - 0.96, 0.18), q(-1.3, lm - 0.96, 0.18), SM.LAMP, COL.lamp, tt, [100000, 0, 100000, 0]);
+          S.quad(q(-1.3, lm - 0.96, -0.18), q(1.3, lm - 0.96, -0.18), q(1.3, lm - 0.96, 0.18), q(-1.3, lm - 0.96, 0.18), SM.LAMP, COL.lamp, tt, [40000, 0, 40000, 0]);
         }
-        lights.push({ pos: W(k + 0.5, lm - 1.2, 16.5), at: W(k + 0.5, -B.st[k].dF * 0.7, 0), color: [1.0, 0.95, 0.88], cd: 90000, range: 60, outer: 60 });
+        lights.push({ pos: W(k + 0.5, lm - 1.2, 16.5), at: W(k + 0.5, -B.st[k].dF * 0.7, 0), color: [1.0, 0.95, 0.88], cd: 30000, range: 60, outer: 60 });
       }
     }
 

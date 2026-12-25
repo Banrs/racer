@@ -60,7 +60,7 @@ const BLUR_CS = /* wgsl */`
 const wgslLocalExposure = (binding) => /* wgsl */`
 ${GRID_RANGE}
 @group(0) @binding(${binding}) var toneGrid: texture_3d<f32>;
-fn localGain(rgb: vec3f, broad: vec3f, uv: vec2f, night: f32) -> f32 {
+fn localGain(rgb: vec3f, broad: vec3f, uv: vec2f) -> f32 {
   let l = log2(max(luma(rgb), 1e-5));
   let z = clamp((l - LOG_MIN) / LOG_RANGE, 0.0, 1.0) * ${SLICES - 1}.0;
   let g = textureSampleLevel(toneGrid, lin, vec3f(uv, (z + 0.5) / ${SLICES}.0), 0.0).xy;
@@ -68,8 +68,7 @@ fn localGain(rgb: vec3f, broad: vec3f, uv: vec2f, night: f32) -> f32 {
   let own = select(wide, g.x / max(g.y, 1e-7) * LOG_RANGE + LOG_MIN, g.y > 1e-6);
   // stops above (sky, clouds, a white wall in the sun) or below (under a car, a cabin) the exposure's middle grey
   let d = clamp(mix(own, wide, 0.3) - log2(0.18), -6.0, 6.0);
-  // By night the dark stays dark: only the glare of lamps is held back.
-  return exp2(d * select(-mix(0.13, 0.08, night), -0.24, d > 0.0));
+  return exp2(d * select(-0.1, -0.24, d > 0.0));
 }`;
 
 class LocalExposure {

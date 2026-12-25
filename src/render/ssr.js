@@ -677,7 +677,7 @@ fn carLight(ch: CarHit, hp: vec3f, rd: vec3f) -> vec3f {
     else if (zone == ${ZONE.CHROME}) { ca = vec3f(0.7); cf = 0.94; }
     else if (zone == ${ZONE.MIRROR}) { ca = vec3f(0.02); cf = 0.86; }        // silvered glass (mirrors.js)
     else if (zone == ${ZONE.GLASS}) { ca = vec3f(0.006); cf = 0.04; }
-    else if (zone == ${ZONE.CARBON}) { ca = vec3f(0.017); cf = 0.04; }
+    else if (zone == ${ZONE.CARBON}) { ca = vec3f(0.017); cf = 0.08; }         // (carsurface.js laminate)
     else if (zone == ${ZONE.HEADLIGHT}) { ca = vec3f(0.5); }
     else if (zone == ${ZONE.DRL}) { ca = vec3f(0.15); }
     else if (zone == ${ZONE.TAILLIGHT}) { ca = vec3f(0.3, 0.01, 0.005); }
@@ -955,7 +955,8 @@ fn reflectAt(t: vec2u, allowSkipRough: bool, pair: bool) -> bool {
     }
     let nr = textureLoad(gNormal, pix, 0);
     rough = max(nr.z, 0.04);
-    if (rough >= su.p0.x + su.p3.y || coatedMat(mat)) {         // (lacquer: its own pass)
+    // (lacquer has its own pass; the rough base under it, or under the thin skin of bare carbon, takes the light of surroundings.js)
+    if (rough >= su.p0.x + su.p3.y || coatedMat(mat) || (model == ${MODEL.CLEARCOAT} && rough > 0.3)) {
       textureStore(outTex, vec2i(t), vec4f(0.0, 0.0, 0.0, -2.0));
       return false;
     }
@@ -1661,7 +1662,20 @@ ${stride === 1 ? `  let z0 = tileW[te].w;
     ${stride === 1 ? 'textureStore(histOut, q, c0);' : ''}
     return;
   }
-  let blurK = ${stride === 1 ? 'smoothstep(0.09, 0.22, rough)' : 'smoothstep(0.1, 0.2, rough)'};
+${stride === 1 ? '  let blurK = smoothstep(0.09, 0.22, rough);' : `  // (dry, only the lobes wide enough to hide the reach: satin panels, a canopy's lining)
+  let wet = sat(view.misc.w * 5.0);
+  let blurK = smoothstep(mix(0.22, 0.1, wet), mix(0.36, 0.2, wet), rough);
+  if (blurK <= 0.0) { textureStore(outTex, q, c0); return; }
+  // The lobe's own shape on the screen: slopes spread a reflection by twice their angle in the plane of the ray and
+  // the normal, and across it by the sine of the grazing angle less. A round kernel smeared the trees mirrored in a wet
+  // road sideways into a soft sheet.
+  let toEye = -normalize(rayU);
+  let facing = clamp(dot(n0, toEye), 0.0, 1.0);
+  let inPlane = n0 - toEye * facing;
+  let tilt = vec2f(dot(inPlane, view.camRight.xyz), -dot(inPlane, view.camUp.xyz));
+  let along = select(vec2f(0.0, 1.0), normalize(tilt), dot(tilt, tilt) > 1e-6);
+  let across = vec2f(-along.y, along.x);
+  let narrow = max(facing, 0.12);`}
   let zTerm = 0.015 * max(z0, 0.1);
   let rw0 = rayWeight(c0.rgb);
   var sum = vec4f(c0.rgb, a0) * rw0;
@@ -1677,7 +1691,9 @@ ${stride === 1 ? `  let z0 = tileW[te].w;
   for (var i = 0; i < 8; i++) {
 ${stride === 1 ? `    let off = select(offsHalf[i], offsFull[i], sc <= 1);
     let ti = (ly + off.y + 2) * 12 + (lx + off.x + 2);
-    let ck = tileC[ti];` : `    let k = clamp(q + select(offsHalf[i], offsFull[i], sc <= 1) * ${stride}, vec2i(0), od - 1);
+    let ck = tileC[ti];` : `    let o = vec2f(select(offsHalf[i], offsFull[i], sc <= 1)) * ${stride}.0;
+    let k = clamp(q + vec2i(round(along * dot(o, along) + across * (dot(o, across) * narrow))), vec2i(0), od - 1);
+    if (all(k == q)) { continue; }
     let ck = textureLoad(src, k, 0);`}
     let dynK = step(1.5, ck.a);
     let ak = max(ck.a - 2.0 * dynK, 0.0);
@@ -1949,7 +1965,7 @@ class SSR {
   // reset: the temporal pass starts again; cut: last frame's view is not this one's (a camera cut), so the rays take
   // nothing from the screen. A reset that is no cut keeps the screen only where last frame's lit surfaces were carried
   // into a new target (carryLit): otherwise that target is new and empty.
-  run(enc, latest, reset, cut = reset, centre, wetness = 1, sunSin = 1) {
+  run(enc, latest, reset, cut = reset, centre, sunSin = 1) {
     if (this._carried) { this._carried.destroy(); this._carried = null; }
     const carried = !!this._carry;
     if (carried) {
@@ -2016,12 +2032,11 @@ class SSR {
     c.end();
     c = enc.beginComputePass({ label: 'ssr-blur' });
     dispatch2D(c, this.pBlur, this.gBlur, this.hw, this.hh);
-    // The first filter writes both the final texture and history. Spread
-    // long, noisy highlights across wet paving with two extra strides.
-    if (wetness > 0.02 || this.div === 1) {
-      dispatch2D(c, this.pBlur3, this.gBlur3, this.hw, this.hh, 16, 16);
-      dispatch2D(c, this.pBlur7, this.gBlur7, this.hw, this.hh, 16, 16);
-    }
+    // The first filter writes both the final texture and history. Two wider strides spread the long, noisy highlights of
+    // wet paving, and what a rough lining under a canopy sees: a few rays among sky, sunlit crowd and dark glass a frame,
+    // which without them stood there as drifting brown and blue stains.
+    dispatch2D(c, this.pBlur3, this.gBlur3, this.hw, this.hh, 16, 16);
+    dispatch2D(c, this.pBlur7, this.gBlur7, this.hw, this.hh, 16, 16);
     c.end();
     c = enc.beginComputePass({ label: 'lacquer' });
     c.setPipeline(this.pLacquer); c.setBindGroup(0, this.gLacquer[latest]); c.setBindGroup(1, this.gLacquerWorld);

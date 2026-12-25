@@ -88,11 +88,9 @@ test('the game names the rivals of a race on this machine, and the engineer has 
     if (line) said.push(line.text);
   }
   assert.deepEqual(said, ['AAA is 0.7 ahead. ' + ahead.ahead, 'BBB is right behind, 0.4. ' + behind.behind]);
-  // the title's demo and a network race have no rivals of this kind
-  g.start({ demo: true, car: 'redbull_rb17' });
-  assert.ok(g.entries.every((x) => x.rival === null) && g.race.cars.every((c) => c.driver === null));
+  // a network race has no rivals of this kind
   g.start({ car: 'redbull_rb17', cars: 4, laps: 1, role: 'client', seed: 3, humans: [{ slot: 0, name: 'Ada', car: 'redbull_rb17' }, { slot: 1, name: 'Bo', car: 'redbull_rb17' }], playerSlot: 1, heroSlot: 0 });
-  assert.ok(g.entries.every((x) => x.rival === null));
+  assert.ok(g.entries.every((x) => x.rival === null) && g.race.cars.every((c) => c.driver === null));
 });
 
 test('qualifying: the rivals\' laps come from their pace on the day, their one-lap style and the session\'s form', () => {

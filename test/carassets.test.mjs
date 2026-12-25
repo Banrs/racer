@@ -6,8 +6,9 @@ import { ZONE } from '../src/world/carslot.js';
 import { CAR_FERRARI_SF26 } from '../src/world/cars/ferrari_sf26.js';
 import { CAR_FERRARI_499P } from '../src/world/cars/ferrari_499p.js';
 import { CAR_FERRARI_296GT3 } from '../src/world/cars/ferrari_296gt3.js';
+import { mountsClear } from './helpers.mjs';
 
-for (const [car, bodyVertices, glass] of [[CAR_FERRARI_SF26, 156566, 114], [CAR_FERRARI_499P, 276806, 100], [CAR_FERRARI_296GT3, 267205, 82]]) {
+for (const [car, bodyVertices, glass] of [[CAR_FERRARI_SF26, 155603, 114], [CAR_FERRARI_499P, 276789, 100], [CAR_FERRARI_296GT3, 264487, 82]]) {
   test(`${car.id} geometry decodes with valid meshes and its mirror glass`, async () => {
     const model = await decodeCarGeometry(car);
     for (const name of ['body', 'wheel', 'wheelRear']) {
@@ -60,6 +61,7 @@ for (const [car, bodyVertices, glass] of [[CAR_FERRARI_SF26, 156566, 114], [CAR_
       }
       assert.equal(cells.size, n);
     }
+    for (const [view, gap] of mountsClear(model)) assert.ok(gap > 0.05, `the ${view} camera is ${(gap * 1000).toFixed(0)} mm clear of the car`);
     assert.ok(model.mirrorOptics?.length > 0 && model.mirrorOptics.every((o) => o.box), 'mirror optics');
   });
 }

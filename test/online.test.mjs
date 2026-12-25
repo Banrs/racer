@@ -29,17 +29,18 @@ const LOCATION = { protocol: 'http:', host: '127.0.0.1:8642' };
 // The Multiplayer page without a browser: createOnline and the menu's side of it, wired as src/main.js wires them (a
 // setting that changes in the menu goes to online.setting).
 function page({ switchCircuit = async () => {} } = {}) {
-  const views = [], settings = { car: 'ferrari_499p', aids: 'full', abs: 2, tc: 2, sc: 2, steerHelp: 2, autoGears: true, autoBoost: true };
+  const views = [], calls = [], settings = { car: 'ferrari_499p', aids: 'full', abs: 2, tc: 2, sc: 2, steerHelp: 2, autoGears: true, autoBoost: true };
   const ui = {
     screen: 'title', settings, showLobby: (v) => views.push(v), message() {},
     setSetting(key, value) { if (settings[key] === value) return; settings[key] = value; online.setting(key, value); },
   };
   const game = { race: { cars: [{ index: 0, raceDist: 0, s: 0, pos: [0, 0, 0], vel: [0, 0, 0], remote: true }], player: null }, raceOptions: { start: 'rolling' }, afterStep: null };
-  const online = createOnline({ ui, game: () => game, switchCircuit, startRace() {}, toTitle() {} });
-  return { online, ui, views };
+  const online = createOnline({ ui, game: () => game, switchCircuit, startRace: () => calls.push('startRace'), toTitle: () => calls.push('toTitle'), onGo: () => calls.push('go') });
+  return { online, ui, views, calls };
 }
-// a WebSocket that goes nowhere: the test reads what the page sent and plays the server's part (rx)
-function quietSockets() {
+// Runs fn with a page connected through a WebSocket that goes nowhere: the test reads what the page sent and plays the
+// server's part (rx).
+async function connected(fn, { switchCircuit, ...globals } = {}) {
   const made = [];
   class Quiet {
     constructor(url) { this.url = url; this.readyState = 1; this.sent = []; made.push(this); }
@@ -47,7 +48,13 @@ function quietSockets() {
     close() { this.readyState = 3; }
     rx(msg) { this.onmessage({ data: encodeJSON(msg).slice().buffer }); }
   }
-  return { Quiet, made };
+  await inBrowser({ location: LOCATION, WebSocket: Quiet, ...globals }, async () => {
+    const p = page({ switchCircuit });
+    p.online.connect('127.0.0.1:8642', 'A');
+    made[0].onopen();
+    made[0].rx({ type: 'welcome', id: 7 });
+    try { await fn(p, made[0]); } finally { p.online.leave(); }
+  });
 }
 const CONFIG = { seed: 1, cars: 4, settings: { circuit: 'arvenne', startLM: 'rolling', startF1: 'standing', difficulty: 0.62, field: 'same', weather: 'clear', timeOfDay: 'afternoon', contact: 'ghost' }, humans: [{ id: 7, name: 'A', car: 'ferrari_499p', slot: 0 }] };
 
@@ -92,44 +99,68 @@ test('a lobby setting changed twice in a row comes to rest: the room’s update 
 
 test('a page hidden since before the race was built says so once it has built it', async () => {
   for (const hidden of [true, false]) {
-    const { Quiet, made } = quietSockets();
-    await inBrowser({ location: LOCATION, WebSocket: Quiet, document: { hidden } }, async () => {
-      const { online } = page();
-      try {
-        online.connect('127.0.0.1:8642', 'A');
-        const ws = made[0];
-        ws.onopen();
-        ws.rx({ type: 'welcome', id: 7 });
-        online.away(hidden);                              // (the change of visibility itself, in the lobby: no race to be away from)
-        ws.rx({ type: 'race', config: CONFIG });
-        await turn();
-        const sent = ws.sent.map((m) => (m.type === 'away' ? 'away ' + m.away : m.type));
-        assert.deepEqual(sent, hidden ? ['hello', 'away true', 'loaded'] : ['hello', 'loaded'], `hidden: ${hidden}`);
-      } finally { online.leave(); }
+    await connected(async ({ online }, ws) => {
+      online.away(hidden);                              // (the change of visibility itself, in the lobby: no race to be away from)
+      ws.rx({ type: 'race', config: CONFIG });
+      await turn();
+      const sent = ws.sent.map((m) => (m.type === 'away' ? 'away ' + m.away : m.type));
+      assert.deepEqual(sent, hidden ? ['hello', 'away true', 'loaded'] : ['hello', 'loaded'], `hidden: ${hidden}`);
+    }, { document: { hidden } });
+  }
+});
+
+test('the reason the server stopped a race stays in the lobby until the next race', () => connected(({ views }, ws) => {
+  const reason = 'The race was stopped by an error on the server (boom).';
+  const lobby = { type: 'lobby', state: 'lobby', settings: {}, host: 0, players: [{ id: 7, name: 'A', control: true }] };
+  ws.rx(lobby);
+  ws.rx({ type: 'race', config: CONFIG });
+  assert.equal(views.at(-1).status, 'Building the circuit…');
+  // as the room sends them when it gives a race up
+  for (const m of [{ type: 'error', text: reason }, { type: 'end' }, lobby]) { ws.rx(m); assert.equal(views.at(-1).status, reason, `after '${m.type}'`); }
+  ws.rx({ type: 'race', config: CONFIG });
+  assert.equal(views.at(-1).status, 'Building the circuit…', 'the next race takes its place');
+  ws.rx({ type: 'end' });
+  assert.equal(views.at(-1).status, '', 'and a race that ends as races do leaves none');
+}, { switchCircuit: () => new Promise(() => {}) }));
+
+test('the end of a race takes its driver back to the lobby: not from the results, and nobody who is not in it', async () => {
+  for (const [id, screen, did] of [[7, 'hud', ['startRace', 'toTitle']], [7, 'results', ['startRace']], [3, 'hud', []]]) {
+    await connected(async ({ ui, calls }, ws) => {
+      ws.rx({ type: 'race', config: { ...CONFIG, humans: [{ ...CONFIG.humans[0], id }] } });
+      await turn();
+      ui.screen = screen;                               // (for one not in it: an offline race meanwhile)
+      ws.rx({ type: 'end' });
+      assert.deepEqual(calls, did, `player ${id}, on ${screen}`);
     });
   }
 });
 
-test('the reason the server stopped a race stays in the lobby until the next race', async () => {
-  const { Quiet, made } = quietSockets(), reason = 'The race was stopped by an error on the server (boom).';
-  await inBrowser({ location: LOCATION, WebSocket: Quiet }, async () => {
-    const { online, views } = page({ switchCircuit: () => new Promise(() => {}) });
-    try {
-      online.connect('127.0.0.1:8642', 'A');
-      const ws = made[0], lobby = { type: 'lobby', state: 'lobby', settings: {}, host: 0, players: [{ id: 7, name: 'A', control: true }] };
-      ws.rx({ type: 'welcome', id: 7 });
-      ws.rx(lobby);
-      ws.rx({ type: 'race', config: CONFIG });
-      assert.equal(views.at(-1).status, 'Building the circuit…');
-      // as the room sends them when it gives a race up
-      for (const m of [{ type: 'error', text: reason }, { type: 'end' }, lobby]) { ws.rx(m); assert.equal(views.at(-1).status, reason, `after '${m.type}'`); }
-      ws.rx({ type: 'race', config: CONFIG });
-      assert.equal(views.at(-1).status, 'Building the circuit…', 'the next race takes its place');
-      ws.rx({ type: 'end' });
-      assert.equal(views.at(-1).status, '', 'and a race that ends as races do leaves none');
-    } finally { online.leave(); }
-  });
+test('an end while the circuit builds leaves the loading screen and starts nothing', async () => {
+  let built;
+  await connected(async ({ views, calls }, ws) => {
+    ws.rx({ type: 'race', config: CONFIG });
+    ws.rx({ type: 'end' });
+    built();
+    await turn();
+    assert.deepEqual(calls, ['toTitle']);
+    assert.equal(views.at(-1).status, '');
+  }, { switchCircuit: () => new Promise((r) => { built = r; }) });
 });
+
+test('leaving a race, even twice, shows the page as not connected', () => connected(async ({ online, views, calls }, ws) => {
+  ws.rx({ type: 'race', config: CONFIG });
+  await turn();
+  ws.rx({ type: 'go' });
+  assert.deepEqual(calls, ['startRace', 'go']);
+  for (let i = 0; i < 2; i++) {
+    const n = views.length;
+    online.leave();
+    assert.equal(views.length, n + 1);
+    const { connected: on, lobby, status } = views.at(-1);
+    assert.deepEqual([on, lobby, status], [false, null, '']);
+  }
+  assert.equal(ws.readyState, 3);
+}));
 
 test('an address that is none gets a message where the connection’s state is shown, not an exception', async () => {
   // (Node's own WebSocket: like a browser's it throws a SyntaxError on these as it is made, before any connection)

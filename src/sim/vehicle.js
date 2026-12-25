@@ -133,6 +133,7 @@ class Car {
     this.assists = { abs: 2, tc: 2, sc: 1, steerHelp: 0, autoGears: true, autoBoost: true };
     this.allowReverse = false;
     this.boostEnergy = 1;
+    this.hotlap = false;            // one flying lap: the race arms the full store and spends it over that lap
     // active aero actuators and their public, normalised state (see AERO CHANNELS in src/world/carslot.js)
     this.aero = { trim: 0, airBrake: 0, lowDrag: 0, straightMode: 0, downforce: 0 };
     this._rand = mulberry32(index * 2654435761 + 12345);
@@ -274,10 +275,10 @@ class Car {
 
   // Automatic hybrid deployment, the map shared by the AI and the human's Auto mode: the share of the map's power
   // (scale x the motor's rating) to deploy now, 0..1. A joule spent at speed u raises it by dE / (m u), kept until the
-  // next braking point L m on: it saves dt ~ L dE / (m u^3). So the map spends where L / (m u^3) beats a threshold, and
-  // q = (1 - E) / E makes that threshold rise as the store empties: the charge settles where deployment matches
-  // harvest, with no reserve. Capped to what the rear tyres take beyond the engine's full-throttle drive (aids.js _tcCap), or to
-  // what the front tyres have to spare for a motor on their axle.
+  // next braking point L m on: it saves dt ~ L dE / (m u^3). So the map spends where L / (m u^3) beats a threshold:
+  // each race lap spends the steady harvest on that lap's best spots (the line's raceDeployThreshold), and a one-lap
+  // hotlap spends the whole store's best spots (hotlapDeployThreshold). Capped to what the rear tyres take beyond the
+  // engine's full-throttle drive (aids.js _tcCap), or to what the front tyres have to spare for a motor on their axle.
   _autoDeploy(scale) {
     const E = this.boostEnergy, p = this.p, W = this.wheels;
     let traction;
@@ -289,7 +290,10 @@ class Car {
       traction = Math.min(room, smoothstep(0.7, 0.9, this.tcF));
     }
     if (!this.line) return traction;
-    const q = (1 - E) / E, threshold = this.p.deploy.value * q * q;
+    const D = this.p.deploy;
+    const threshold = this.hotlap && this.line?.hotlapDeployThreshold ? this.line.hotlapDeployThreshold()
+      : this.line?.raceDeployThreshold ? this.line.raceDeployThreshold()
+        : D.value * ((1 - E) / E) ** 2;
     if (!threshold) return traction;                  // (a full store has no price)
     const u = Math.max(this.forwardSpeed, 20);
     return traction * smoothstep(0.75, 1.25, this.line.runAt(this.s) * 1e6 / (this.p.mass * u * u * u) / threshold);
@@ -309,7 +313,7 @@ class Car {
 
   // Active aero controller: picks the wing trim and air brake for this step and moves the actuators toward them
   // (first-order with a slew-rate limit, so the downforce never jumps). Writes this.aero (normalised channels).
-  //   hold      wings at maximum attack until the downforce reaches activeAero.holdKg, then trimmed to hold it
+  //   hold      wings at maximum attack, trimmed on a smooth curve through the anchors to the holdKg / holdMaxKg cap
   //   low drag  flat out on a straight above lowDragSpeed, for long enough: the wings trim further (less drag)
   //   air brake heavy braking at speed: add drag and move balance rearward within the same tyre load rating
   _activeAero(dt, u, thr, brk, st, wy) {
@@ -471,7 +475,7 @@ class Car {
     this.overtakeEligible = f1 && (!this.ai || this.ai.mode === 'race');
     const manual = (!f1 || this.overtakeEligible) && !!inp.boost;
     const deploy = this.gear > 0 && (manual || autoMode || p.autoBoostPower > 0) && thr > 0 && brk < 0.03 && !hb
-      && p.boostPower > 0 && this.boostEnergy > 0;
+      && p.boostPower > 0 && this.boostEnergy > 0 && !(this.hotlap && this.raceDist < 0);
     const mapScale = !autoMode && p.autoBoostPower > 0 ? p.autoBoostPower / p.boostPower : 1;   // the map's share
     // (by hand the LMH's boost follows the throttle; the map, and the F1, which harvests at part throttle, want it near full)
     const wanted = deploy && thr >= (manual && !p.partThrottleHarvest ? 0 : 0.9);

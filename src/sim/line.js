@@ -216,6 +216,47 @@ class RacingLine {
     return t;
   }
   runAt(s) { return this._lerp(this.run, s); }
+  // Hybrid deployment: rank the full-throttle spots of the reference profile by the lap time a joule buys,
+  // V = run / (m v^3), and take the best ones until the budget is committed. The marginal V is the map's threshold,
+  // so a lap spreads its energy over the fastest gains of the whole lap instead of emptying in the first sector.
+  _deployThreshold(budget, cache) {
+    const p = this.p;
+    if (p.boostPower <= 0) return Infinity;
+    if (this[cache] != null) return this[cache];
+    const { m: M, v, run, k, dl } = this, rows = [];
+    for (let i = 0; i < M; i++) {
+      const vi = v[i], vn = v[(i + 1) % M];
+      if (vi < 12 || vn < vi * 0.995) continue;                         // braking or slow apex
+      if (vi * vi * Math.abs(k[i]) > 0.85 * this._latAccel(vi, i, 1, 0, k[i])) continue;
+      const force = motorForceAt(p, vi, p.boostPower);
+      if (force <= 0) continue;
+      rows.push([run[i] * 1e6 / (p.mass * vi * vi * vi), force * dl[i] / p.efficiency]);   // battery joules
+    }
+    rows.sort((a, b) => b[0] - a[0]);
+    let used = 0, threshold = p.deploy?.lap ?? 0.02;
+    for (const [val, joule] of rows) {
+      if (used >= budget) break;
+      used += joule; threshold = val;
+    }
+    return (this[cache] = threshold);
+  }
+  hotlapDeployThreshold() {
+    const p = this.p;
+    return this._deployThreshold(p.boostCapacity * (p.deploy?.hotlapRegen ?? 1.18), '_deployLap');
+  }
+  // One race lap's sustainable harvest: estimated from the reference profile's braking distance (metres where the
+  // profile slows), so it follows each circuit's actual braking content rather than a fraction per lap. Spent on that
+  // lap's best spots; the battery then stays charged instead of dumping the initial store, so every race lap is alike.
+  raceDeployThreshold() {
+    const p = this.p, D = p.deploy;
+    if (D?.raceHarvest == null) return this._deployThreshold(p.boostCapacity * (D?.raceRegen ?? 0.5), '_deployRace');
+    if (this._brakeDist == null) {
+      let d = 0;
+      for (let i = 0, M = this.m; i < M; i++) if (this.v[(i + 1) % M] < this.v[i] * 0.995) d += this.dl[i];
+      this._brakeDist = d;
+    }
+    return this._deployThreshold(D.raceHarvest * this._brakeDist, '_deployRace');
+  }
   minAt(s) { return this._lerp(this.dMin, s); }
   maxAt(s) { return this._lerp(this.dMax, s); }
 

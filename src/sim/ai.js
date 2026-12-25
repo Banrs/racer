@@ -553,7 +553,8 @@ class AIDriver {
   // deploys instead, and trailing a car at half a second for a whole lap on full deployment would only empty the store.
   _boost(av) {
     const { car, lead } = this;
-    if (this.mode !== 'race' || car.p.boostPower <= 0 || car.boostEnergy <= 0 || car.gear <= 0 || car.throttle < 0.95 || car.brake > 0.03 || car.tcF < 0.8 || car.airborne) return false;
+    const reserve = car.p.deploy?.reserve ?? 0.1;                  // keep the last of the store for the next braking zone
+    if (this.mode !== 'race' || car.p.boostPower <= 0 || car.boostEnergy <= reserve || car.gear <= 0 || car.throttle < 0.95 || car.brake > 0.03 || car.tcF < 0.8 || car.airborne) return false;
     const closing = lead !== null && this.edge > 0.4 && this.leadGap < av * 0.45 + 3;
     if (!closing && !(this.fight && (car.p.carClass !== 'f1' || lead !== null))) return false;
     return this.line.speedAt(car.s + clamp(av * 1.25, 30, 200)) >= av - 3;

@@ -10,7 +10,7 @@
 //     it all changes with ride height is the class's, for the tunnel does not settle it.
 const cc = 4.994e-3, torque = bar => Math.round(bar * 1e5 * cc / (4 * Math.PI));      // N m from a mean effective pressure
 const ARETE = {
-  vehicleMass: 1245, driverMass: 80, fuelMass: 20,
+  vehicleMass: 1245, driverMass: 80, fuelMass: 15,   // 1,340 kg running with 80 kg driver and ~20 L short-run fuel
   width: 2.05, halfExtents: [1.02, 0.575, 2.33], wheelInertia: 1.6,
   inertia: [1610, 1840, 360], frontWeight: 0.439, cgHeight: 0.415,
   arbF: 52e3, arbR: 56e3,      // the class's rule for its own weight: 49 % of the load transfer in front

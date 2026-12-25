@@ -548,6 +548,9 @@ fn waterOn(sd: vec2f, dx: vec2f, dy: vec2f, bias: f32, open: f32) -> vec2f {
   let lvl = w * 1.5 - 0.62 + 0.2 * swell(sd * k1 + vec2f(0.13, 0.57), dx * k1, dy * k1) + 0.35 * swell(sd * k2 + vec2f(0.71, 0.29), dx * k2, dy * k2) + bias;
   return vec2f(smoothstep(-0.34, 0.02, lvl) * mix(0.35, 1.0, open), 1.7 * (lvl - 0.42) - 1.2 * (1.0 - open));
 }
+// The colour of new asphalt from that of the painted one: it sends back some 5 % of the light, near black binder about paler
+// stone. An old road sends back twice or three times that.
+fn freshAsphalt(c: vec3f) -> vec3f { return vec3f(0.057, 0.0565, 0.0555) * pow(c / vec3f(0.080, 0.078, 0.075), vec3f(1.5)); }
 // Water in a bed of stones, seen from a camera. No pixel of a wet road is half a mirror: part of it is open water, the
 // rest stone standing out of it in a wet skin, and the two send back light in lobes of their own.
 //   level: the water over the stones' tops, mm; h: the height of the surface here (the scan's, 0..1); pits: the mean depth
@@ -705,8 +708,7 @@ fn rutH(t: vec4f) -> f32 {
     // The screed and the rollers leave fine lines along the road, a few centimetres wide and many metres long. Seen along
     // the road they are what is left of its grain in the distance: foreshortening closes up the stones first.
     let drawn = nz2(vec2f(s / 17.0, d / 0.62), vec2f(dux.x / 17.0, dux.y / 0.62), vec2f(duy.x / 17.0, duy.y / 0.62));
-    // (new asphalt sends back some 5 % of the light, near black binder about paler stone; an old road twice or three times that)
-    var alb = vec3f(0.057, 0.0565, 0.0555) * pow(L.c / vec3f(0.080, 0.078, 0.075), vec3f(1.5))
+    var alb = freshAsphalt(L.c)
             * (0.85 + 0.30 * mLong.r) * (0.88 + 0.24 * mMid.r) * (1.0 + 0.2 * tone) * (1.0 + 0.55 * (drawn.r - 0.5));
     var rough = L.r;
     // The racing line is rubbered in, as much as the field's tyres work on it (sim/line.js rubber): a shade darker and
@@ -1024,7 +1026,8 @@ fn rutH(t: vec4f) -> f32 {
     var coat = 0.0;
     if (rMask > 0.001) {
       var asp = ${wildAt('ASPHALT')};
-      asp.c *= 1.12;
+      // (laid with the road, as dark and as faintly clouded: only the rubber is missing)
+      asp.c = freshAsphalt(asp.c) * (0.84 + 0.24 * mac.m60.r);
       ${planar ? `asp.c=mix(asp.c,field.paint.rgb*(.92+.16*fine.b),field.paint.a*.95);
       asp.r=mix(asp.r,.51,field.paint.a);
       asp.n*=1.-field.paint.a*.4;

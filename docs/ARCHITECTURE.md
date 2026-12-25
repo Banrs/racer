@@ -58,7 +58,7 @@ main loop, run the game.
 | `sim/` | Race and rules (`race.js`), the Le Mans start (`lemans.js`), car against car (`contact.js`), car physics (`vehicle.js`, `tire.js`, `params.js`), aids, rivals (`ai.js`), racing line, tyres, weather |
 | `game/` | `game.js` joins race, cars, lights, particles and camera; also input, gamepad vibration, cameras, season, profile, trial, engineer, online flow; the studio (`studio.js`, `studiocamera.js`), the ways out of it and onto the grid (`driveout.js`, `openingshot.js`; `shot.js` has the camera place where the one hands over to the other), what the garage says of a car (`carfacts.js`) |
 | `net/` | Wire format, car-state codec, client. The server is in `server/` at the repository root |
-| `audio/` | `audio.js` packs parameters, `kernel.js` synthesises every sound |
+| `audio/` | `audio.js` packs parameters, `kernel.js` synthesises every sound, `surroundings.js` knows what echoes where |
 | `ui/` | `ui.js` the screens, menus' pages, banner and keys; `hud.js` the HUD, `minimap.js` its map, `onboard.js` the wheel's display; `lobby.js` Multiplayer; `settings.js` the settings table; `browse.js` with its two pages `garage.js` and `tracks.js`, `relief.js` draws the circuits there; CSS as strings, sized in rem |
 | `world/track/` | `Track` queries, surveyed roads, road mesh and shader, ground pages |
 | `world/terrain/` | GPU land generation, erosion, the CPU sampler, the terrain renderer; `grounds.js` levels and paves the land around the venues |
@@ -374,7 +374,10 @@ the ABS, gear changes, knocks and the floor touching the road, and stops them in
 
 **Audio.** `packParams` turns a frame into a parameter vector (`paramLayout`), posted to an AudioWorklet. The worklet gets the source text of
 `createKernel`, so that function may use nothing from outside but `paramLayout` and `defaultParams`. Up to ten rivals have a voice.
-Traction control weakens every charge of the driven car's engine alike; do not make it leave out cylinders at random, with bangs from them: that crackles. The floor on the road is heard from its contact in `vehicle.js`: a `bottom` event with a `hit` (m/s) is an end of the floor coming down, one knock; `floorPower` (W) is the rubbing while it stays, a scrape. The events without a `hit`, every 0.05 s of one contact, are for the sparks: played as knocks they crackle. `OpeningRevs` carries the film's revs into the race.
+Each car's engine has an entry in `ENGINES` (firing order, pipes, gas flow, turbine, gear teeth); `voiceOf` picks it. Loud and quiet follow from the pulses: the jet noise and the gears are measured by them.
+Traction control retards the spark first, then leaves out cylinders evenly, up to three in ten, and closes the throttles for the rest. Do not leave them out at random or with bangs: that crackles. Do not only weaken the charges or cut without the retard's added roar either: the sound between the pulses drops out and the engine turns thin (`test/audio.test.mjs` checks both).
+Echoes come from `surroundings(track)`, made from the venue's plan: the distance and hardness of the stands, buildings and bridges by lap position. The barriers' come from the track, the trees' from the terrain sampler; `HALL` is the studio. The open air has almost no reverberation, and should not get a constant one.
+The floor on the road is heard from its contact in `vehicle.js`: a `bottom` event with a `hit` (m/s) is an end of the floor coming down, one knock; `floorPower` (W) is the rubbing while it stays, a scrape. The events without a `hit`, every 0.05 s of one contact, are for the sparks: played as knocks they crackle. `OpeningRevs` carries the film's revs into the race.
 On a wet road tyres squeal little, and scrub and locked wheels are quieter.
 
 ## 11. Looks removable, but is not

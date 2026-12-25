@@ -24,14 +24,15 @@ function drive(g, each) {
 }
 
 test('a timed race: time up, the leader takes the flag at the line, a lapped car is classified a lap down', () => {
-  // five cars; the last is a driver elsewhere who does not move until the AI takes the car over, 80 s in
+  // five cars; the last is a driver elsewhere who does not move until the AI takes the car over, 90 s in (too late to be
+  // home before the leader's flag)
   const race = new Race({ track, carCount: 5, models: Array(5).fill({ class: 'lmh' }), role: 'host', playerSlot: -1, humanSlots: [4], duration: 100, seed: 11 });
   assert.equal(race.duration, 100);
   assert.equal(race.laps, Math.ceil(100 * 95 / track.length) + 1, 'more laps than the time allows, until the flag');
   const seen = [];
   let taken = false;
   for (let i = 0; i < 60 * 400 && !race.complete; i++) {
-    if (!taken && race.phase === 'racing' && race.time > 80) { race.takeOver(race.cars[4]); taken = true; }
+    if (!taken && race.phase === 'racing' && race.time > 90) { race.takeOver(race.cars[4]); taken = true; }
     race.step(1 / 60, null);
     for (const e of race.events) if (e.type === 'timeUp' || e.type === 'flag' || e.type === 'finish') seen.push({ ...e, at: race.time });
     race.clearEvents();

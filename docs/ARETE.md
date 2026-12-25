@@ -20,7 +20,7 @@ The first body was too boxy and read as a 1980s car. The references for the pres
 | Track, front / rear | 1.716 / 1.716 m |
 | Width | 2.05 m, without mirrors |
 | Height | 1.15 m at the roof |
-| Weight | 1,245 kg with oil and water, 1,345 kg with driver and 20 kg of fuel |
+| Weight | 1,245 kg with oil and water, 1,340 kg with driver and 15 kg of fuel |
 | Engine | 5.0 l V8 without turbos, 467 kW (635 CV) at 8,500 rpm, 580 N m at 6,500 rpm |
 
 ## Which file makes what

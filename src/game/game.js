@@ -131,7 +131,7 @@ class Game {
     this.greenUntil = 12;             // (s of race time the light panels show the start's green)
     const r = this.race = new Race({
       track: this.track, laps: opts.laps ?? 3, duration: opts.duration, carCount: n, playerSlot: slot, weather: opts.weather,
-      models: this.carModels, start, flyingStart: hotlap ? { distance: 1000 } : null,
+      models: this.carModels, start, flyingStart: hotlap ? { distance: 1000 } : null, hotlap: !!hotlap,
       difficulty: opts.difficulty ?? 0.62, assists: { ...DEFAULT_ASSISTS, ...opts.assists }, seed: opts.seed ?? 20261121,
       role: opts.role, humanSlots: humans?.map((h) => h.slot), ghostHumans: opts.ghostHumans,
       drivers: this.entries.map((e) => e.rival),

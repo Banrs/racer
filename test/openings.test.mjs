@@ -172,8 +172,9 @@ test('no barrier stands across a step: the gap between the two runs is open, as 
   assert.ok(found, 'a barrier step to test');
   const [sd, i] = found, Wd = track.wall[sd], sgn = sd === 0 ? 1 : -1;
   assert.equal(track.barLink[sd][i - 1], 0, 'nothing is drawn across the step');
-  // between the two runs: beyond the nearer, inside the farther, 1.8 m from the nearer one's line
-  const near = Math.min(Wd[i - 1], Wd[i]), far = Math.max(Wd[i - 1], Wd[i]), d = near + 1.8;
+  // between the two runs: beyond the nearer, inside the farther, 2.6 m from the nearer one's line (the ground falls toward it:
+  // a coasting car drifts most of a metre that way, and must not brush the run beside it)
+  const near = Math.min(Wd[i - 1], Wd[i]), far = Math.max(Wd[i - 1], Wd[i]), d = near + 2.6;
   // with the stations the car goes from behind the nearer run to inside the farther one (or the reverse), and back
   for (const [from, yaw, dir] of [[i - 7, 0, 1], [i + 6, Math.PI, -1]]) {
     const hits = drive(from, sgn * d, yaw, 15, 1.3);

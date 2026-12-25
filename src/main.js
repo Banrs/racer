@@ -51,6 +51,7 @@ import { createUI } from './ui/ui.js';
 import { fmtLap, jumpStartText, AID_KEYS, ASSIST_KEYS, MENU_CARS, assistsOf } from './ui/settings.js';
 import { modelClass } from './sim/race.js';
 import { GameAudio } from './audio/audio.js';
+import { surroundings } from './audio/surroundings.js';
 import { steerLevel } from './sim/aids.js';
 import { Weather } from './sim/weather.js';
 import { Lightning } from './render/lightning.js';
@@ -253,8 +254,8 @@ function feedAudio(dt) {
   audioFrame.cars = race.cars;
   if (app.revs && !g.paused) { audioFrame.revs = pl && app.revs.update(dt, pl); if (!audioFrame.revs) app.revs = null; }
   const e = audioFrame.env, tr = app.track, L = tr.length, s = pl.s;
-  const near = s > L - 90 || s < 300 ? 1 : 0;
-  e.crowd += (near - e.crowd) * Math.min(1, dt * 1.5);
+  const { crowd, ...fronts } = surroundings(tr).at(s, pl.d);
+  e.crowd += (crowd - e.crowd) * Math.min(1, dt * 1.5);
   const f = app.sampler.forest(pl.pos[0], pl.pos[2]);
   e.forest += (f - e.forest) * Math.min(1, dt * 2);
   e.evening = g.evening; e.wind = pl.speed;
@@ -262,6 +263,10 @@ function feedAudio(dt) {
   const ti = Math.floor(tr.wrapS(s) / tr.ds) % tr.n, tL = tr.barType[0][ti], tR = tr.barType[1][ti];
   e.wallL = tr.wall[0][ti] - pl.d; e.wallR = tr.wall[1][ti] + pl.d;
   e.reflL = AUDIO_REFL[tL] ?? 0.5; e.reflR = AUDIO_REFL[tR] ?? 0.5; e.postsL = tL === 0; e.postsR = tR === 0;
+  // the stands and buildings behind them, a bridge overhead, and the trees some way behind each barrier
+  Object.assign(e, fronts);
+  const F = tr.frame(s), trees = (d) => app.sampler.forest(F.x + F.lx * d, F.z + F.lz * d);
+  e.treesL = trees(tr.wall[0][ti] + 12); e.treesR = trees(-tr.wall[1][ti] - 12);
   e.s = s; e.trackLen = L;
   e.rain = wxNow.rate ? wxNow.rate / 10 : 0; e.wet = app.renderer.wetness;
   li.roof = li.interior > 0.5 && app.behindGlass;
@@ -271,7 +276,7 @@ function feedAudio(dt) {
 // The studio is silent but for the menus, until the car leaves: then it is heard from the camera, between the walls
 const filmCar = { p: null, aero: { trim: 1, lowDrag: 0, airBrake: 0 }, brake: 0, gear: 1, shiftTimer: 0, turboSpool: 0, motorPower: 0, regenPower: 0, draft: 0, kerbRumble: 0,
   wheels: Array.from({ length: 4 }, () => ({ onGround: true, load: 2600, surface: 0, slip: 0, slipRatio: 0, slipAngle: 0 })), runner: { state: 'fire', fireT: 0 } };
-const filmEnv = { evening: 0, crowd: 0, forest: 0, wind: 0, rain: 0, wet: 0, wallL: 8, wallR: 8, reflL: 0.9, reflR: 0.9, postsL: false, postsR: false, s: 0, trackLen: 1 };
+const filmEnv = { evening: 0, crowd: 0, forest: 0, wind: 0, rain: 0, wet: 0, wallL: 8, wallR: 8, reflL: 0.9, reflR: 0.9, postsL: false, postsR: false, hall: 1, s: 0, trackLen: 1 };
 function feedStudio(dt) {
   const F = app.studio.film, au = app.audio, li = audioFrame.listener, w = app.studio.world;
   if (!au?.ok) return;
@@ -618,6 +623,7 @@ function installWorld(w) {
   r.setScene(w.rt, w.scene.signTex); r.track = w.track;
   const air = climateOf(w.def.id);
   if (air.haze) r.atmo.setAir(air.haze, w.track.datum / 1000); else r.atmo.setAir();
+  surroundings(w.track);                              // (what echoes is worked out here, not on a race's first frame)
   Object.assign(app, { track: w.track, sampler: w.sampler, terrain: w.terrain, road: w.road, scene: w.scene, trees: w.trees, grass: w.grass, meadow: w.meadow });
   app.game = new Game({ track: w.track, cars: app.cars, people: app.people, driverRig: app.driverRig, models: app.carModels, sampler: w.sampler, setEvening: app.setEvening, setStartLights: w.setStartLights, lights: r.lights, renderer: r, fx: app.fx });
   app.ui.setTrack(w.map);

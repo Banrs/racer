@@ -4,9 +4,10 @@
 // impact(strength, kind, pan), scrape(strength, pan), shift(up), backfire(strength), event(ev, isPlayer), dispose().
 // frame: { listener: { pos, vel, fwd, right, interior, nose, roof }, player: the Car driven or null, cars: every Car of the race,
 //   revs: { rpm, speed } heard in place of the player's own (game/openingshot.js), or null,
-//   env: { evening, crowd, forest, wind, wallL, wallR, reflL, reflR, postsL, postsR, s, trackLen,
+//   env: { evening, crowd, forest, wind, wallL, wallR, reflL, reflR, postsL, postsR, faceL, faceR, faceGL, faceGR, treesL, treesR, over, hall, s, trackLen,
 //   rain (share of 10 mm/h), wet (water on the track 0..1) } }
-import { clamp, saturate, smoothstep } from '../core/math.js';
+import { clamp, lerp, saturate, smoothstep } from '../core/math.js';
+import { engineTorque } from '../sim/params.js';
 import { paramLayout, defaultParams, createKernel } from './kernel.js';
 
 const L = paramLayout();
@@ -24,8 +25,11 @@ function createAudioState() {
 // Le Mans start: the engine is silent until its driver is seated and fires it
 const lit = (c) => !c.runner || c.runner.state === 'away' || (c.runner.state === 'fire' && c.runner.fireT > 0.8);
 
-// The kernel's voice for a car's engine: its cylinders, but 80 for a V8 without turbos (the other V8 sounds through its turbine).
-const voiceOf = (p) => (p.cylinders === 8 && !p.turbo ? 80 : p.cylinders);
+// The kernel's voice for a car's engine: its cylinders, but 80 for a V8 without turbos (the other V8 sounds through its turbine) and
+// 60 for the V6 of the hybrid prototype, which is the GT3 car's without its power cap.
+const voiceOf = (p) => (p.cylinders === 8 && !p.turbo ? 80 : p.cylinders === 6 && p.boostPower > 0 ? 60 : p.cylinders);
+// What a cylinder burns at full throttle at these revs and this boost, as a share of the engine's best
+const chargeOf = (p, rpm, spool) => engineTorque(p, rpm) / Math.max(...p.torqueCurve.map(([, T]) => T)) * (p.turbo ? lerp(p.turbo.minTorqueFraction, 1, saturate(spool)) : 1);
 
 // Turns a frame into the kernel's parameter vector (st.params). Pure apart from st.
 function packParams(st, { listener: lis, player: pl, cars, env, revs }, dt) {
@@ -38,7 +42,7 @@ function packParams(st, { listener: lis, player: pl, cars, env, revs }, dt) {
     const c = pl.p, speed = revs?.speed ?? pl.speed, ae = pl.aero, wing = 2 * (1 - ae.trim) + ae.lowDrag;
     p[L.RUN] = lit(pl) ? 1 : 0;
     p[L.CYLINDERS] = voiceOf(c); p[L.TURBO_SPOOL] = pl.turboSpool;
-    p[L.RPM] = revs?.rpm ?? pl.rpm; p[L.RPM_IDLE] = c.idleRpm; p[L.RPM_MAX] = c.limiterRpm;
+    p[L.RPM] = revs?.rpm ?? pl.rpm; p[L.CHARGE] = chargeOf(c, p[L.RPM], pl.turboSpool); p[L.RPM_IDLE] = c.idleRpm; p[L.RPM_MAX] = c.limiterRpm;
     p[L.THROTTLE] = saturate(pl.throttle); p[L.BRAKE] = saturate(pl.brake); p[L.GEAR] = pl.gear; p[L.RATIO] = c.gears[pl.gear - 1] ?? 0;
     p[L.SHIFTING] = pl.shiftTimer > 0 ? 1 : 0; p[L.LIMITER] = pl.rpm >= c.redline && pl.throttle > 0.5 ? 1 : 0;
     // the share of the drive that traction and stability control hold back
@@ -95,9 +99,12 @@ function packParams(st, { listener: lis, player: pl, cars, env, revs }, dt) {
   }
   p[L.WIND] = env.wind;
   p[L.RAIN] = clamp(env.rain, 0, 4); p[L.WET] = saturate(env.wet);
-  // space around the car: barrier distance and reflectivity per side, armco posts
+  // space around the car: barrier distance and reflectivity per side, armco posts, the stands and buildings behind (surroundings.js),
+  // the trees, a bridge overhead, or the closed hall it stands in
   p[L.WALL_L] = clamp(env.wallL, 0.5, 60); p[L.WALL_R] = clamp(env.wallR, 0.5, 60);
   p[L.REFL_L] = env.reflL; p[L.REFL_R] = env.reflR;
+  p[L.FACE_L] = clamp(env.faceL ?? 60, 2, 60); p[L.FACE_R] = clamp(env.faceR ?? 60, 2, 60); p[L.FACEG_L] = env.faceGL || 0; p[L.FACEG_R] = env.faceGR || 0;
+  p[L.TREES_L] = env.treesL || 0; p[L.TREES_R] = env.treesR || 0; p[L.OVER] = env.over || 0; p[L.HALL] = env.hall || 0;
   p[L.POSTS_L] = env.postsL ? 1 : 0; p[L.POSTS_R] = env.postsR ? 1 : 0;
 
   // ---- rivals: the loudest few at the listener get a voice; voices fade out before they are handed to another car
@@ -156,7 +163,7 @@ function packParams(st, { listener: lis, player: pl, cars, env, revs }, dt) {
       const ab = Math.pow(10, 0.008 * d) - 1;
       p[o + L.R_LOWPASS] = clamp(8000 / Math.sqrt(Math.max(ab, 1e-4)), 1400, 18000) * (1 - 0.7 * h.occl) * (front < 0 ? 0.8 : 1);
       p[o + L.R_SEND] = clamp(0.1 + d / 250 + 0.3 * h.occl, 0, 0.7) * space;
-      p[o + L.R_WHOOSH] = clamp(r.speed / 80, 0, 1.2);
+      p[o + L.R_WHOOSH] = Math.pow(clamp(r.speed / 80, 0, 1.2), 1.8);      // (tyres 32 dB for ten times the speed, wind more)
       p[o + L.R_REAR] = saturate(0.5 - 0.5 * facing);
       p[o + L.R_CUT] = r.shiftTimer > 0 ? 1 : 0;
     } else {

@@ -2,12 +2,15 @@
 // createKernel() references nothing but paramLayout() and defaultParams(): audio.js embeds the source text of the three
 // functions in the AudioWorklet module.
 //
-// Each cylinder follows its engine's firing order and generates a separate
-// blowdown pulse whose strength, sharpness and timing vary from cylinder to cylinder and cycle to cycle. The pulses
-// run through a physical exhaust per bank (primary, collector junction, tail pipe, open end, all as travelling-wave
-// delay lines, so the pipe resonances stay put while the pulse train sweeps through them), then finite-amplitude
-// hardening and jet noise at the outlet. A separate intake (runner, airbox, scoop) roars at wide throttle. Gearbox,
-// valvetrain, hybrid motor and chassis vibration form the mechanical layer; three listening perspectives weight it.
+// The engine: each cylinder follows its engine's firing order and sends out a blowdown pulse of its own, whose strength, sharpness and
+// timing vary from cylinder to cylinder and cycle to cycle. The pulses run through an exhaust per bank (primary, collector junction,
+// tail pipe, open end, all as travelling waves, so the pipe's resonances stay put while the pulse train sweeps through them), and harden
+// and roar at the outlet; the steady stream of gas between them makes jet noise too. The intake (runner, airbox, scoop) roars at wide
+// throttle. The gears carry the torque those pulses add up to, so their whine rises and falls with the engine's.
+// The space: the car's sound comes back from the barriers, the stands and buildings behind them and the bridges overhead, each with its own
+// delay, loss and dullness, and what is left after that decays as the place lets it: at once in the open, long in a hall. A closed cabin
+// is a small room of its own. The listener is behind the car, on its nose, in a helmet or behind glass; a rival is heard over the way
+// its sound has come.
 
 // Layout of the parameter vector the game posts once per frame, plus one-shot event codes.
 function paramLayout() {
@@ -30,10 +33,16 @@ function paramLayout() {
     WET: 52,                      // water on the track 0..1
     ROOF: 53,                     // 1 when the in-car view is behind a closed cockpit's glass, 0 an open cockpit
     FLOOR: 54,                    // the floor rubbing on the road, 1 when that takes 350 kW
-    RIVALS: 55, RIVAL_STRIDE: 13, RIVAL_COUNT: 10,
+    FACE_L: 55, FACE_R: 56,       // distance from the car to the front of a stand or a building on each side (m)
+    FACEG_L: 57, FACEG_R: 58,     // how much of the sound it throws back 0..1
+    TREES_L: 59, TREES_R: 60,     // how thick the trees stand behind the barrier 0..1
+    OVER: 61,                     // under a bridge 0..1
+    HALL: 62,                     // in a closed hall 0..1
+    CHARGE: 63,                   // what a full throttle burns now (revs, boost), as a share of the engine's best
+    RIVALS: 64, RIVAL_STRIDE: 13, RIVAL_COUNT: 10,
     R_GAIN: 0, R_RPM: 1, R_THROTTLE: 2, R_PAN: 3, R_DIST: 4, R_DDOT: 5, R_LOWPASS: 6, R_SEND: 7, R_WHOOSH: 8,
     R_REAR: 9, R_CUT: 10, R_CYLINDERS: 11, R_ID: 12,
-    COUNT: 185,
+    COUNT: 194,
     EV_UI: 1, EV_IMPACT: 2, EV_BACKFIRE: 3, EV_SHIFT: 4, EV_SCRAPE: 5, EV_THUNDER: 6,
   };
 }
@@ -42,8 +51,8 @@ function paramLayout() {
 function defaultParams() {
   const L = paramLayout(), p = new Float32Array(L.COUNT);
   p[L.RPM] = p[L.RPM_IDLE] = 3000; p[L.RPM_MAX] = 15000; p[L.VOL_MASTER] = 0.8;
-  p[L.VOL_ENGINE] = p[L.VOL_EFFECTS] = p[L.VOL_AMBIENCE] = p[L.LIVE] = p[L.SQPITCH_F] = p[L.SQPITCH_R] = 1;
-  p[L.WALL_L] = p[L.WALL_R] = 60;
+  p[L.VOL_ENGINE] = p[L.VOL_EFFECTS] = p[L.VOL_AMBIENCE] = p[L.LIVE] = p[L.SQPITCH_F] = p[L.SQPITCH_R] = p[L.CHARGE] = 1;
+  p[L.WALL_L] = p[L.WALL_R] = p[L.FACE_L] = p[L.FACE_R] = 60;
   for (let o = L.RIVALS; o < L.COUNT; o += L.RIVAL_STRIDE) { p[o + L.R_RPM] = 5000; p[o + L.R_LOWPASS] = 8000; p[o + L.R_DIST] = 50; p[o + L.R_ID] = -1; }
   return p;
 }
@@ -97,20 +106,23 @@ function createKernel(sampleRate) {
   const RIV0 = L.RIVALS, RS = L.RIVAL_STRIDE, NR = L.RIVAL_COUNT, ROLL = L.ROLL;
   const P = defaultParams(), S = Float64Array.from(P), K = new Float64Array(L.COUNT);
   K.fill(kc(0.04));
-  K[L.RPM] = kc(0.010); K[L.THROTTLE] = kc(0.012); K[L.SPEED] = kc(0.06); K[L.INTERIOR] = K[L.NOSE] = kc(0.12);
-  K[L.EVENING] = K[L.CROWD] = K[L.FOREST] = kc(0.35);
+  K[L.THROTTLE] = kc(0.012); K[L.SPEED] = kc(0.06); K[L.INTERIOR] = K[L.NOSE] = kc(0.12);
+  K[L.EVENING] = K[L.CROWD] = K[L.FOREST] = K[L.TREES_L] = K[L.TREES_R] = kc(0.35);
   K[L.VOL_MASTER] = K[L.VOL_ENGINE] = K[L.VOL_EFFECTS] = K[L.VOL_AMBIENCE] = kc(0.08);
   K[L.LIVE] = kc(0.045); K[L.RUN] = kc(0.12); K[L.RPM_IDLE] = K[L.RPM_MAX] = 1;
   K[L.TURBO_SPOOL] = kc(0.035); K[L.FLOOR] = kc(0.006);
-  K[L.WALL_L] = K[L.WALL_R] = kc(0.05); K[L.REFL_L] = K[L.REFL_R] = K[L.POSTS_L] = K[L.POSTS_R] = kc(0.1);
+  K[L.WALL_L] = K[L.WALL_R] = K[L.FACE_L] = K[L.FACE_R] = kc(0.05); K[L.OVER] = kc(0.012); K[L.TC] = kc(0.02); K[L.REFL_L] = K[L.REFL_R] = K[L.POSTS_L] = K[L.POSTS_R] = kc(0.1);
   K[L.RAIN] = K[L.WET] = kc(0.6); K[L.ROOF] = kc(0.12);
   for (let v = 0; v < NR; v++) {
     const o = RIV0 + v * RS;
-    K[o + L.R_GAIN] = kc(0.06); K[o + L.R_RPM] = kc(0.025); K[o + L.R_THROTTLE] = kc(0.02); K[o + L.R_PAN] = kc(0.05);
+    K[o + L.R_GAIN] = kc(0.06); K[o + L.R_THROTTLE] = kc(0.02); K[o + L.R_PAN] = kc(0.05);
     K[o + L.R_LOWPASS] = kc(0.08); K[o + L.R_SEND] = kc(0.1); K[o + L.R_WHOOSH] = kc(0.1); K[o + L.R_REAR] = kc(0.1);
     K[o + L.R_CUT] = 1; K[o + L.R_DIST] = 1; K[o + L.R_DDOT] = 1;
   }
   let sinceParams = 0, ctlN = 0;                       // samples since the last parameter frame (for extrapolating distances)
+  // Engine speeds go straight from one frame's value to the next, in a frame's time: in steps they put a 60 Hz buzz on a sweep.
+  let frameLen = sr / 60;
+  const glide = (i) => { S[i] += (P[i] - S[i]) * Math.min(1, CB / Math.max(CB, frameLen - sinceParams)); };
 
   // ------------------------------------------------------------------ player engine: 72-degree V10, one exhaust per bank
   // Firing order 1-6-5-10-2-7-3-8-4-9 (bank A = cylinders 1..5, bank B = 6..10): one firing every 72 deg of crank,
@@ -127,36 +139,49 @@ function createKernel(sampleRate) {
   const CYL_ANG = new Float64Array([0, 0.0007, -0.0005, 0.0004, -0.0008, 0.0006, -0.0003, 0.0008, -0.0006, 0.0002]);
   const CYL_DEC = new Float64Array([1.0, 1.06, 0.95, 1.03, 0.97, 1.05, 0.96, 1.04, 0.98, 1.02]);
   // teeth of each gear's pinion
-  const TIN = new Float64Array([13, 15, 17, 19, 21, 23]);
-  const V8_TIN = new Float64Array([13, 15, 17, 19, 21, 23, 25, 27]);
-  // What an engine's layout changes in its voice: firing order, gear teeth, the two banks' pipes [primary, tail] (m),
-  // how much the turbine takes off the jet and the outlets' spread, its low-pass (and how much of the
-  // sound goes through it), and the compressor's level.
+  const TIN = new Float64Array([13, 15, 17, 19, 21, 23]), LONG_TIN = new Float64Array([13, 15, 17, 19, 21, 23, 25, 27]);
+  // What an engine's build changes in its voice.
+  //   level: how loud its exhaust is. pipes: each bank's primary and tail (m).
+  //   edge, jet: how much of the steepened waves and of the noise in each pulse gets out.
+  //   turbine, filter: the share of the sound that has come through a turbine, and its low-pass. side: how far apart the outlets are.
+  //   flow: the noise of the steady jet. It goes with the fourth power of the gas's speed at the outlet (Lighthill), which follows
+  //     from the power: 0.75 kg/s through the V10's one 120 mm pipe, 0.62 through the 499P's pair and 0.41 through the 296's.
+  //   spool, breath, whine: the turbo's level, how much of it is rushing air, and its shaft's turns a second, slow and fast.
+  //   gears, coast, grit: the gearbox's level, that of its howl off the throttle, how rough its teeth sound. crown: teeth on the final drive's wheel.
+  //   idle, max: the revs a rival's voice runs between.
   const ENGINES = {
-    10: { order: ORDER, teeth: TIN, pipeA: [0.61, 1.02], pipeB: [0.622, 1.04], edge: 1, jet: 1, side: 1, turbine: 0, filter: 1, spool: 0, idle: 3000, max: 15000 },
-    8: { order: V8_ORDER, teeth: V8_TIN, pipeA: [0.44, 0.68], pipeB: [0.459, 0.72], edge: 0.72, jet: 0.6, side: 1.45, turbine: 0.76, filter: ks(4800), spool: 0.011, idle: 2700, max: 15200 },
-    // (the turbos sit in the vee: short, near-equal primaries, then one long tail to the middle of the car)
-    6: { order: V6_ORDER, teeth: TIN, pipeA: [0.50, 1.70], pipeB: [0.509, 1.72], edge: 0.8, jet: 0.62, side: 0.35, turbine: 0.7, filter: ks(4200), spool: 0.017, idle: 1700, max: 8000,
-      // (a GT3 car, this and the next, turns half as fast as the others: with their gears it whined louder than it fired, like a motor taking charge)
-      gears: 0.36, coast: 0.6, grit: 2.6, breath: 0.8 },
-    // The Arête's V8 without turbos (audio.js voiceOf): nothing between the valves and the air, pipes tuned for 9,000 rpm, both ending in the middle.
-    80: { order: V8_ORDER, teeth: TIN, pipeA: [0.62, 1.12], pipeB: [0.634, 1.15], edge: 1, jet: 0.9, side: 0.5, turbine: 0, filter: 1, spool: 0, idle: 1900, max: 9000,
+    // the RB17's 4.5 l V10
+    10: { order: ORDER, teeth: TIN, pipeA: [0.61, 1.02], pipeB: [0.622, 1.04], edge: 1, jet: 1, flow: 1, side: 1, idle: 3000, max: 15000, crown: 33 },
+    // The 2030 Formula 1 car's 2.1 l V8: a flat crank, one turbo and one pipe out over the gearbox. No such engine has run yet: its
+    // layout is assumed. Its fuel flow is capped from 10,500 rpm on, so its pulses get no stronger from there, only more.
+    8: { order: V8_ORDER, teeth: LONG_TIN, level: 1.07, pipeA: [0.50, 0.66], pipeB: [0.513, 0.676], edge: 0.76, jet: 0.7, flow: 0.66, side: 0.4, turbine: 0.72, filter: ks(5000),
+      spool: 0.011, whine: [800, 2050], idle: 2700, max: 15200, crown: 41 },
+    // The Ferraris' 3.0 l V6, its two turbos between the banks. The 296 GT3's, 600 cv: two long pipes to the tail ...
+    6: { order: V6_ORDER, teeth: TIN, pipeA: [0.50, 1.70], pipeB: [0.509, 1.72], edge: 0.8, jet: 0.62, flow: 0.33, side: 0.35, turbine: 0.7, filter: ks(4200),
+      spool: 0.017, breath: 0.8, whine: [900, 2600], idle: 1700, max: 8000, crown: 43,
+      // (a GT3 car, this and the Arete, turns half as fast as the others: with their gears it whined louder than it fired, like a motor taking charge)
+      gears: 0.36, coast: 0.6, grit: 2.6 },
+    // ... and the 499P's without its power cap, 900 cv: half as much gas again, a quarter faster out of two short pipes on the deck
+    60: { order: V6_ORDER, teeth: LONG_TIN, level: 1.3, pipeA: [0.50, 0.84], pipeB: [0.509, 0.857], edge: 0.95, jet: 0.85, flow: 0.75, side: 0.2, turbine: 0.6, filter: ks(5400),
+      spool: 0.02, breath: 0.8, whine: [900, 2800], idle: 2000, max: 9200, crown: 41, gears: 0.5, coast: 0.7, grit: 2 },
+    // The Arete's 5.0 l V8 without turbos (audio.js voiceOf): nothing between the valves and the air, pipes tuned for 9,000 rpm
+    80: { order: V8_ORDER, teeth: TIN, pipeA: [0.62, 1.12], pipeB: [0.634, 1.15], edge: 1, jet: 0.9, flow: 0.24, side: 0.5, idle: 1900, max: 9000, crown: 45,
       gears: 0.28, coast: 0.75, grit: 2.6 },
   };
-  // Of the gearbox: its level, that of its howl off the throttle, how rough its teeth sound. Of the turbo: how much is rushing air, not a tone.
-  for (const n in ENGINES) ENGINES[n] = { gears: 1, coast: 1, grit: 1, breath: 0, ...ENGINES[n] };
+  for (const n in ENGINES) ENGINES[n] = { level: 1, turbine: 0, filter: 1, spool: 0, breath: 0, whine: [1, 1], gears: 1, coast: 1, grit: 1, ...ENGINES[n] };
   const engineOf = (n) => ENGINES[n] || ENGINES[10];
   let engine = ENGINES[10];
   let order = ORDER, fireInterval = 0.1, turboInc = 0, turboGain = 0, turboC = svf(1150);
   let engT = 0, dph = 0, rpmN = 0, rpmNow = 3000, load = 0.2, engOn = false;
+  let full = 1, strength = 1, dumpC = 0.2;
   let evI = 0, evCyc = 0, nextE = 0.0001, inI = 0, inCyc = 0, nextI = 0.43;
   // combustion state, set at control rate, read by the firing events
-  let cov = 0.05, riseS = 0.0002, decAng = 40, pumpA = 0.1, cutAll = false, tcHold = 0, limOn = false, limCyc = 0;
-  let win01 = 0, overFuel = 0, pPopCut = 0, pPopOver = 0, weakP = 0, bark = 0, bang = 0, bangN = 0, gateNz = 0.3, inAmt = 0, inDec = 0.002;
-  let rpmPrev = 3000, rpmRate = 0, blip = 0, idleWob = 0, idleWobT = 0, wobT = 0;
+  let cov = 0.05, riseS = 0.0002, decAng = 40, pumpA = 0.1, cutAll = false, skip = 0, skipBy = 0, late = 0, limOn = false, limCyc = 0;
+  let overFuel = 0, raw = 0, lights = 0, smoulder = 0, rested = 0, weakP = 0, bark = 0, bang = 0, bangN = 0, gateNz = 0.3, inAmt = 0, inDec = 0.002;
+  let rpmPrev = 3000, rpmRate = 0, blip = 0, idleWob = 0, idleWobT = 0, wobT = 0, swell = 0, swellT = 0;
   const rV = 0.8, kJ = -0.62, rO = 0.93, cV = ks(5200), cOpen = ks(1700), cHp = ks(82), cNl = svf(5400), cJet = svf(3300), cBark = svf(1080), cGb = svf(2450);
   const cHb = svf(135), cScoop = svf(560), cRoar = svf(1500), cVib = svf(68), cVt1 = svf(5200), cVt2 = svf(7700);
-  const cPopNz = ks(2300), cSideLp = ks(5300), cRunLp = ks(4570), cVibLp = ks(233);
+  const cTorque = ks(110), cGust = ks(45), cPopNz = ks(2300), cSideLp = ks(5300), cRunLp = ks(4570), cVibLp = ks(233);
   // one wave in a pipe: w is the write position every pipe shares
   const MP = pow2(Math.ceil(sr * 0.0045) + 4), MM = MP - 1;
   let wP = 0, egt = 0.4;
@@ -194,23 +219,26 @@ function createKernel(sampleRate) {
   const bankA = new Bank(), bankB = new Bank(), intake = new Pulse(), runner = new Pipe();
   runner.len(2 * 0.235 / 350 * sr);                            // (the round trip)
   const [honk, steep, jetNz, airbox, scoop, roar, whistle, tub, click1, click2, casing, compressor] = many(12, Svf);
-  const [turbine, inside1, inside2, side, runLp, mount1, mount2] = many(7, Lp);
-  const [turboO, cam, shaft, outShaft, mesh, meshLo, meshHi, final, mgu, pwm] = many(10, Osc);
+  const [turbine, inside1, inside2, side, runLp, mount1, mount2, torqueLp, gust] = many(9, Lp), valveAir = new Svf();
+  const [turboO, cam, shaft, outShaft, meshLo, meshHi, final, mgu, pwm] = many(9, Osc);
   // control-rate engine voicing
   let cGn = 0.3, exG = 0, exDir = 1, exMuf = 0, exLpc = 0.5, sideW = 0.3, nlA = 0, nlB = 0, jetG = 0, flowNz = 0, exBarkG = 0;
   let inG = 0, whG = 0, whC = 0.3, vibG = 0, vtG = 0, camG = 0, camInc = 0, inRoar = 0;
-  let shInc = 0, outInc = 0, fdInc = 0, trG = 0, trUn = 0, fdG = 0, trJit = 0, gbGr = 0.05;
-  const gInc = new Float64Array(3);
+  let shInc = 0, loInc = 0, hiInc = 0, outInc = 0, fdInc = 0, trG = 0, trUn = 0, fdG = 0, trJit = 0, gbGr = 0.05, teethIn = 17, coastT = 0;
+  // No two teeth are cut quite alike: each one's error comes round with its shaft, which puts the shaft's turns beside the note of the mesh.
+  const PITCH = Float32Array.from({ length: 64 }, () => gauss() * 0.5);
+  let steadyG = 0, dumpG = 0, dump = 0;
   let mguInc = 0, mguG = 0, pwmInc = 0, mguRegen = 0;
   let wasShifting = false, prevGear = 1, shiftDown = false, shiftEvDir = 0, shiftAge = 0, shiftCutT = 0;
   let clunkT = 1, thrSlow = 0, lifted = false, sinceLift = 9, lashT = 1, thrLast = 0;
-  const kLift = kc(0.09), kEgt = kc(4), kBlip = kc(0.032), kBlipUp = kc(0.00063), kWob = kc(0.013), kRpmRate = kc(0.0041);
+  const kLift = kc(0.09), kEgt = kc(4), kBlip = kc(0.032), kBlipUp = kc(0.00063), kLate = kc(0.05), kCoast = kc(0.005), kDump = Math.exp(-CB * isr / 0.11), kWob = kc(0.013), kRpmRate = kc(0.0041);
   const kBarkDec = Math.exp(-CB * isr / 0.0048), kThrLast = kc(0.00096);
   const kGrMod = kc4(0.032), kJit = kc4(0.043), kScAM = kc4(0.021), kWiT = kc4(0.265), kBuMod = kc4(0.028), kCrE = kc4(0.221), kPaEnv = kc4(0.075);
 
   // ------------------------------------------------------------------ tyres, wind, brakes, aero
-  let roC = 0.1, roG = 0, roGL = 0;
-  let keG = 0, keInc = 0;
+  let roC = 0.1, roG = 0, roGL = 0, roOut = 0, roAir = 0;
+  const cAir = svf(212), tyreAir = new Svf();
+  let keG = 0, keInc = 0, keF = 1, keR = 1;
   const keC = ks(520);
   let grG = 0, grMod = 1, grModT = 1, grT = 0;
   const grC = ks(130);
@@ -229,7 +257,7 @@ function createKernel(sampleRate) {
   const abC = svf(320), [roll, windL, windR, bedL, bedR, brake, airBr] = many(7, Svf);
   let flG = 0, flC2 = svf(1500);                                    // the floor rubbing on the road: the tub it shakes, and the skid blocks over the grain of the asphalt
   const flC1 = svf(420), [floor1, floor2] = many(2, Svf);
-  const [kerb, grass, rumble, buffet] = many(4, Lp), [kerbO, actuator] = many(2, Osc);
+  const [kerb, grass, rumble, buffet] = many(4, Lp), [kerbO, kerbO2, actuator] = many(3, Osc);
 
   // ------------------------------------------------------------------ rain and thunder
   // The rain around the listener: a hiss of drops on the ground and the trees (a band of noise), and drops striking
@@ -283,7 +311,8 @@ function createKernel(sampleRate) {
   // ------------------------------------------------------------------ rival engine voices
   // Each voice has its own phase, cylinder trims, pipe length and formant, radiated into a
   // propagation delay line: the read point sits at the retarded distance, so Doppler, including the shift of the pipe
-  // resonances and of the car's wind noise, comes out of the geometry. Then air absorption, distance, direction.
+  // resonances and of the car's wind noise, comes out of the geometry. A second reading, a little later, is the sound that came by
+  // way of the ground: the two take notches out of each other that sweep as the car goes by. Then air absorption, distance, direction.
   const RDM = pow2(Math.ceil(sr * 0.95)) - 1;
   class Rival {
     constructor() {
@@ -291,7 +320,8 @@ function createKernel(sampleRate) {
       this.engine = ENGINES[10]; this.cylinders = 10; this.trims = new Float64Array(10); this.pipe = 1; this.fc = 0; this.cov = 0;      // the car's own voice
       this.inc = 0; this.gz = 0; this.ld = 0; this.cut = false; this.amp = 0; this.jet = 0; this.tilt = 0; this.wh = 0;
       this.gl = 0; this.gr = 0; this.gs = 0; this.c = 0; this.del = 0; this.dInc = 0;              // pan, send, air, delay and its glide
-      this.pulse = new Pulse(); this.body = new Svf(); [this.loop, this.jetLp, this.tiltLp, this.air] = many(4, Lp);
+      this.gap = 0; this.gInc = 0;                                                  // how much later the sound by way of the ground is
+      this.pulse = new Pulse(); [this.body, this.road] = many(2, Svf); [this.loop, this.jetLp, this.tiltLp, this.air, this.ground] = many(5, Lp);
       this.buf = new Float32Array(1024); this.line = new Float32Array(RDM + 1);
     }
     clear() { this.line.fill(0); this.air.y = 0; }
@@ -391,33 +421,51 @@ function createKernel(sampleRate) {
     bangN = Math.max(bangN, 1);
   }
 
-  // ------------------------------------------------------------------ space: barrier reflections, valley, reverb
+  // ------------------------------------------------------------------ space: echoes, late sound, the cabin
   const ERM = pow2(Math.ceil(sr * 0.42)) - 1, erBuf = new Float32Array(ERM + 1);
-  let erGL = 0, erGR = 0, erGX = 0, postInc = 0, postL = 0, postR = 0, erOn = false;
-  const erC = ks(4200), kErFade = 1 - Math.exp(-isr / 0.0026), erJump = sr * 0.005;
+  let postInc = 0, postL = 0, postR = 0;
+  const kErFade = 1 - Math.exp(-isr / 0.0026), erJump = sr * 0.005;
   // position p (samples, with a fraction) of a ring buffer
   const tap = (buf, mask, p) => { const i = p | 0, a = buf[i & mask]; return a + (buf[(i + 1) & mask] - a) * (p - i); };
-  // one echo of the car: delay d and its glide per sample, fade f and its target t (a jump fades out, snaps, fades in)
+  // One echo of the car: delay d and its glide per sample, fade f and its target t (a jump fades out, snaps, fades in); g: its gain, c: its
+  // dullness, low: a surface that is itself low throws back only waves shorter than it is high.
   class Echo {
-    constructor(d, k) { this.d = d; this.glide = 0; this.f = 0; this.t = 1; this.y = 0; this.k = k; }
-    run(w) { this.f += (this.t - this.f) * kErFade; return (this.y += (tap(erBuf, ERM, w + ERM + 1 - this.d) - this.y) * erC * this.k); }
+    constructor(low) { this.d = sr * 0.3; this.glide = 0; this.f = 0; this.t = 1; this.y = 0; this.z = 0; this.g = 0; this.c = 0.5; this.low = low ? cLow : 0; }
+    // a surface d metres off that returns g of the pressure, up to hz, to a listener `off` metres along the car
+    to(d, off, g, hz) {
+      const path = Math.hypot(2 * d, off), want = Math.min((path - off) / C_AIR * sr + 2, ERM - 4);
+      this.g = g * 6.4 / path; this.c = ks(hz);
+      if (Math.abs(want - this.d) > erJump) { this.glide = 0; if (this.f < 0.02) { this.d = want; this.t = 1; } else this.t = 0; }
+      else { this.glide = clamp((want - this.d) / (4 * CB), -0.3, 0.3); this.t = 1; }
+    }
+    run(w) {
+      this.f += (this.t - this.f) * kErFade; this.d += this.glide;
+      this.y += (tap(erBuf, ERM, w + ERM + 1 - this.d) - this.y) * this.c; this.z += (this.y - this.z) * this.low;
+      return (this.y - this.z) * this.g * this.f;
+    }
   }
-  const echoL = new Echo(sr * 0.3, 1), echoR = new Echo(sr * 0.3, 1), echoX = new Echo(sr * 0.4, 0.6), [postOL, postOR] = many(2, Osc);
-  const VAM = pow2(Math.ceil(sr * 0.72)) - 1, vaBuf = new Float32Array(VAM + 1), vaD1 = Math.round(sr * 0.43), vaD2 = Math.round(sr * 0.69);
-  let vaG = 0;
-  const vaC = ks(900), valley = new Lp();
+  const cLow = ks(280), [wallL, wallR, wallX] = [1, 1, 1].map((low) => new Echo(low)), [faceL, faceR, faceX, deck] = many(4, Echo), [postOL, postOR] = many(2, Osc);
+  // The late sound: how much of the car's goes into it, how much of everything else's, and, among trees, less of its low notes:
+  // trunks and branches scatter only what is shorter than they are thick.
+  let lateG = 0, lateRest = 0.3, lateHp = 0, latePower = 0, lateLength = 0;
+  const late1 = (g, seconds) => { latePower += g * g; lateLength += g * g * seconds; }, near = (d) => clamp((60 - d) / 20, 0, 1);
+  const cTree = ks(800), treeLp = new Lp();
   const RVLEN = [1123, 1447, 1789, 2203].map((n) => Math.round(n * sr / 48000));
   const RVM = pow2(RVLEN[3] + 2) - 1;
   const rv0 = new Float32Array(RVM + 1), rv1 = new Float32Array(RVM + 1), rv2 = new Float32Array(RVM + 1), rv3 = new Float32Array(RVM + 1);
   const APL1 = Math.round(sr * 0.0047), APL2 = Math.round(sr * 0.0113), APM = pow2(APL2 + 2) - 1;
   const ap1 = new Float32Array(APM + 1), ap2 = new Float32Array(APM + 1);
   const rvG = new Float64Array(4), [damp0, damp1, damp2, damp3] = many(4, Lp);
-  let sendEng = 0.1, rvDamp = ks(4200), rvOut = 0.7;
+  let rvDamp = ks(4200);
+  // Inside a closed car: a hard little room some 2 m long, 1.3 wide and 1.1 high. Its lines are the round trips between those walls.
+  const BOX = [0.0117, 0.0091, 0.0076, 0.0065].map((t) => Math.round(t * sr)), BXM = pow2(BOX[0] + 2) - 1, box = BOX.map(() => new Float32Array(BXM + 1));
+  const boxK = BOX.map((n) => Math.pow(10, -3 * n * isr / 0.1)), boxLp = many(4, Lp), cBox = ks(3200);
+  let boxG = 0;
   // ------------------------------------------------------------------ master: low cut, bus compressor, look-ahead true-peak limiter
   let master = 1, now = 0, dn = 1e-18, cbPos = 0, first = true;
   const hpK = Math.exp(-TAU * 24 * isr);
   let cpG = 1, cpGT = 1;
-  const cpK = 1 - Math.exp(-isr / 0.05), cpAtt = kc(0.012), cpRel = kc(0.25);
+  const cpK = 1 - Math.exp(-isr / 0.05), cpAtt = kc(0.05), cpRel = kc(0.6);
   const LA = Math.max(8, Math.round(sr * 0.0012)), LAM = pow2(LA + 4) - 1, bus = new Lp(), lmG = new Lp();
   let lmEnv = 0, lmHold = 0;
   lmG.y = 1;
@@ -441,25 +489,30 @@ function createKernel(sampleRate) {
   // unburnt charge lights in the pipe. frac = how many samples ago the event fell (sub-sample exact pulse timing).
   function exFire(frac) {
     const c = order[evI], bank = evI & 1 ? bankB : bankA;
-    let a, rise = riseS, dec = decAng, gz = gateNz, popA = 0, burn = true;
-    rnd(); const cyc = evCyc;
-    if (cutAll) burn = false;
-    else if (limOn && (limCyc % 5) >= 2) burn = false;            // hard-cut limiter: 2 cycles fire, 3 cut
+    let a, rise = riseS, dec = decAng, gz = gateNz, popA = 0, burn = !cutAll && !(limOn && (limCyc % 5) >= 2);     // hard-cut limiter: 2 cycles fire, 3 cut
+    const cyc = evCyc;
+    // Traction control leaves out one firing in so many, dealt out evenly and a little loosely, so that it goes round the cylinders.
+    if (burn && (skip += skipBy * (0.6 + 0.8 * rnd())) >= 1) { skip -= 1; burn = false; }
     if (overFuel > 0) burn = burn && rnd() < overFuel;              // overrun: only some cylinders get the retarded spark
     if (burn) {
-      // (traction control weakens every charge alike: cylinders left out at random, with bangs from them, crackle)
-      const ld = (overFuel > 0 && load < 0.12 ? 0.04 + 0.22 * rnd() * (0.4 + win01) : load) * (1 - 0.4 * tcHold);
-      a = (0.1 + 0.9 * ld) * CYL_AMP[c] * (1 + cov * gauss());
+      const ld = overFuel > 0 && load < 0.12 ? 0.04 + 0.22 * rnd() * (0.4 + lights) : load, cv = cov + 0.05 * late;
+      a = (0.1 + 0.9 * ld) * strength * CYL_AMP[c] * (1 + swell + cv * gauss());
       if (weakP > 0 && rnd() < weakP) a *= 0.35 + 0.3 * rnd();       // slow burn at idle: the lumpy cycles
-      a *= 1 + 0.36 * bark;
-      rise *= 1 + 0.25 * cov * gauss();
-      dec *= CYL_DEC[c] * (1 + 0.5 * cov * gauss());
+      // (a charge lit late is still burning when the valve opens: more pressure let out, longer and rougher; one after a rest burns better)
+      a *= (1 + 0.36 * bark) * (1 + 0.3 * late) * (1 + 0.05 * rested);
+      rise *= 1 + 0.25 * cv * gauss();
+      dec *= CYL_DEC[c] * (1 + 0.5 * cv * gauss()) * (1 + 0.2 * late);
+      gz *= 1 + 0.2 * late; rested = 0;
     } else {
       a = pumpA * CYL_AMP[c] * (1 + 0.15 * gauss());                // no combustion: a soft pumping pulse
-      rise *= 4; dec *= 1.3; gz *= 1.2;
-      if (rnd() < pPopCut) popA = 0.25 + 0.5 * rnd();
+      rise *= 4; dec *= 1.3; gz *= 1.2; rested = 1;
     }
-    if (overFuel > 0 && rnd() < pPopOver) popA = Math.max(popA, 0.15 + 0.6 * rnd() * rnd());
+    // Unburnt charge smoulders in the hot pipe, an uneven roar, and gathers there until it lights: the longer that takes, the harder it
+    // goes off. So the bangs come at uneven times and in all sizes, some ten a second, not one for every cylinder left out.
+    if (lights > 0) {
+      if (!burn) { raw++; bank.popN += smoulder * (0.3 + 1.4 * rnd()); }
+      if (raw > 4 && rnd() < lights * raw * 0.0009) { popA = Math.min(0.7, 0.08 + 0.007 * raw) * (0.6 + 0.6 * rnd()); raw = 0; }
+    } else raw = 0;
     if (bang > 0) { popA = Math.max(popA, bang); if (--bangN <= 0) bang = 0; else bang *= 0.88; }
     const td = Math.max(0.00018, 0.55 * dec / (6 * Math.max(rpmNow, 500)) + 0.45 * dec * 1.25e-5), tr = Math.min(rise, td * 0.45);
     bank.pulse.fire(a, td, tr, frac); bank.gz = gz;
@@ -487,12 +540,15 @@ function createKernel(sampleRate) {
     const interior = S[L.INTERIOR], nose = S[L.NOSE] * interior, cock = interior - nose, chase = 1 - interior;
     const vFx = S[L.VOL_EFFECTS], vAmb = S[L.VOL_AMBIENCE];
     // ---- tyres
-    const v = S[L.SPEED], vr = Math.min(1, v / 70), tyreW = chase + 0.85 * cock + 1.3 * nose;
+    const cab = interior * clamp(S[L.ROOF], 0, 1), helm = interior - cab;
+    const v = S[L.SPEED], vr = Math.min(1.3, v / 70), tyreW = chase + 0.85 * cock + 1.3 * nose;
     const hard = S[ROLL] + 0.8 * S[ROLL + 1] + 1.25 * S[ROLL + 4];
     flC2 = svf(500 + v / 0.045);                                   // (stones some 4 cm apart: the faster, the higher)
+    // rolling: 32 dB for ten times the speed, loudest near 1 kHz (CNOSSOS-EU); in the car also the ring of the air in the tyres, one
+    // wave round the 1.8 m of each, which comes up through the suspension
     roC = svf((330 + 9 * v) * (1 + 0.6 * S[ROLL + 4] / (hard + 0.05)));
-    roG = vFx * 0.28 * Math.pow(vr, 1.3) * hard * tyreW; roGL = roG * (0.5 + 0.5 * cock);
-    keG = vFx * 0.55 * S[L.KERB] * (0.8 + 0.4 * interior); keInc = Math.max(4, v / 0.75) * isr;
+    roG = vFx * 0.28 * Math.pow(vr, 1.6) * hard * tyreW; roGL = roG * (0.5 + 0.5 * cock); roOut = 0.28 * vFx * Math.pow(vr, 1.6) * hard; roAir = roG * 0.22 * cab;
+    keG = vFx * 0.55 * S[L.KERB] * (0.8 + 0.4 * interior); keInc = Math.max(4, v / 0.6) * isr;      // (track.js kerbTooth: a tooth every 0.6 m)
     grG = vFx * 3.4 * S[ROLL + 2] * Math.min(1, v / 25);
     if ((grT -= dtc) <= 0) { grT = 0.107 + 0.293 * rnd(); grModT = 0.35 + 1.1 * rnd(); }
     grMod += (grModT - grMod) * kGrMod;
@@ -521,10 +577,10 @@ function createKernel(sampleRate) {
     acG = vFx * 0.012 * clamp(S[L.AERO_MOVE], 0, 1) * (0.3 + 0.7 * interior); acInc = 640 * isr;
 
     // ---- wind
-    const va = S[L.WIND], windW = 0.7 * chase + cock + 1.2 * nose;
+    const va = S[L.WIND], windW = 0.7 * chase + 1.1 * (cock - cab) + 0.75 * cab + 1.2 * nose;
     if ((wiTimer -= dtc) <= 0) { wiTimer = 0.533 + 1.333 * rnd(); wiTT = rnd(); }
     wiT += (wiTT - wiT) * kWiT;
-    wiC = svf(220 + 7 * va + 80 * wiT);
+    wiC = svf((220 + 7 * va + 80 * wiT) * (1 - 0.35 * cab));
     wiG = vFx * 0.75 * Math.min(1.4, va * va / 8100) * windW * (0.75 + 0.25 * wiT); wiRumG = wiG * 2.2;
     const dr = clamp((S[L.DRAFT] - 0.3) / 0.5, 0, 1);
     if ((buT -= dtc) <= 0) { buT = 0.133 + 0.24 * rnd(); buModT = rnd(); }
@@ -532,7 +588,7 @@ function createKernel(sampleRate) {
     buG = vFx * 3.2 * dr * Math.min(1, v / 50) * (0.3 + 0.7 * buMod);
 
     // ---- rain, wet tyres
-    const rain = clamp(S[L.RAIN], 0, 4), wet = clamp(S[L.WET], 0, 1), cab = interior * clamp(S[L.ROOF], 0, 1), helm = interior - cab;
+    const rain = clamp(S[L.RAIN], 0, 4), wet = clamp(S[L.WET], 0, 1);
     rnOn = rain > 0.01 || wet * v > 0.3;
     rhG = vAmb * 0.05 * Math.sqrt(rain) * (chase + 0.45 * helm + 0.22 * cab);
     rhC = svf(3600 - 2500 * cab);
@@ -579,33 +635,34 @@ function createKernel(sampleRate) {
       }
     }
 
-    // ---- space: reflections of the car off the barriers alongside, the stands, the valley; the reverb tail
-    const forest = S[L.FOREST], open = 1 - 0.7 * forest, refW = 1 - 0.55 * interior;
-    const wl = clamp(S[L.WALL_L], 0.5, 60), wr = clamp(S[L.WALL_R], 0.5, 60);
-    // the image of the car in each barrier, heard from where the listener sits (about 6 m behind it in the chase view)
-    const off = 6.4 * chase + 1.5 * cock + 4.5 * nose, pL = Math.hypot(2 * wl, off), pR = Math.hypot(2 * wr, off), pX = Math.hypot(2 * (wl + wr), off);
-    const gl = clamp(S[L.REFL_L], 0, 1) * off / pL * clamp((60 - wl) / 20, 0, 1) * refW;
-    const gr = clamp(S[L.REFL_R], 0, 1) * off / pR * clamp((60 - wr) / 20, 0, 1) * refW;
-    const tD = [(pL - off) / C_AIR * sr + 2, (pR - off) / C_AIR * sr + 2, Math.min((pX - off) / C_AIR * sr + 2, ERM - 4)];
-    [echoL, echoR, echoX].forEach((e, k) => {
-      if (Math.abs(tD[k] - e.d) > erJump) { e.glide = 0; if (e.f < 0.02) { e.d = tD[k]; e.t = 1; } else e.t = 0; }
-      else { e.glide = clamp((tD[k] - e.d) / (4 * CB), -0.3, 0.3); e.t = 1; }
-    });
-    erGL = gl; erGR = gr; erGX = gl * gr * 0.9;
-    erOn = gl + gr > 1e-4;
+    // ---- space: the car's mirror image in each surface beside it, heard from where the listener sits (about 6 m behind it in the
+    // chase view). Its sound there is what is heard at 6.4 m, less the longer way; a cabin's shell, or a helmet, lets part of it in.
+    const shell = 1 - 0.55 * helm - 0.72 * cab, dull = 1 - 0.5 * helm - 0.75 * cab, off = 6.4 * chase + 1.5 * cock + 4.5 * nose;
+    const wl = clamp(S[L.WALL_L], 0.5, 60), wr = clamp(S[L.WALL_R], 0.5, 60), rl = clamp(S[L.REFL_L], 0, 1) * near(wl), rr = clamp(S[L.REFL_R], 0, 1) * near(wr);
+    const al = clamp(S[L.FACE_L], 2, 60), ar = clamp(S[L.FACE_R], 2, 60), bl = clamp(S[L.FACEG_L], 0, 1) * near(al), br = clamp(S[L.FACEG_R], 0, 1) * near(ar);
+    const under = clamp(S[L.OVER], 0, 1);
+    wallL.to(wl, off, rl * shell, 6500 * dull); wallR.to(wr, off, rr * shell, 6500 * dull); wallX.to(wl + wr, off, 0.7 * rl * rr * shell, 4500 * dull);
+    faceL.to(al, off, bl * shell, 3600 * dull); faceR.to(ar, off, br * shell, 3600 * dull); faceX.to(al + ar, off, 0.7 * bl * br * shell, 2500 * dull);
+    deck.to(4.6, off, 0.8 * under * shell, 5000 * dull);
     postInc = v / 2.0 * isr; postL = 0.45 * clamp(S[L.POSTS_L], 0, 1); postR = 0.45 * clamp(S[L.POSTS_R], 0, 1);
-    vaG = 0.12 * open * (1 - 0.6 * forest);
-    const rt = clamp(0.35 + 0.55 * forest + 0.8 * crowd - 0.15 * open, 0.3, 1.6);
+    // What is left after those: next to nothing in the open; between two fronts sound goes to and fro and up out of the street, among
+    // trees it is scattered from trunk to trunk, in a hall it stays. Each has its loudness and its length; the loudest sets the length.
+    const street = Math.sqrt(bl * br), trees = 0.5 * (clamp(S[L.TREES_L], 0, 1) + clamp(S[L.TREES_R], 0, 1)), hall = clamp(S[L.HALL], 0, 1);
+    latePower = lateLength = 0;
+    late1(0.015, 0.4); late1(0.05 * rl * rr, 0.3); late1(0.22 * street + 0.05 * Math.max(bl, br), 0.6 + 0.9 * street); late1(0.11 * trees, 0.8); late1(0.3 * under, 0.45); late1(0.6 * hall, 2);
+    const rt = lateLength / latePower, all = Math.sqrt(latePower);
+    lateHp = 0.85 * Math.min(1, 0.11 * trees / all); lateRest = 0.3 + 0.7 * Math.min(1, all / 0.2);
     for (i = 0; i < 4; i++) rvG[i] = Math.pow(10, -3 * RVLEN[i] * isr / rt);
-    rvDamp = ks(6500 - 3300 * forest);
-    rvOut = 0.6 + 0.4 * forest;
-    sendEng = (0.04 + 0.22 * forest + 0.14 * crowd) * (1 - 0.45 * open);
+    lateG = all * shell * Math.sqrt(1 - rvG[1] * rvG[1]);
+    rvDamp = ks((5200 - 1200 * hall) * (1 - 0.6 * cab));
+    boxG = 0.34 * cab;
   }
 
   // ------------------------------------------------------------------ control rate (every CB samples)
   function control() {
     let i;
-    for (i = 0; i < RIV0; i++) S[i] += (P[i] - S[i]) * K[i];
+    for (i = 0; i < RIV0; i++) if (i !== L.RPM) S[i] += (P[i] - S[i]) * K[i];
+    glide(L.RPM);
     const dtc = CB * isr;
     sinceParams += CB;
     if (engT > 4096) { engT -= 4096; nextE -= 4096; nextI -= 4096; evCyc -= 4096; inCyc -= 4096; }
@@ -615,22 +672,23 @@ function createKernel(sampleRate) {
     busG[0] = vFx; busG[1] = vAmb; busG[2] = 1;
     engOn = vEng > 1e-4;
     if (engineOf(P[L.CYLINDERS]) !== engine) {
-      engine = engineOf(P[L.CYLINDERS]); order = engine.order; fireInterval = 1 / order.length;
+      engine = engineOf(P[L.CYLINDERS]); order = engine.order; skip = raw = 0; fireInterval = 1 / order.length;
       evI = inI = 0; evCyc = inCyc = engT; nextE = engT; nextI = engT + 0.43;
       turbine.y = 0;
     }
     const idle = S[L.RPM_IDLE], rmax = Math.max(idle + 1000, S[L.RPM_MAX]);
-    // idle hunts a little, like a race engine on a high idle
-    if ((wobT -= dtc) <= 0) { wobT = 0.013 + 0.027 * rnd(); idleWobT = gauss(); }
+    // idle hunts a little, like a race engine on a high idle; under load the driveline and the charge still give a little either way
+    if ((wobT -= dtc) <= 0) { wobT = 0.013 + 0.027 * rnd(); idleWobT = gauss(); swellT = 0.06 * gauss(); }
+    swell += (swellT - swell) * kWob;
     idleWob += (idleWobT - idleWob) * kWob;
     const thr = clamp(S[L.THROTTLE], 0, 1), thrRaw = clamp(P[L.THROTTLE], 0, 1);
     const atIdle = clamp((idle + 700 - S[L.RPM]) / 700, 0, 1) * (1 - thr);
-    const rpm = clamp(S[L.RPM] * (1 + 0.012 * idleWob * atIdle), 400, 17000);
+    const rpm = clamp(S[L.RPM] * (1 + (0.0014 + 0.0106 * atIdle + 0.004 * late) * idleWob), 400, 17000);
     rpmNow = rpm;
     rpmN = clamp((rpm - idle) / (rmax - idle), 0, 1);
     rpmRate += ((rpm - rpmPrev) / dtc - rpmRate) * kRpmRate; rpmPrev = rpm;
     // shift direction detection: upshift uses full ignition-cut + re-ignition BRAP; downshift fires a crisp rev-match blip!
-    const teeth = engine.teeth, gear = clamp(Math.round(P[L.GEAR]), -1, teeth.length);
+    const teeth = engine.teeth, charge = clamp(S[L.CHARGE], 0, 1.1), gear = clamp(Math.round(P[L.GEAR]), -1, teeth.length);
     if (shiftCutT > 0) shiftCutT = Math.max(0, shiftCutT - dtc);
     const shifting = P[L.SHIFTING] > 0.5 || shiftCutT > 0;
     if (shifting) {
@@ -659,7 +717,11 @@ function createKernel(sampleRate) {
     // ignition cuts: upshift cut (never cut during downshift rev-match!), limiter, traction control
     cutAll = shifting && !shiftDown;
     limOn = P[L.LIMITER] > 0.5;
-    tcHold = clamp(S[L.TC], 0, 0.85);
+    // traction control: a later spark takes the first 15 % of the torque off, cylinders left out up to a third of the rest, and
+    // for more than that the engine's own throttles close
+    const held = clamp(S[L.TC], 0, 0.9);
+    late += (Math.min(1, held / 0.15) - late) * kLate; skipBy = clamp((held - 0.15) / 0.85, 0, 0.3);
+    load *= Math.sqrt(Math.min(1, (1 - held) / 0.595));
     clunkT += dtc; lashT += dtc;
     if (shiftDown && shifting && shiftAge < dtc * 1.5) bark = Math.max(bark, 0.85);
     if (!shifting && wasShifting) {
@@ -681,15 +743,18 @@ function createKernel(sampleRate) {
     sinceLift += dtc;
     const over = thr < 0.08 && rpm > idle + 900 && !shifting && blip < 0.12 ? 1 : 0;
     const win = lifted ? Math.max(0, 1 - sinceLift / 1.6) : 0;
-    win01 = win;
-    overFuel = over ? 0.03 + 0.52 * win * clamp((rpm - 4800) / 4800, 0, 1) : 0;
-    pPopOver = over ? (0.0008 + 0.18 * win * win) * clamp((rpm - 4500) / 4000, 0, 1) : 0;
-    pPopCut = cutAll ? 0.01 : limOn ? 0.06 : 0;   // per cut event (about 1100 a second at the top)
+    overFuel = over ? 0.03 + 0.52 * win * clamp((rpm / rmax - 0.32) / 0.32, 0, 1) : 0;
+    lights = over ? win * clamp((rpm / rmax - 0.3) / 0.3, 0, 1) : limOn ? 0.6 : 0;
+    smoulder = 0.6 * lights / (0.036 * rpm / 120 * order.length);
     // combustion character: cycle-to-cycle scatter falls with load; pulses sharpen and lengthen with load
     cov = 0.03 + 0.11 * (1 - load) * (1 - load) + 0.05 * atIdle;
     weakP = 0.04 * atIdle + 0.01 * (1 - load);
     riseS = 0.00026 - 0.00022 * load * (0.55 + 0.45 * rpmN);
     decAng = 32 + 26 * load;
+    // what the pulses add up to while every cylinder burns a full charge: the engine's torque, and the gas it blows out, are measured by it
+    const fall = Math.max(0.00018, 0.55 * decAng / (6 * rpm) + 0.45 * decAng * 1.25e-5), rise = Math.min(riseS, fall * 0.45), top = Math.log(fall / rise) * fall * rise / (fall - rise);
+    full = (fall - rise) / (Math.exp(-top / fall) - Math.exp(-top / rise)) * rpm / 120 * order.length;
+    strength = 1 - 0.45 * (1 - charge) * thr;
     pumpA = 0.060 + 0.044 * rpmN;
     gateNz = 0.14 + 0.22 * load * rpmN + 0.22 * (1 - load);
     cGn = ks(2400 + 2600 * load * rpmN);
@@ -699,18 +764,19 @@ function createKernel(sampleRate) {
     bankA.tune(engine.pipeA[0] / cg * sr, engine.pipeA[1] / (0.9 * cg) * sr);
     bankB.tune(engine.pipeB[0] / cg * sr, engine.pipeB[1] / (0.9 * cg) * sr);
     // exhaust outlet voicing: chesty low-mid body, resonant collector bark, asymmetric wave-steepening & jet roar
-    const hot = load * load * (0.25 + 0.75 * rpmN);
+    const hot = load * load * strength * (0.25 + 0.75 * rpmN);
     nlA = 0.42 * hot; nlB = 0.15 * hot;
     jetG = 0.22 * hot * (0.4 + 0.6 * rpmN);
     exBarkG = 0.30 * load * (0.35 + 0.65 * rpmN);
     flowNz = 0.004 + 0.009 * rpmN + 0.007 * (1 - load) * rpmN;
-    exG = vEng * 0.72 * (0.62 + 0.38 * rpmN);
+    exG = vEng * 0.72 * engine.level * (0.62 + 0.38 * rpmN);
     exDir = chase + 0.22 * cock + 0.28 * nose; exMuf = 0.76 * cock + 0.42 * nose;
     exLpc = ks(cock + nose > 1e-3 ? (1050 * cock + 2100 * nose) / (cock + nose) : 2200);
     sideW = 0.32 * chase + 0.12 * interior;
     // A turbine takes some edge off the exhaust jet and steepened pressure waves. The V8's two outlets radiate their
     // 2nd-order bank pulses separately; the V6's leave side by side.
     nlA *= engine.edge; nlB *= engine.edge; jetG *= engine.jet; sideW *= engine.side;
+    steadyG = 0.36 * engine.flow * rpmN * (rpmN * (1 + late) + 0.5 * late);
     // induction: carbon airbox + roof-scoop howl at wide throttle and on downshift blips; butterflies whistle off-throttle
     inAmt = Math.pow(Math.max(thr, 0.8 * blip), 1.25) * (0.28 + 0.72 * rpmN) + 0.04;
     inDec = 55 / (6 * rpm);
@@ -718,25 +784,28 @@ function createKernel(sampleRate) {
     inRoar = 0.28 * Math.pow(Math.max(thr, 0.75 * blip), 1.5) * rpmN;
     whG = vEng * 0.005 * (1 - thr) * rpmN * (0.2 + 0.8 * interior); whC = svf(2300 + 1900 * rpmN);
     const spool = clamp(S[L.TURBO_SPOOL], 0, 1);
-    turboInc = (1150 + 2400 * spool * (0.4 + 0.6 * rpmN)) * isr;
+    turboInc = (engine.whine[0] + (engine.whine[1] - engine.whine[0]) * spool * (0.4 + 0.6 * rpmN)) * isr;
     turboGain = vEng * engine.spool * spool * (0.55 + 0.45 * interior); turboC = svf(turboInc * sr);
+    // the throttle shuts on a compressor still turning: the air it has pressed together is let go
+    if (lifted && sinceLift < dtc * 1.5) dump = engine.breath * spool; else dump *= kDump;
+    dumpG = vEng * 0.09 * dump * (0.45 + 0.55 * interior); dumpC = svf(1500 + 1300 * dump);
     // mechanical layer
     vibG = vEng * 0.62 * (cock + 0.40 * nose) * (0.45 + 0.55 * load);
     vtG = vEng * 0.036 * (0.06 * chase + 0.9 * cock + 0.3 * nose) * (0.35 + 0.65 * rpmN);
     camInc = rpm / 60 * 18 * isr; camG = vEng * 0.0038 * (0.06 * chase + 1 * cock + 0.3 * nose) * rpmN;
-    // straight-cut sequential dog-box: prominent howl under load AND strong coast-side overrun wail, unloaded during upshift cut
+    // straight-cut sequential dog-box: its teeth sing with the torque they carry, which is the engine's own, pulse by pulse
+    // (engineBlock), and off the throttle with the engine's drag
     const gw = (0.22 * chase + 1.0 * cock + 0.46 * nose) * engine.gears;
     const gk = gear >= 1 ? gear - 1 : 2;
-    gInc[0] = rpm / 60 * teeth[gk] * isr; gInc[1] = rpm / 60 * teeth[gk > 0 ? gk - 1 : 2] * isr; gInc[2] = rpm / 60 * teeth[gk < teeth.length - 1 ? gk + 1 : 3] * isr;
-    shInc = rpm / 60 * isr; outInc = gear >= 1 ? rpm / 60 / P[L.RATIO] * isr : 0;
+    teethIn = teeth[gk]; shInc = rpm / 60 * isr; loInc = shInc * teeth[gk > 0 ? gk - 1 : 2]; hiInc = shInc * teeth[gk < teeth.length - 1 ? gk + 1 : 3];
+    outInc = gear >= 1 ? rpm / 60 / P[L.RATIO] * isr : 0;
     const driveT = Math.max(thr, 0.7 * blip);
-    const coastT = (1 - driveT) * (0.35 + 0.65 * rpmN) * (0.11 + 0.76 * interior) * engine.coast;
-    const torque = cutAll ? 0.06 : Math.max(driveT, coastT);
-    trG = gear >= 1 ? vEng * gw * 0.064 * (0.06 + 0.94 * torque) * (0.25 + 0.75 * Math.sqrt(rpmN)) : 0;
-    trUn = gear >= 1 ? vEng * gw * 0.008 * (0.12 + 0.88 * torque) * rpmN : vEng * gw * 0.010 * rpmN;
+    coastT += ((cutAll ? 0 : (1 - driveT) * (0.35 + 0.65 * rpmN) * (0.11 + 0.76 * interior) * engine.coast) - coastT) * kCoast;
+    trG = gear >= 1 ? vEng * gw * 0.064 * (0.25 + 0.75 * Math.sqrt(rpmN)) : 0;
+    trUn = gear >= 1 ? vEng * gw * 0.008 * (0.12 + 0.88 * Math.max(driveT, coastT)) * rpmN : vEng * gw * 0.010 * rpmN;
     gbGr = gear >= 1 && !cutAll ? (0.04 + 0.14 * clamp(coastT - driveT, 0, 1)) * (0.15 + 0.85 * interior) * engine.grit : 0.02;
-    fdInc = S[L.SPEED] / (TAU * 0.34) * 33 * isr; fdG = vEng * gw * Math.min(1, S[L.SPEED] / 55) * 0.024 * (0.16 + 0.84 * torque);
-    trJit = (0.002 + 0.005 * torque + 0.004 * clamp(coastT - driveT, 0, 1)) * engine.grit;
+    fdInc = S[L.SPEED] / (TAU * 0.34) * engine.crown * isr; fdG = vEng * gw * Math.min(1, S[L.SPEED] / 55) * 0.024;
+    trJit = (0.002 + 0.004 * clamp(coastT - driveT, 0, 1)) * engine.grit;
     // hybrid MGU-K / SiC inverter electric whine: rising turbine shriek on deploy, resonant harvesting howl on braking regen
     const bst = clamp(S[L.BOOST], 0, 1), reg = clamp(S[L.REGEN], 0, 1);
     const mguAct = Math.max(bst, 0.86 * reg);
@@ -764,11 +833,15 @@ function createKernel(sampleRate) {
         v.t = hr(); v.next = v.t + 0.1 * hr(); v.ev = (hr() * v.cylinders) | 0;
         v.clear();
       }
-      for (i = 0; i < L.R_CYLINDERS; i++) S[o + i] += (P[o + i] - S[o + i]) * K[o + i];
+      for (i = 0; i < L.R_CYLINDERS; i++) if (i !== L.R_RPM) S[o + i] += (P[o + i] - S[o + i]) * K[o + i];
+      glide(o + L.R_RPM);
       const g = S[o] * vE;
-      const target = clamp((P[o + L.R_DIST] + P[o + L.R_DDOT] * Math.min(sinceParams * isr, 0.2)) / C_AIR * sr, 2, RDM - 8);
+      const target = clamp((P[o + L.R_DIST] + P[o + L.R_DDOT] * Math.min(sinceParams * isr, 0.2)) / C_AIR * sr, 2, RDM - 300);
       if (fresh || !v.on) v.del = target;
       v.dInc = clamp((target - v.del) / CB, -0.45, 0.45);
+      const gap = 1.5 / Math.max(P[o + L.R_DIST], 2) / C_AIR * sr;           // (an outlet 0.5 m up, heard 1.5 m up)
+      if (fresh || !v.on) v.gap = gap;
+      v.gInc = clamp((gap - v.gap) / CB, -0.05, 0.05);
       if (!v.on && g > 2e-4) v.clear();      // a voice waking up must not replay stale air
       v.on = g > 2e-4;
       if (!v.on) continue;
@@ -782,11 +855,11 @@ function createKernel(sampleRate) {
       const hot = ld * ld * (0.25 + 0.75 * rn);
       v.jet = 0.9 * re.jet * hot * (0.4 + 0.6 * rn);
       v.amp = g * 0.5 * (0.62 + 0.38 * rn);
-      v.tilt = 0.35 + 0.65 * clamp(S[o + L.R_REAR], 0, 1);                 // behind the car: the outlet faces you
+      v.tilt = (0.35 + 0.65 * clamp(S[o + L.R_REAR], 0, 1)) * (1 - 0.35 * re.turbine);                 // behind the car: the outlet faces you
       const a = panAng(S[o + 3]);
       v.gl = Math.cos(a) * 1.2; v.gr = Math.sin(a) * 1.2; v.gs = S[o + L.R_SEND];
       v.c = ks(clamp(S[o + L.R_LOWPASS], 250, sr * 0.45));
-      v.wh = g * vFx * 0.09 * S[o + L.R_WHOOSH];
+      v.wh = g * vFx * 0.12 * S[o + L.R_WHOOSH];
     }
 
     flG = S[L.FLOOR] > 1e-3 ? S[L.VOL_EFFECTS] * 0.6 * S[L.FLOOR] * (0.6 + 0.4 * S[L.INTERIOR]) : 0;
@@ -795,15 +868,15 @@ function createKernel(sampleRate) {
 
   // ------------------------------------------------------------------ audio rate
   // Each section renders one control block into the mix buses, with the block's gains in locals.
-  const mL = new Float64Array(CB), mR = new Float64Array(CB), mS = new Float64Array(CB), mE = new Float64Array(CB);
+  const mL = new Float64Array(CB), mR = new Float64Array(CB), mS = new Float64Array(CB), mE = new Float64Array(CB), mB = new Float64Array(CB);
 
   function engineBlock(m) {
     let t = engT, w = wP;
-    const turb = engine.turbine, turbF = engine.filter, breath = engine.breath, tc = turboC, dp = dph, ti = turboInc, tgTurbo = turboGain, i0 = gInc[0], i1 = gInc[1], i2 = gInc[2];
+    const turb = engine.turbine, turbF = engine.filter, breath = engine.breath, tc = turboC, dp = dph, ti = turboInc, tgTurbo = turboGain, i1 = loInc, i2 = hiInc;
     const xg = exG, xdi = exDir, xmu = exMuf, xlc = exLpc, swd = sideW, na = nlA, nb = nlB, jg = jetG, fnz = flowNz, bkg = exBarkG;
     const ig = inG, irr = inRoar, wg = whG, wc = whC, vg = vibG, vtg = vtG, cg = camG, ci = camInc;
-    const si = shInc, osi = outInc, fdi = fdInc, tg = trG, tu = trUn, fdg = fdG, tj = trJit, gbg = gbGr, mi = mguInc, mgg = mguG, pwi = pwmInc, mgr = mguRegen;
-    const se = sendEng, dnn = dn;
+    const si = shInc, osi = outInc, fdi = fdInc, tin = teethIn, ct = coastT, per = 1 / full, sg = steadyG, bx = boxG, dg = dumpG, dc = dumpC, tg = trG, tu = trUn, fdg = fdG, tj = trJit, gbg = gbGr, mi = mguInc, mgg = mguG, pwi = pwmInc, mgr = mguRegen;
+    const dnn = dn;
     for (let i = 0; i < m; i++) {
       const n1 = noise(), n2 = noise(), n3 = noise();
       // ---- firing events
@@ -815,12 +888,14 @@ function createKernel(sampleRate) {
       const pa = bankA.pulse.run(), pb = bankB.pulse.run();
       const ga = bankA.gas2.run(bankA.gas1.run(n1, cGn), cGn), gb = bankB.gas2.run(bankB.gas1.run(n2, cGn), cGn);
       const ra = bankA.run(pa * (1 + bankA.gz * ga * 2.2) + fnz * gb, n3, w), rb = bankB.run(pb * (1 + bankB.gz * gb * 2.2) + fnz * ga, n1, w);
+      // what burns, against a full charge in every cylinder: the torque on the gears, and more slowly the stream of gas
+      const tq = torqueLp.run((pa + pb) * per, cTorque), gas = gust.run((pa + pb) * per, cGust);
       // ---- radiation: outlet pressure, collector midrange bark, finite-amplitude hardening, jet noise
       let ex = (ra + rb) * 1.78;
       ex += honk.band(ex, cBark, 0.85) * bkg;
       steep.band(ex, cNl, 1.2);
       const nlo = steep.low, xl = nlo > 2.5 ? 2.5 : nlo < -2.5 ? -2.5 : nlo, xp = xl > 0 ? xl : 0;
-      ex += na * xl * xl - nb * xl * xl * xl + jetNz.band(n2 * xp * xp, cJet, 1.3) * jg;
+      ex += na * xl * xl - nb * xl * xl * xl + jetNz.band(n2 * xp * xp, cJet, 1.3) * jg + (ga + gb) * gas * gas * sg;      // (and the noise of the steady jet, which goes on between the pulses)
       if (turb > 0) ex = (1 - turb) * ex + turb * turbine.run(ex, turbF);
       // perspective: direct outlet sound outside, muffled through the tub inside
       const exo = (ex * xdi + inside2.run(inside1.run(ex, xlc), xlc) * xmu) * xg, exs = side.run((ra - rb) * 1.78, cSideLp) * swd * xg * xdi;
@@ -830,6 +905,7 @@ function createKernel(sampleRate) {
       const rr = roar.band(n3 * (ip < 0 ? -ip : ip) * 3, cRoar, 1.2) * irr, wh = whistle.band(n1, wc, 0.05);
       let mono = (iv * 0.55 + airbox.band(iv, cHb, 0.45) * 0.6 + scoop.band(iv, cScoop, 0.6) * 0.5 + rr) * ig + wh * wg;
       if (tgTurbo > 1e-5) mono += tgTurbo * ((1 - breath) * turboO.sin(ti) + 0.15 * wh + (breath > 0 ? breath * 2.6 * compressor.band(n2, tc, 0.22) : 0));
+      if (dg > 1e-5) mono += valveAir.band(n1, dc, 0.7) * dg;
       // ---- chassis-borne vibration: the raw firing pulses through the engine mounts and tub
       const vb = mount2.run(mount1.run(pa + pb, cVibLp), cVibLp);
       mono += (vb * 0.6 + tub.band(vb, cVib, 0.5) * 0.5) * vg;
@@ -837,19 +913,20 @@ function createKernel(sampleRate) {
       mono += (click1.band(vti * n2, cVt1, 0.12) + click2.band(vti * n3, cVt2, 0.1) * 0.7) * vtg + cam.sin(ci) * cg;
       // ---- straight-cut sequential gearbox: loaded & idle pairs in constant mesh through a resonant transaxle casing,
       // shaft run-out sidebands, coast-side chatter, final drive; then the hybrid MGU-K and SiC inverter whine
-      const ro = 1 + 0.28 * shaft.sin(si) + 0.16 * outShaft.sin(osi);
-      const gFund = mesh.sin(i0 * (1 + tj * n3 * 7)), gp = (mesh.p * 4096) | 0;
+      const drive = tq > 0.12 ? (tq - 0.12) * 1.14 : 0, tor = 0.06 + 0.94 * (drive > ct ? drive : ct), ro = 1 + 0.18 * shaft.sin(si) + 0.16 * outShaft.sin(osi);
+      const at = shaft.p * tin, tooth = at | 0, u = at - tooth, err = PITCH[tooth] + (PITCH[tooth + 1 === tin ? 0 : tooth + 1] - PITCH[tooth]) * u;
+      const gp = ((u + 0.05 * err + tj * n3 * 7 + 1) * 4096) & 4095, te = (1 + 0.45 * err) * ro * tg * tor, gFund = SIN[gp];
       const gMesh = gFund + 0.52 * SIN[(gp * 2) & 4095] + 0.24 * SIN[(gp * 3) & 4095] + gbg * n2;
       const gIdle = (meshLo.sin(i1) + meshHi.sin(i2)) * tu;
-      mono += gFund * ro * tg * 0.78 + casing.band(gMesh * ro * tg + gIdle, cGb, 0.55) * 1.15 + gIdle * 0.45;
-      mono += (final.sin(fdi) + 0.38 * SIN[((final.p * 8192) | 0) & 4095]) * fdg;
+      mono += gFund * te * 0.78 + casing.band(gMesh * te + gIdle, cGb, 0.55) * 1.15 + gIdle * 0.45;
+      mono += (final.sin(fdi) + 0.38 * SIN[((final.p * 8192) | 0) & 4095]) * fdg * (0.16 + 0.84 * tor) * (1 + 0.3 * err);
       if (mgg > 1e-5) {
         const m1 = mgu.sin(mi), mp = (mgu.p * 4096) | 0, m2 = SIN[(mp * 2) & 4095], m3 = SIN[(mp * 3) & 4095], m4 = SIN[(mp * 4) & 4095];
         const inv = pwm.sin(pwi) * (0.28 + 0.45 * m2);
         mono += (m1 * (0.35 + 0.25 * mgr) + m2 * 0.85 + m3 * (0.62 - 0.14 * mgr) + m4 * (0.26 - 0.10 * mgr) + inv * (0.26 + 0.10 * mgr)) * mgg;
       }
       mL[i] += exo + exs + mono + dnn; mR[i] += exo - exs + mono + dnn;
-      mS[i] += (exo + mono * 0.3) * se;
+      mB[i] = (exo + mono) * bx;
       mE[i] = ex * xg * 0.9 + (iv * 0.4 + rr) * ig * 0.3;
       w = (w + 1) & MM;
     }
@@ -858,15 +935,20 @@ function createKernel(sampleRate) {
 
   // rolling roar, kerb, grass rumble, wind, slipstream buffeting, conifer wind bed, brakes, air brake, aero actuators
   function worldBlock(m) {
-    const rc = roC, rg = roG, rgl = roGL, kg = keG, ki = keInc, gg = grG * grMod + gvG * 2.2, wc = wiC, wg = wiG, wrg = wiRumG, bg = buG, ac = amC, ag = amG, dnn = dn;
+    const rc = roC, rg = roG, rgl = roGL, ro = roOut, ra = roAir, kg = keG, ki = keInc, gg = grG * grMod + gvG * 2.2, wc = wiC, wg = wiG, wrg = wiRumG, bg = buG, ac = amC, ag = amG, dnn = dn;
     const bc = brC, brg = brG, abg = abG, acg = acG, aci = acInc;
     const kOn = kg > 1e-4, gOn = gg > 1e-4, xOn = brg + abg + acg > 1e-5;
     for (let i = 0; i < m; i++) {
       const n1 = noise(), n2 = noise(), n3 = noise(), n4 = noise();
-      let ty = roll.band(n1 + dnn, rc, 1.4) * rg + roll.low * rgl;
+      const rol = roll.band(n1 + dnn, rc, 1.4);
+      let ty = rol * rg + roll.low * rgl;
+      mE[i] += rol * ro;
+      if (ra > 1e-5) ty += tyreAir.band(rol, cAir, 0.07) * ra;
       if (kOn) {
-        const kx = 1 - kerbO.step(ki), k2 = kx * kx;
-        ty += kerb.run((k2 * k2 - 0.2) * (1 + 0.6 * n2), keC) * kg;
+        // (each tooth knocks the front wheel, and the back one after it, never twice as hard)
+        const k1 = 1 - kerbO.step(ki), k2 = 1 - kerbO2.step(ki * 1.0007), a = k1 * k1, b = k2 * k2;
+        if (k1 > 1 - ki) keF = 0.5 + rnd(); if (k2 > 1 - ki) keR = 0.4 + 0.8 * rnd();
+        ty += kerb.run(((a * a - 0.2) * keF + (b * b - 0.2) * keR) * 0.75 * (1 + 0.6 * n2), keC) * kg;
       }
       if (gOn) ty += grass.run(n3, grC) * gg;
       if (flG > 0) ty += (floor1.band(n4, flC1, 0.7) + floor2.band(n3, flC2, 0.9) * 0.55) * flG;
@@ -914,9 +996,9 @@ function createKernel(sampleRate) {
   // One rival: firing events with per-car trims and scatter, blowdown pulses, one pipe, body formant,
   // jet and wind noise, then the propagation delay (Doppler), air absorption, pan, distance
   function rivalBlock(v, m) {
-    const { cylinders, trims, pipe, fc, cov, inc, gz, ld, cut, amp, jet, tilt, wh, gl, gr, gs, c, dInc } = v;
-    const { pulse, body, loop, jetLp, tiltLp, air, buf, line } = v;
-    let { t, next, ev, w, del } = v;
+    const { cylinders, trims, pipe, fc, cov, inc, gz, ld, cut, amp, jet, tilt, wh, gl, gr, gs, c, dInc, gInc } = v;
+    const { pulse, body, road, loop, jetLp, tiltLp, air, ground, buf, line } = v;
+    let { t, next, ev, w, del, gap } = v;
     for (let i = 0; i < m; i++) {
       const nn = noise();
       t += inc;
@@ -934,15 +1016,15 @@ function createKernel(sampleRate) {
       const s = (y * 0.45 + body.band(y, fc, 0.5) * 0.4 + 0.35 * yl * yl + jetLp.run(nn * yp * yp, cSideLp) * jet) * amp, tl = tiltLp.run(s, cTiltR);
       // propagation: write at the source, read at the retarded distance
       const dw = (now + i) & RDM;
-      line[dw] = tl + (s - tl) * tilt + nn * wh;
-      const x = air.run(tap(line, RDM, dw + RDM + 1 - del), c);
-      del += dInc;
+      line[dw] = tl + (s - tl) * tilt + (road.band(nn, cRoad, 1.2) + 0.25 * nn) * wh;
+      const at = dw + RDM + 1 - del, x = air.run(0.85 * tap(line, RDM, at) + 0.6 * ground.run(tap(line, RDM, at - gap), cGround), c);
+      del += dInc; gap += gInc;
       mL[i] += x * gl; mR[i] += x * gr; mS[i] += x * gs;
     }
     if (t >= 1024) { t -= 1024; next -= 1024; }
-    v.t = t; v.next = next; v.ev = ev; v.w = w; v.del = del;
+    v.t = t; v.next = next; v.ev = ev; v.w = w; v.del = del; v.gap = gap;
   }
-  const cLoopR = ks(3400);
+  const cLoopR = ks(3400), cGround = ks(2600), cRoad = svf(950);         // (tyres on asphalt are loudest near 1 kHz)
 
   // one impact / interface / bird voice
   function shotBlock(k, m) {
@@ -970,19 +1052,30 @@ function createKernel(sampleRate) {
     if (env < 1e-4 && a >= 1) { osAct[k] = 0; osN--; }
   }
 
-  // early reflections of the car off the barriers beside it (one per side plus the wall-to-wall bounce), armco posts
+  // the car thrown back by what stands beside it (its posts tick in an armco's echo) and by a bridge over it
   function reflectBlock(m) {
-    const gL = erGL, gR = erGR, gX = erGX, pi = postInc, kL = postL, kR = postR, on = erOn;
+    const pi = postInc, kL = postL, kR = postR, walls = wallL.g + wallR.g > 1e-4, faces = faceL.g + faceR.g > 1e-4, under = deck.g > 1e-4;
     for (let i = 0; i < m; i++) {
       const w = (now + i) & ERM;
       erBuf[w] = mE[i];
-      if (on) {
+      let l = 0, r = 0, both = 0;
+      if (walls) {
         const pL = postOL.sin(pi), pR = postOR.sin(pi * 1.07);
-        const sl = echoL.run(w) * gL * (1 - kL + kL * 2 * pL * pL) * echoL.f, sr = echoR.run(w) * gR * (1 - kR + kR * 2 * pR * pR) * echoR.f;
-        const sx = echoX.run(w) * gX * echoX.f;
-        mL[i] += sl + 0.25 * sr + sx * 0.7; mR[i] += sr + 0.25 * sl + sx * 0.7; mS[i] += (sl + sr) * 0.2;
+        l = wallL.run(w) * (1 - kL + kL * 2 * pL * pL); r = wallR.run(w) * (1 - kR + kR * 2 * pR * pR); both = wallX.run(w);
       }
-      echoL.d += echoL.glide; echoR.d += echoR.glide; echoX.d += echoX.glide;
+      if (faces) { l += faceL.run(w); r += faceR.run(w); both += faceX.run(w); }
+      if (under) both += deck.run(w);
+      mL[i] += l + 0.25 * r + both * 0.7; mR[i] += r + 0.25 * l + both * 0.7;
+    }
+  }
+
+  // the cabin's own room: four lines that feed each other, two to each ear
+  function boxBlock(m) {
+    const [b0, b1, b2, b3] = box, [n0, n1, n2, n3] = BOX, [k0, k1, k2, k3] = boxK, [f0, f1, f2, f3] = boxLp, c = cBox;
+    for (let i = 0; i < m; i++) {
+      const w = (now + i) & BXM, x = mB[i], y0 = f0.run(b0[(w - n0) & BXM], c), y1 = f1.run(b1[(w - n1) & BXM], c), y2 = f2.run(b2[(w - n2) & BXM], c), y3 = f3.run(b3[(w - n3) & BXM], c), h = (y0 + y1 + y2 + y3) * 0.5;
+      b0[w] = x + (y0 - h) * k0; b1[w] = x + (y1 - h) * k1; b2[w] = x + (y2 - h) * k2; b3[w] = x + (y3 - h) * k3;
+      mL[i] += y0 - y2; mR[i] += y1 - y3;
     }
   }
 
@@ -1041,21 +1134,18 @@ function createKernel(sampleRate) {
   };
   // an allpass diffuser
   const diffuse = (buf, n, w, x, g) => { const z = buf[(w - n) & APM], u = x + g * z; buf[w & APM] = u; return z - g * u; };
-  // reverb (diffused 4-line FDN), valley echo, master low cut, bus compressor, true-peak limiter
+  // reverb (diffused 4-line FDN), master low cut, bus compressor, true-peak limiter
   function outputBlock(outL, outR, i0, m) {
     let cg = cpG, le = lmEnv, lh = lmHold;
-    const [L0, L1, L2, L3] = RVLEN, [g0, g1, g2, g3] = rvG, vg = vaG, ms = master, dnn = dn, dmp = rvDamp, ro = rvOut, cgi = (cpGT - cg) / m;
+    const [L0, L1, L2, L3] = RVLEN, [g0, g1, g2, g3] = rvG, ms = master, dnn = dn, dmp = rvDamp, lg0 = lateG, rest = lateRest, hp = lateHp, cgi = (cpGT - cg) / m;
     for (let i = 0; i < m; i++) {
       const w = now + i;
       // diffusion: two allpasses, then the feedback network
-      const x = diffuse(ap2, APL2, w, diffuse(ap1, APL1, w, mS[i], 0.6), 0.55);
+      const x = diffuse(ap2, APL2, w, diffuse(ap1, APL1, w, mS[i] * rest + (mE[i] - hp * treeLp.run(mE[i], cTree)) * lg0, 0.6), 0.55);
       const d0 = damp0.run(rv0[(w - L0) & RVM], dmp), d1 = damp1.run(rv1[(w - L1) & RVM], dmp);
       const d2 = damp2.run(rv2[(w - L2) & RVM], dmp), d3 = damp3.run(rv3[(w - L3) & RVM], dmp), hs = (d0 + d1 + d2 + d3) * 0.5;
       rv0[w & RVM] = x + (d0 - hs) * g0; rv1[w & RVM] = x + (d1 - hs) * g1; rv2[w & RVM] = x + (d2 - hs) * g2; rv3[w & RVM] = x + (d3 - hs) * g3;
-      // the valley: a late, dull, diffuse return
-      const vl = valley.run(vaBuf[(w - vaD1) & VAM] * 0.7 + vaBuf[(w - vaD2) & VAM] * 0.5, vaC);
-      vaBuf[w & VAM] = mS[i] + mE[i] * 0.4;
-      let xl = sideL.cut((mL[i] + (d0 + d2) * ro + vl * vg) * ms) + dnn, xr = sideR.cut((mR[i] + (d1 + d3) * ro + vl * vg * 0.8) * ms) + dnn;
+      let xl = sideL.cut((mL[i] + (d0 + d2) * 0.7) * ms) + dnn, xr = sideR.cut((mR[i] + (d1 + d3) * 0.7) * ms) + dnn;
       // bus compressor (gain computed per block, ramped here)
       bus.run((xl * xl + xr * xr) * 0.5, cpK);
       cg += cgi;
@@ -1068,14 +1158,14 @@ function createKernel(sampleRate) {
       outL[i0 + i] = softClip(sideL.look[(w - LA) & LAM] * lg); outR[i0 + i] = softClip(sideR.look[(w - LA) & LAM] * lg);
     }
     cpG = cg; lmEnv = le; lmHold = lh;
-    // compressor gain for the next block: 2.2:1 above -17 dBFS RMS, at most 7 dB of reduction
+    // compressor gain for the next block: 2:1 above -17 dBFS RMS, at most 7 dB of reduction; slow, so that no bang or knock ducks the engine under it
     const lvl = 10 * Math.log10(bus.y + 1e-12), over = lvl + 17;
-    const tgt = over > 0 ? Math.pow(10, -Math.min(7, over * (1 - 1 / 2.2)) / 20) : 1;
+    const tgt = over > 0 ? Math.pow(10, -Math.min(7, over * 0.5) / 20) : 1;
     cpGT = cpG + (tgt - cpG) * (tgt < cpG ? cpAtt : cpRel);
   }
 
   function run(outL, outR, i0, m) {
-    for (let i = 0; i < m; i++) { mL[i] = 0; mR[i] = 0; mS[i] = 0; mE[i] = 0; }
+    for (let i = 0; i < m; i++) { mL[i] = 0; mR[i] = 0; mS[i] = 0; mE[i] = 0; mB[i] = 0; }
     if (engOn) engineBlock(m);
     worldBlock(m);
     if (gvG > 1e-4) gravelBlock(m);
@@ -1086,6 +1176,7 @@ function createKernel(sampleRate) {
     for (const v of rivals) if (v.on) rivalBlock(v, m);
     if (osN > 0) for (let k = 0; k < NS; k++) if (osAct[k]) shotBlock(k, m);
     reflectBlock(m);
+    if (boxG > 1e-3) boxBlock(m);
     outputBlock(outL, outR, i0, m);
     now = (now + m) & 0x3fffffff;                              // (2^30: a multiple of every ring's length)
   }
@@ -1094,6 +1185,7 @@ function createKernel(sampleRate) {
     setParams(p) {
       const n = Math.min(p.length, L.COUNT);
       for (let i = 0; i < n; i++) { const x = p[i]; if (x === x) P[i] = x; }
+      if (sinceParams > 0) frameLen += (clamp(sinceParams, 0.004 * sr, 0.05 * sr) - frameLen) * 0.1;
       sinceParams = 0;
       if (first) { first = false; S.set(P); }          // no fade from the built-in defaults on the first frame
     },

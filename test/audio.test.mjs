@@ -3,10 +3,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createAudioState, packParams } from '../src/audio/audio.js';
 import { paramLayout, defaultParams, createKernel } from '../src/audio/kernel.js';
+import { surroundings } from '../src/audio/surroundings.js';
 import { DriveOut } from '../src/game/driveout.js';
 import { OpeningRevs } from '../src/game/openingshot.js';
 import { MENU_CARS } from '../src/ui/settings.js';
 import { Race, carParams } from '../src/sim/race.js';
+import { circuitById } from '../src/world/circuits/index.js';
+import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack } from '../src/world/track/track.js';
 
 test('the kernel makes finite UI sound before its first parameters', () => {
@@ -56,12 +59,17 @@ test('a tab shown again leaves the audio paused while a circuit is being built',
 });
 
 // ---- crackle
-const REVS = { 10: [3000, 15000], 8: [2700, 15000], 6: [1700, 8000], 80: [1900, 9000] };       // idle and most, by voice
-// Bursts a second: 2 ms envelopes of what is above 1.5 kHz that stand 2.2 times over the 120 ms round them. An engine has none, a crackle has
-function bursts(x) {
+const REVS = { 10: [3000, 15000], 8: [2700, 15000], 6: [1700, 8000], 60: [2000, 9200], 80: [1900, 9000] };       // idle and most, by voice
+// what is above 1.5 kHz, in steps of 2 ms
+function envelope(x) {
   const c = Math.exp(-2 * Math.PI * 1500 / 48000), env = [];
   let x1 = 0, y1 = 0, y2 = 0, e = 0;
   x.forEach((v, i) => { const y = c * (y1 + v - x1), z = c * (y2 + y - y1); x1 = v; y1 = y; y2 = z; e += z * z; if (i % 96 === 95) { env.push(Math.sqrt(e)); e = 0; } });
+  return env;
+}
+// Bursts a second: steps that stand 2.2 times over the 120 ms round them. An engine has none, a crackle has
+function bursts(x) {
+  const env = envelope(x);
   let n = 0, last = -9;
   for (let i = 30; i < env.length - 30; i++) if (env[i] > 2.2 * env.slice(i - 30, i + 31).sort((a, b) => a - b)[30]) { if (i - last > 4) n++; last = i; }
   return n / (x.length / 48000);
@@ -75,12 +83,25 @@ function heard(voice, set, seconds = 2.5, make = createKernel) {        // the e
 }
 
 test('traction control takes torque off without a crackle, away from the line and flat out over bumps', () => {
-  for (const voice of [10, 8, 6, 80]) {
+  for (const voice of [10, 8, 6, 60, 80]) {
     const line = heard(voice, (p, L, k, most) => { p[L.RPM] = 0.6 * most; p[L.TC] = 0.28 + 0.03 * Math.sin(k); });
     assert.equal(bursts(line), 0, `voice ${voice}, the clutch slipping on the line`);
     // (a wheel that leaves the road and lands: the cut comes and goes several times a second)
     const bumps = heard(voice, (p, L, k, most) => { p[L.RPM] = (0.85 + 0.03 * Math.sin(k / 3)) * most; p[L.TC] = k % 14 < 5 ? 0.5 : 0; });
     assert.ok(bursts(bumps) <= 0.5, `voice ${voice}, over bumps: ${bursts(bumps)} bursts a second`);
+  }
+});
+
+test('under traction control the engine keeps its body: the sound between the pulses does not drop out against the peaks', () => {
+  const L = paramLayout();
+  for (const voice of [10, 8, 6, 60, 80]) for (const [tc, revs] of [[0.12, 0.6], [0.28, 0.6], [0.45, 0.8]]) {
+    const levels = (held) => {                               // dB: the middle, and the loudest hundredth. Turned down, so that the compressor stays out of it
+      const env = envelope(heard(voice, (p, _, k, most) => { p[L.VOL_MASTER] = 0.25; p[L.RPM] = revs * most * (1 + 0.01 * Math.sin(k / 7)); p[L.TC] = held && held + 0.03 * Math.sin(k); }, 1.7)).sort((a, b) => a - b);
+      return [0.5, 0.99].map((q) => 20 * Math.log10(env[Math.floor(q * env.length)]));
+    };
+    const [free, freePeak] = levels(0), [body, peak] = levels(tc), what = `voice ${voice}, ${tc} held back`;
+    assert.ok(body > free - 0.5, `${what}: the sound between the pulses ${(body - free).toFixed(1)} dB`);
+    assert.ok(peak - body < freePeak - free + 3, `${what}: the peaks stand ${(peak - body).toFixed(1)} dB over it, ${(freePeak - free).toFixed(1)} without`);
   }
 });
 
@@ -103,6 +124,28 @@ test('the floor on the road: one knock as it comes down, and a scrape for as lon
   const swing = Math.sqrt(Math.max(...beat) / Math.min(...beat));
   assert.ok(out.some((v) => Math.abs(v) > 0.02) && swing < 1.3, `it beats: ${swing.toFixed(2)}`);
   step(60); assert.ok(car.floorPower < 1, 'up again, silent');
+});
+
+test('an echo is as long as the place lets it be: gone at once in the open, longer between stands, longest in the studio', () => {
+  const L = paramLayout();
+  const left = (place) => {                                  // dB: what is heard 0.6 to 0.9 s after the engine is shut off (its own fade is over), against the engine
+    const kernel = createKernel(48000), { params } = createAudioState(), l = new Float32Array(480), r = new Float32Array(480), e = [];
+    Object.assign(params, { [L.RUN]: 1, [L.LIVE]: 1, [L.RPM]: 9000, [L.THROTTLE]: 1, [L.VOL_EFFECTS]: 0, [L.VOL_AMBIENCE]: 0, [L.VOL_MASTER]: 0.25 }, place);
+    for (let k = 0; k < 190; k++) { if (k === 100) params[L.VOL_ENGINE] = 0; kernel.setParams(params); kernel.process(l, r, 480); e.push(l.reduce((a, x) => a + x * x, 0)); }
+    const mean = (a, b) => e.slice(a, b).reduce((x, y) => x + y) / (b - a);
+    return 10 * Math.log10(mean(160, 190) / mean(50, 100));
+  };
+  const open = left({}), street = left({ [L.FACE_L]: 20, [L.FACE_R]: 24, [L.FACEG_L]: 0.4, [L.FACEG_R]: 0.65 }), hall = left({ [L.HALL]: 1 });
+  assert.ok(open < -65 && street > open + 6 && hall > street + 15, `open ${open.toFixed(0)} dB, between stands ${street.toFixed(0)}, in the hall ${hall.toFixed(0)}`);
+});
+
+test('what echoes round a circuit is where its plan puts it', async () => {
+  await prepareCircuit(circuitById('spa'));
+  const track = getTrack('spa'), around = surroundings(track), at = (s) => around.at(s, 0);
+  const bridge = track.sOf(track.def.venue.bridges[0][0]);
+  assert.ok(at(bridge).over > 0.9 && at(bridge + 40).over === 0);
+  assert.ok(at(0).faceGR > 0.5 && at(0).faceR < 40 && at(0).crowd > 0.9, 'the pit building and the stands at the line');
+  assert.ok(Math.abs(around.at(0, 3).faceR - at(0).faceR - 3) < 1e-6, 'three metres to the left, three further from the right');
 });
 
 test('the parameters end where the last rival does', () => {

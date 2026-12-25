@@ -1,4 +1,4 @@
-// The Ferrari 499P with no rulebook: its published figures, its motor on the front axle, and a class apart from the RB17's.
+// The Ferrari 499P without Balance of Performance: its own published figures, the unknown ones rounded up a little, its motor on the front axle, and a class apart from the RB17's.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CAR_CATALOG } from '../src/world/carassets.js';
@@ -12,27 +12,34 @@ const of = (id) => CAR_CATALOG.find((c) => c.id === id);
 const P = carParams(of('ferrari_499p'));
 
 test('the 499P carries the figures its set is built from', () => {
-  assert.equal(P.vehicleMass, 1030 - 39);
+  assert.equal(P.vehicleMass, 1030, 'the class minimum, no balance weight');
   assert.ok(Math.abs(engineTorque(P, 8750) * 8750 * Math.PI / 30 / 1000 - 662) < 1, 'the V6 at 900 cv');
   assert.equal(engineTorque(P, 5500), 850);
-  assert.equal(P.boostPower, 220e3);
-  assert.ok(Math.abs(P.aero.ClA / 4.25 - 1.53) < 0.01, '53 % more downforce');
-  assert.ok(Math.abs(P.aero.ClA / P.aero.CdA / (4.25 / 1.04) - 1.66) < 0.01, '66 % more of it for its drag');
+  assert.deepEqual([P.boostPower, P.motorTorque], [200e3, 373]);
+  assert.deepEqual([P.aero.ClA, P.aero.CdA], [4.8, 1.02], 'the body as homologated (4.25 and 1.04), rounded up');
+  assert.deepEqual([P.activeAero.ClALow, P.activeAero.CdALow, P.activeAero.airBrakeCdA], [4.8, 1.02, 0], 'no moving wings: the class bans them');
+  assert.deepEqual([P.tire.treadF, P.tire.treadR], [0.29, 0.34]);
 });
 
 test('the 499P and the RB17 are two classes, each on its own figures', () => {
   assert.deepEqual(['ferrari_499p', 'redbull_rb17'].map((id) => modelClass(of(id))), ['lmh', 'track']);
   const rb17 = carParams(of('redbull_rb17'));
   assert.equal(rb17.vehicleMass, 875);
+  assert.ok(Math.abs(engineTorque(rb17, 14500) * 14500 * Math.PI / 30 / 745.7 - 1000) < 1 && Math.abs(rb17.boostPower / 745.7 - 200) < 0.1, 'the published 1,000 and 200 hp');
   assert.equal(rb17.motorAxle, 'rear');
   assert.equal(P.motorAxle, 'front');
 });
 
-test('its top speed on the level is a Le Mans car\'s without limits', () => {
-  let v = 60;
-  const low = P.activeAero.lowDragTrim;
-  while (driveForceAt(P, v, 0) > aeroDrag(P, v, low) + 0.011 * (P.mass * G + aeroDownforce(P, v, low))) v += 0.1;
-  assert.ok(v * 3.6 > 355 && v * 3.6 < 400, `${(v * 3.6).toFixed(0)} km/h on the engine alone`);
+test('its top speed on the level is a Le Mans car\'s without a power cap, and below the RB17\'s', () => {
+  const top = (p) => {
+    let v = 60;
+    const low = p.activeAero.lowDragTrim;
+    while (driveForceAt(p, v, 0) > aeroDrag(p, v, low) + 0.011 * (p.mass * G + aeroDownforce(p, v, low))) v += 0.1;
+    return v * 3.6;
+  };
+  const own = top(P), rb17 = top(carParams(of('redbull_rb17')));
+  assert.ok(own > 335 && own < 365, `${own.toFixed(0)} km/h on the engine alone`);
+  assert.ok(own < rb17, `${own.toFixed(0)} km/h, the RB17 ${rb17.toFixed(0)}`);
 });
 
 // A straight run at a speed with these pedals: the car after a moment, and the mean of the front and rear tyres' forces.

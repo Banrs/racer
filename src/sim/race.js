@@ -122,7 +122,7 @@ const carParams = (model) => makeCarParams(classParams(modelClass(model)), OWN_P
 const lineKey = (model) => (OWN_PARAMS[model?.id] ? model.id : modelClass(model));
 
 // Maps driver skill (0..1) and field difficulty (0..1) to the AI's limits: the share of the car's cornering limit and
-// of its AI braking limit (params aiLimit) it uses. Every car has the same engine, so skill shows there only.
+// of its AI braking limit (params aiLimit) it uses; each car's own aiLimit and deploy map fine-tune it to that car.
 // Difficulty sets the field's pace against the best AI lap (Legend, 0.92): Ace (0.78) is ~2 % slower, Pro (0.62)
 // ~5 %, Rookie (0.45) ~12 %, for a beginner. Skill spreads a field over ~2 % at any difficulty.
 function aiLimits(skill, difficulty) {
@@ -150,6 +150,7 @@ class Race {
     const humanSlots = new Set((opts.humanSlots || []).filter((k) => k >= 0 && k < n));
     if (this.playerIndex >= 0) humanSlots.add(this.playerIndex);
     this.difficulty = opts.difficulty ?? 0.6;
+    this.hotlap = !!opts.hotlap;              // one flying lap: each car starts it with a full store and spends it
     this.seed = opts.seed ?? 20261121;
     this.h = 1 / SIM_HZ;
     this.aiDecim = 4;
@@ -226,6 +227,7 @@ class Race {
       const car = new Car(track, cp, k, this.events);
       car.model = models[k];
       car.class = cls;
+      car.hotlap = this.hotlap;
       car.line = line;
       car.isPlayer = isPlayer;
       car.slot = k;
@@ -875,7 +877,10 @@ class Race {
         car.crossings++;
         if (car.crossings > car._maxCross) {
           car._maxCross = car.crossings;
-          if (car.crossings === 1) { car.lap = 1; if (!this.standingStart) car.lapStart = t; car.sector = 0; }
+          if (car.crossings === 1) {
+            car.lap = 1; if (!this.standingStart) car.lapStart = t; car.sector = 0;
+            if (this.hotlap) { car.boostEnergy = 1; car.boostLevel = 0; }     // the one-lap store is full at the line
+          }
           else if (!car.finished) this._lapDone(car, t);
         }
       } else if (crossed === -1) car.crossings--;

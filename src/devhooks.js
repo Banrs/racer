@@ -87,9 +87,10 @@ function installDevHooks(app, { canvas, frame, flowTick, feedAudio, handlers, sw
     return `${await res.text()} ${sheet.width}x${sheet.height}` + (gpu.errors.length ? ` errors:${gpu.errors.length}` : '');
   };
   // Fast-forwards the race without rendering (seconds of game time).
-  app.sim = (seconds, dt = 1 / 60) => {
-    const g = app.game;
-    for (let t = 0; t < seconds; t += dt) g.update(dt);
+  // auto: the AI drives the player's car (the green hands it to the player, so it is taken back there).
+  app.sim = (seconds, auto = false, dt = 1 / 60) => {
+    const g = app.game, pl = g.race.player;
+    for (let t = 0; t < seconds; t += dt) { g.update(dt); if (auto && pl && !pl.aiActive && g.race.phase === 'racing') g.race.takeOver(pl); }
     return g.race.phase + ' t=' + g.race.time.toFixed(1);
   };
   // A race from grid slot `slot`, past the formation lap and `seconds` in, with the loop paused (for captures).
@@ -97,15 +98,14 @@ function installDevHooks(app, { canvas, frame, flowTick, feedAudio, handlers, sw
   app.devRace = (slot = 7, seconds = 9, weather, auto = false) => {
     if (weather) app.ui.settings.weather = weather;
     startRace({ playerSlot: slot, difficulty: 0.62, assists: {}, weather: app.ui.settings.weather });
-    app.opening = null;                                // (measured and looked at from the driving view)
+    app.opening = app.flash = null; app.renderer.post.whiteout = 0;      // (measured and looked at from the driving view, with nothing over it)
     handlers.onSkipIntro(); app.game.skipFormation(); app.paused = true;
-    if (auto) app.game.race.player.aiActive = true;
-    return app.sim(seconds);
+    return app.sim(seconds, auto);
   };
   // One step of the whole loop, for driving the game from a script when the tab is not animating.
-  app.tick = (dt = 1 / 60) => { if (app.switching) return; frame(dt, flowTick(dt)); feedAudio(dt); }; // like loop(): no frames mid-switch
-  // Stands on a circuit without a race of the player's: a field of AI cars on it, seen by the camera that circles one of
-  // them. (The game itself builds a circuit only for a race: the title is the studio.) The choice of circuit is saved.
+  app.tick = (dt = 1 / 60) => { if (app.switching) return; frame(dt, flowTick(dt)); if (app.game && !app.studio.on) feedAudio(dt); }; // like loop(): no frames mid-switch
+  // Stands on a circuit behind the title: a field of AI cars on it, the player's among them. (The game itself builds a
+  // circuit only for a race: the title is the studio.) The choice of circuit is saved.
   app.switchCircuit = async (id) => {
     app.ui.setSetting('circuit', id);
     await switchCircuit(id);
@@ -115,7 +115,8 @@ function installDevHooks(app, { canvas, frame, flowTick, feedAudio, handlers, sw
   app.demo = () => {
     const { weather, timeOfDay, car } = app.ui.settings;
     app.studio.hide();
-    app.game.start({ demo: true, car, weather, timeOfDay });
+    app.game.start({ car, weather, timeOfDay });
+    app.game.race.player.aiActive = true;
     app.weather = weather; applyWeather(weather);
     app.ui.showTitle(); app.flow = 'title';
     frame(1 / 60);

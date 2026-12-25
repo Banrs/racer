@@ -1,4 +1,4 @@
-// Photorealistic curved-glass cockpit windscreen rain + helmet visor (SF-26) & chase-cam lens water.
+// Photorealistic curved-glass cockpit windscreen rain + helmet visor (SF-26) & on-board camera lens water.
 //
 // Architecture:
 //  1. Curved-Glass Prepass (renderGlassPrepass): renders the player car's existing ZONE.GLASS / m.glazing index subset
@@ -29,7 +29,7 @@ const TRAIL_W = 512, TRAIL_H = 512;
 const SIDE_DROPS = 8192, SIDE_TX = 128, SIDE_TY = 32, SIDE_MAX_TILE = 32;
 const SIDE_TW = 512, SIDE_TH = 128;
 
-// Visor / chase-cam lens continuous drop pool & acceleration grid
+// Visor / on-board lens continuous drop pool & acceleration grid
 const LENS_DROPS = 1536;
 const LENS_TX = 32, LENS_TY = 18, LENS_MAX_TILE = 32;
 const LENS_TW = 256, LENS_TH = 144;
@@ -66,7 +66,7 @@ struct WDrop {
 struct GlassSimU {
   dims: vec4f,    // x = width (m), y = height (m), zw spray near plane and inverse log depth range
   sim: vec4f,     // x = dt (s), y = speed (m/s), z = rain (0..1), w = spray (0..1)
-  env: vec4f,     // x = frame seed, y = gravity down glass (m/s^2), z = fade (0..1) as the wet timer runs out, w = mode (0 windscreen, 1 visor, 2 chase lens, 3 door glass)
+  env: vec4f,     // x = frame seed, y = gravity down glass (m/s^2), z = fade (0..1) as the wet timer runs out, w = mode (0 windscreen, 1 visor, 2 on-board camera lens, 3 door glass)
   wiper: vec4f,   // x = pivot u_norm, y = pivot v_norm, z = armLen (m), w = wiper active (0/1)
   wipe: vec4f,    // x = prevAngle (rad), y = curAngle (rad), z = bladeStartFrac, w = angular velocity (rad/s)
   frame0: vec4f,  // r0 (world-to-car row 0)
@@ -1473,7 +1473,7 @@ class Windscreen extends DropSimBase {
   }
 }
 
-// ---- 6. Visor (SF-26) & Chase-Cam Lens Water (Continuous Drop + Trail Engine, Zero mapAsync!) ---------------------
+// ---- 6. Visor (SF-26) & On-Board Lens Water (Continuous Drop + Trail Engine, Zero mapAsync!) ---------------------
 class LensWater extends DropSimBase {
   constructor() {
     super();

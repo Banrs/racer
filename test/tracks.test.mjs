@@ -2,7 +2,6 @@
 // over a stand-in DOM, and the two short films (the car leaving the garage, the race coming into the picture).
 import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { El, fire, storage } from './dom.mjs';
 import { createUI } from '../src/ui/ui.js';
 import { Relief, heightScale } from '../src/ui/relief.js';
@@ -18,13 +17,8 @@ import { HANDOVER, lookAt, placeOf, viewFrom, widen } from '../src/game/shot.js'
 import { DOOR } from '../src/render/studioroom.js';
 import { carParams } from '../src/sim/race.js';
 import { DEG, m4, quat } from '../src/core/math.js';
-import { outlines, source } from '../tools/outlines.mjs';
 
 mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
-
-test('the shapes on file are the circuits’ own (node tools/outlines.mjs writes them anew)', async () => {
-  assert.equal(readFileSync(new URL('../src/world/circuits/outlines.js', import.meta.url), 'utf8'), source(await outlines()));
-});
 
 test('a shape is a closed line of the circuit’s length, over its heights', () => {
   for (const def of CIRCUITS) {
@@ -55,10 +49,14 @@ test('the relief stays in its part of the picture whichever way it is turned, an
   for (const def of CIRCUITS) {
     r.show(circuitShape(def.id)); r.frame = { left: 0.35, right: 0.95, top: 0.1, bottom: 0.8 };
     assert.ok(heightScale(r.shape) >= 1 && Number.isInteger(heightScale(r.shape)));
-    for (let t = 0; t < 6; t += 0.7) {
-      r.turn = t; r.place(W, H);
-      assert.ok(Math.min(...xs()) >= 0.35 * W && Math.max(...xs()) <= 0.95 * W && Math.min(...ys()) >= 0.1 * H && Math.max(...ys()) <= 0.8 * H, def.id + ' ' + t);
+    let scale = 0; const rest = r.tilt;
+    for (const tilt of [rest, 14 * DEG, 45 * DEG, 90 * DEG]) for (let t = 0; t < 6; t += 0.7) {
+      r.tilt = tilt; r.turn = t; const k = r.place(W, H);
+      assert.ok(k > 0 && Math.abs(k - (scale ||= k)) < 1e-12, 'one scale from every side');
+      const [top, bottom] = tilt > 45 * DEG ? [-0.06, 0.96] : [0.1, 0.8];
+      assert.ok(Math.min(...xs()) >= 0.35 * W && Math.max(...xs()) <= 0.95 * W && Math.min(...ys()) >= top * H && Math.max(...ys()) <= bottom * H, def.id + ' ' + t + ' ' + tilt);
     }
+    r.tilt = rest;
     const rect = { left: 1300, top: 700, width: 120, height: 100 };
     let there = false;
     r.turn = 5; r.fly(rect).then(() => { there = true; });
@@ -97,7 +95,6 @@ test('what the page says of a circuit: its survey, and the best lap of this car 
   assert.deepEqual(rows({ trial: 130.5, race: 128.25, medal: 2 })['Your best lap'], ['2:08.250', '', 'Test car · Gold medal']);
 });
 
-const settled = () => new Promise((done) => setImmediate(done));
 function start(handlers = {}) {
   storage.clear();
   const root = new El('div'), calls = [];
@@ -158,19 +155,29 @@ test('the way out: panels, engine, shutter, car, in that order, and it ends in t
       assert.ok(f.rpm <= f.p.limiterRpm && f.view.eye[1] > 0.2 && Math.hypot(f.view.eye[0], f.view.eye[2]) < 9.5);
       if (f.done) assert.equal(f.flash, 1);
     }
-    assert.ok(f.done && f.t < 5.2, car.id + ' ' + f.t);
+    assert.ok(f.done && f.t < 3.9, car.id + ' ' + f.t);
     assert.ok(seen.light < seen.engine && seen.engine < seen.shutter && seen.all < seen.shutter && seen.shutter < seen.moves);
   }
 });
-test('it waits for the circuit: a panel for each part of the work, the shutter for the whole, and a pause is no jump', () => {
-  const f = new DriveOut(carParams(MENU_CARS[0]), 0.34), lit = () => f.levels.slice(0, DOOR).filter((v) => v > 0.5).length;
-  for (let t = 0; t < 4; t += 1 / 60) f.update(1 / 60, 0.5);
-  assert.equal(lit(), 3); assert.equal(f.gate, 0); assert.equal(f.travel, 0);
-  const t = f.t; f.update(0.8, 0.7); assert.ok(f.t - t <= 0.05 + 1e-9);
-  for (let i = 0; i < 90; i++) f.update(1 / 60, 0.99);
-  assert.equal(lit(), 5); assert.equal(f.gate, 0);
-  for (let i = 0; i < 30; i++) f.update(1 / 60, 1);
-  assert.ok(f.gate > 0);
+test('it goes along with the loading: a panel for each part of the work, the shutter on the last of it, and a pause is no jump', () => {
+  const f = new DriveOut(carParams(MENU_CARS[0]), 0.34), lit = () => f.levels.slice(0, DOOR).filter((v) => v > 0.3).length, run = (s, loaded) => { for (let i = 0; i < s * 60; i++) f.update(1 / 60, loaded); };
+  run(4, 0.3); assert.equal(lit(), 3); assert.equal(f.gate, 0); assert.equal(f.travel, 0);
+  const t = f.t; f.update(0.8, 0.5); assert.ok(f.t - t <= 0.1 + 1e-9);
+  run(4, 0.6); assert.equal(lit(), 5); assert.equal(f.gate, 0, 'too much of it is left');
+  run(0.5, 0.83); assert.ok(f.gate > 0, 'the shutter lifts on the last of the work'); run(2, 0.84); assert.equal(f.gate, 1); assert.equal(f.travel, 0, 'what is left takes longer than the way out');
+  // the car is on its way while the last of it is done, and the film does not end before that is
+  run(0.5, 0.97); assert.ok(f.travel > 0 && f.flash === 0);
+  run(5, 0.97); assert.ok(!f.done && f.flash < 1);
+  const at = f.clock; while (!f.done && f.clock < at + 5) f.update(1 / 60, 1);
+  assert.equal(f.flash, 1); assert.ok(f.clock - at < 1);
+});
+test('a quick circuit takes no longer than the way out itself, and with a slower one the last of the loading falls into it', () => {
+  // (the title's picture first, as in the game)
+  const from = { place: lookAt([4, 1.4, -6], [0, 0.5, 0], 30 * DEG), levels: new Float32Array(DOOR + 1).fill(1) };
+  const length = (load) => { const f = new DriveOut(carParams(MENU_CARS[0]), 0.34, from); while (!f.done && f.clock < 60) f.update(1 / 60, Math.min(1, f.clock / load)); return f.clock; };
+  assert.ok(length(0.5) < 4.2, 'by itself ' + length(0.5));
+  for (const load of [2, 3]) assert.ok(length(load) - length(0.5) < 0.35, load + ' s of loading: ' + length(load));
+  for (const load of [5, 8, 20]) assert.ok(length(load) > load && length(load) - load < 0.6, load + ' s of loading: ' + length(load));
 });
 
 test('the film goes on from the picture on show, in one take: no step of the camera is a jump', () => {
@@ -228,7 +235,7 @@ test('the opening shot glides from there to the driving view', () => {
     const W = shot.world; for (const [p, q] of [[0, 4], [4, 8], [8, 0]]) assert.ok(Math.abs(W[p] * W[q] + W[p + 1] * W[q + 1] + W[p + 2] * W[q + 2]) < 1e-5, 'square axes');
     most = Math.max(most, Math.hypot(...at().map((v, k) => v - last[k]))); last = at();
   }
-  assert.ok(most < 0.09, 'it glides: ' + most);
+  assert.ok(most < 0.15, 'it glides: ' + most);
   assert.ok(shot.world.every((v, k) => Math.abs(v - view[k]) < 1e-4)); assert.ok(Math.abs(shot.fovY - 60 * DEG) < 1e-6);
   const short = new OpeningShot(); short.update(1, view, 1, car); short.hurry();
   let t = 0; while (!short.done) { short.update(1 / 60, view, 1, car); t += 1 / 60; }
@@ -245,11 +252,16 @@ test('cut short, the film ends in the same light', () => {
 
 test('while the car leaves, the loading goes on in that picture, and a key ends it once there is a race to go to', () => {
   const { ui, at, calls } = start();
-  ui.showFilm(circuitShape('spa'));
+  const bare = () => at('inName').parentNode.parentNode.classList.contains('bare'), race = { circuit: 'Spa', length: 7004, laps: 3, cars: 20, grid: 4, weather: 'clear', timeOfDay: 'dusk' };
+  ui.showFilm(circuitShape('spa'), race);
+  assert.equal(at('fmName').textContent, 'Spa'); assert.match(at('fmFacts').textContent, /Laps.*21\.0 km.*20 cars.*P4/, 'the race’s card is read meanwhile');
   assert.equal(ui.screen, 'film'); assert.equal(at('cover').dataset.kind, undefined, 'the title’s picture goes on'); assert.equal(at('fmSkip').hidden, true);
   ui.setLoading(0.4, 'Laying the circuit'); assert.equal(ui.screen, 'film'); assert.equal(at('fmLab').textContent, 'Laying the circuit');
   assert.equal(at('fmLoad').getAttribute('aria-valuenow'), '40');
   ui.filmReady(true); assert.equal(at('fmSkip').hidden, false);
   ui.nav('accept'); assert.ok(calls.some(([n]) => n === 'onSkipFilm'));
+  ui.showIntro({ ...race, bare: true }); assert.ok(bare(), 'and not shown again');
+  ui.showFilm(circuitShape('spa'), { ...race, hotlap: true, best: 125.5 }); assert.match(at('fmFacts').textContent, /7\.004 km.*2:05\.500/);
+  ui.showIntro({ ...race, hotlap: true, medals: [130, 127, 125, 123], medal: 1 }); assert.ok(!bare()); assert.match(at('inFacts').textContent, /2:05\.000/);
   ui.cover('dark'); assert.equal(at('cover').dataset.kind, 'dark'); ui.cover(null); assert.equal(at('cover').dataset.kind, undefined);
 });

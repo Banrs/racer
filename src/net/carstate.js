@@ -10,7 +10,7 @@
 // (car.updateBasis), the body-frame speeds, the tyre contact points, the tyres' forces (as Car.step works them out from
 // the same slip and load, for the smoke, dust and stones they raise), and the wheel spin (integrated from omega,
 // which stays smooth where the spin angle would alias between states).
-import { SURFACE, wheelSurface, surfaceSink, tireForce } from '../sim/tire.js';
+import { SURFACE, wheelSurface, surfaceSink, tireMu, slipLoadScale, tireForce } from '../sim/tire.js';
 
 // [path on the car, count, wire type, wire unit, [lowest, highest]]: values are sent as round(value / unit)
 // in the wire type. The last is for a field whose wire type holds more than the simulation does (an index into a
@@ -82,8 +82,9 @@ function writeCar(car, rec, dt = 0) {
     // fraction for sound and spray from the shared verge at this tyre.
     w.gravelFraction = -1;
     if (w.surface === 2 || w.surface === 3) car.track?.surveyRoad?.cover(w.cx, w.cz, w);
-    const sp = wheelSurface(w), vl = w.vl = car.forwardSpeed;
-    tireForce(car.tire, w.slipRatio, Math.tan(w.slipAngle), w.load, sp.mu * w.gripScale, sp.slip, TF);
+    const T = car.tire, sp = wheelSurface(w), vl = w.vl = car.forwardSpeed;
+    const beta = Math.tan(w.slipAngle), slide = Math.abs(vl) * Math.hypot(w.slipRatio, beta);
+    tireForce(T, w.slipRatio, beta, w.load, tireMu(T, w.load) * sp.mu * w.gripScale, sp.slip * slipLoadScale(T, w.load), slide, w.load, TF);
     w.Fa = TF.fx; w.Fs = TF.fy * sp.cornerEase; w.Fres = -(sp.rr + surfaceSink(sp, vl)) * w.load * Math.sign(vl);
   }
 }

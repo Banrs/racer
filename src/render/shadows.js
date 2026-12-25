@@ -274,13 +274,15 @@ const RESTORE_WGSL = /* wgsl */`
   return textureLoad(cacheLayer, vec2i(pos.xy), 0);
 }`;
 
+const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
 class Shadows {
   constructor(View, resolution = 2048) {
     this.splits = [0.1, 14, 52, 220, 750];
     this.views = [];
     for (let i = 0; i < CASCADES; i++) this.views.push(new View('shadow' + i));
     // Far cascades keep their static casters in a cache that is re-rendered on a stagger (cascade 1
-    // every 1/30 s, the others every 1/15 s of frame time, never two in one frame); moving casters (cars) are drawn
+    // every 1/30 s, the others every 1/15 s of frame time, one a frame); moving casters (cars) are drawn
     // over the cache every frame, with the matrix the cache was rendered with. 0 = every cascade live.
     this.cacheFrom = 1;
     // PCSS taps per cascade: [blocker search, filter]. The far cascades' penumbrae are a texel or two wide.
@@ -388,21 +390,26 @@ class Shadows {
     const zAxis = sunDir;
     v3.normalize(xAxis, v3.cross(xAxis, up, zAxis));
     v3.cross(yAxis, zAxis, xAxis);
-    let cachedNow = false;
+    // The cached cascade to render again, one a frame as each draws the whole static world: the one furthest past its
+    // due by age, by how far the camera went (1/20 of its radius), turned (4 degrees) or zoomed (3%). What a late one
+    // no longer covers, the next one out does. Only a map of another place, lens or sun (a cut) does not wait its turn.
+    let next = -1, most = 1;
     for (let i = 0; i < CASCADES; i++) {
-      const n = this.splits[i], f = this.splits[i + 1];
-      const L = this._last[i];
-      if (this.cacheFrom && i >= this.cacheFrom) {
-        const P = main.pos;
-        const due = !cachedNow && (!L.valid || !(time - L.time < (i === this.cacheFrom ? 2 : 4) / 60 - 1e-4));
-        const stale = !L.valid || L.n !== n || L.f !== f || L.res !== this.res || L.back !== this.casterDistance
-          || L.sun[0] * sunDir[0] + L.sun[1] * sunDir[1] + L.sun[2] * sunDir[2] < 0.999995
-          || Math.hypot(P[0] - L.pos[0], P[1] - L.pos[1], P[2] - L.pos[2]) > 0.05 * L.r
-          || fwd[0] * L.fwd[0] + fwd[1] * L.fwd[1] + fwd[2] * L.fwd[2] < 0.9976 || Math.abs(L.tan - tanX - tanY) > 0.03 * L.tan;
-        this.refresh[i] = due || stale;
-        if (!this.refresh[i]) continue;
-        cachedNow = true;
-      } else this.refresh[i] = true;
+      this.refresh[i] = !this.cacheFrom || i < this.cacheFrom;
+      if (this.refresh[i]) continue;
+      const L = this._last[i], P = main.pos;
+      const late = !L.valid ? Infinity : Math.max((time - L.time + 1e-4) * 60 / (i === this.cacheFrom ? 2 : 4),
+        Math.hypot(P[0] - L.pos[0], P[1] - L.pos[1], P[2] - L.pos[2]) / (0.05 * L.r),
+        Math.acos(Math.min(1, dot3(fwd, L.fwd))) / 0.07, Math.abs(L.tan - tanX - tanY) / (0.03 * L.tan));
+      this.refresh[i] = late > 6 || L.n !== this.splits[i] || L.f !== this.splits[i + 1] || L.res !== this.res
+        || L.back !== this.casterDistance || dot3(L.sun, sunDir) < 0.999995;
+      if (this.refresh[i]) next = -2;
+      else if (late >= most && next > -2) { most = late; next = i; }
+    }
+    if (next >= 0) this.refresh[next] = true;
+    for (let i = 0; i < CASCADES; i++) {
+      if (!this.refresh[i]) continue;
+      const n = this.splits[i], f = this.splits[i + 1], L = this._last[i];
       // bounding sphere of the frustum slice (independent of camera rotation)
       const k = tanX * tanX + tanY * tanY, sk = Math.sqrt(k);
       const c = Math.min(f, 0.5 * (f + n) * (1 + k));

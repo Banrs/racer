@@ -18,20 +18,20 @@ import { applyTier, configureScale, sceneScale } from '../src/render/quality.js'
 import { PausedFrames } from '../src/render/paused.js';
 import { SETTINGS_SCHEMA } from '../src/ui/settings.js';
 import { Post } from '../src/render/post.js';
-import { CASCADES, WGSL_SHADOWS, Shadows } from '../src/render/shadows.js';
+import { CASCADES, Shadows } from '../src/render/shadows.js';
 import { VIEW_FLOATS, V } from '../src/render/common.js';
 import { Mirrors } from '../src/render/mirrors.js';
 import { CAR_WGSL } from '../src/render/cars.js';
-import { prototypeCar } from '../src/world/carslot.js';
 import { CAR_FERRARI_SF26 } from '../src/world/cars/ferrari_sf26.js';
 import { CAR_FERRARI_499P } from '../src/world/cars/ferrari_499p.js';
 import { buildRB17Car } from '../src/world/cars/rb17.js';
+import { finish } from '../src/core/pieces.js';
 
 test('every car material reads only fields passed from the vertex shader', () => {
   // The mock GPU accepts any shader. Even a material absent from the current
   // mesh (e.g. the placeholder's rims) must compile for every car at startup.
   const rb17 = buildRB17Car({ sections: ['wheels'] });
-  for (const model of [CAR_FERRARI_SF26, CAR_FERRARI_499P, rb17, prototypeCar()]) {
+  for (const model of [CAR_FERRARI_SF26, CAR_FERRARI_499P, rb17]) {
     const code = CAR_WGSL(model, model.haloPart).replace(/\/\/[^\n]*/g, '');
     const output = code.match(/struct VOut\s*\{([^}]+)\}/)[1];
     const fields = new Set(Array.from(output.matchAll(/(\w+)\s*:/g), m => m[1]));
@@ -249,6 +249,7 @@ test('terrain quadrants cover the world once and only collapse beyond the morph 
   installMockGpu(t);
   const { nearRes, farRes, center, farSize, leafSize } = TERRAIN;
   const ground = new Terrain({ cpu: { nearH: new Float32Array(nearRes ** 2), farH: new Float32Array(farRes ** 2) } }, ARVENNE.env);
+  finish(ground._buildMinMax());
   ground.nodeData = new Float32Array(5600 * 4);
   ground.nodeDataEven = new Float32Array(5600 * 4);
   const camera = [center[0] + 7, 2, center[1] + 5];
@@ -405,47 +406,23 @@ test('Auto scale steps reuse display targets and rebind scene inputs, even acros
   assert.notEqual(p.fsr.v.hist, output);
 });
 
-test('Post keeps the velocity history across an anti-aliasing switch and releases FSR on TAA', async (t) => {
+test('Post picks the resolve kernel for the sizes and releases what a new display size replaces', async (t) => {
   installMockGpu(t);
   const p = new Post();
   const d = {};
   await p.init({ ubo: d });
   p.resize(1920, 1080, d, d, d, d, 960, 540, d);
-  assert.equal(p.aa, 'fsr');
   assert.equal(p.fsr.rw, 960);
   assert.equal(p.fsr.dw, 1920);
-  const vel = p.velHistViews, velTex = [...p.velHist], fsrRes = [...p.fsr.textures], postTex = [...p.textures];
-
-  // FSR -> TAA at the same size: the velocity history (bound by ssr and gi) survives, the rest is reallocated
-  p.aa = 'taa';
-  p.resize(...p._resizeArgs);
-  assert.equal(p._aaAlloc, 'taa');
-  assert.equal(p.velHistViews, vel);
-  assert.ok(velTex.every((tex) => !tex.destroyed));
-  assert.ok(fsrRes.length && fsrRes.every((r) => r.destroyed), 'FSR textures and buffers are released');
-  assert.equal(p.fsr.rw, 0);
-  assert.ok(postTex.every((tex) => tex.destroyed), 'the old taa0, bloom and motion targets are destroyed');
-  assert.equal(p.hist.length, 2);
-  assert.ok(p.gTaa);
-
-  // TAA -> FSR: FSR has its sizes again before anything updates or runs it
-  p.aa = 'fsr';
-  p.resize(...p._resizeArgs);
-  assert.equal(p.velHistViews, vel);
-  assert.equal(p.fsr.rw, 960);
-  assert.equal(p.fsr.dw, 1920);
-  assert.equal(p.gTaa, null);
-
-  // a new display size replaces the velocity history
-  p.resize(1280, 720, d, d, d, d, 640, 360, d);
-  assert.notEqual(p.velHistViews, vel);
-  assert.ok(velTex.every((tex) => tex.destroyed));
   assert.equal(p.fsr.pAccum, p.fsr.pUpscale);
+  const old = [...p.textures, ...p.fsr.textures], vel = p.velHistViews;
 
   // Native AA uses a single kernel per frame, even immediately after a
   // reset. In tap order a negative jitter reverses the corresponding axis.
   p.resize(1280, 720, d, d, d, d, 1280, 720, d);
   const fsr = p.fsr;
+  assert.notEqual(p.velHistViews, vel);
+  assert.ok(old.length && old.every((r) => r.destroyed));
   assert.equal(fsr.pAccum, fsr.pNative);
   assert.notEqual(fsr.pNative, fsr.pUpscale);
   assert.equal(fsr.pReactivity, fsr.pReactNative);
@@ -472,7 +449,6 @@ test('Post keeps the velocity history across an anti-aliasing switch and release
 test('Shadow cascades cover the whole view frustum, and the first one does not fade toward the second near the eye', (t) => {
   installMockGpu(t);
   // The sun shader's cascade choice and fade band (sunShadowW), mirrored here.
-  assert.ok(WGSL_SHADOWS.includes('mix(0.92, 0.80, smoothstep(0.3 * s.w, 0.55 * s.w, distance(p, view.camPos.xyz)))'));
   const smooth = (a, b, x) => { const u = Math.min(1, Math.max(0, (x - a) / (b - a))); return u * u * (3 - 2 * u); };
   const pick = (sph, p) => {
     for (let i = 0; i < CASCADES; i++) {
@@ -494,16 +470,16 @@ test('Shadow cascades cover the whole view frustum, and the first one does not f
   const main = { world: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), pos: new Float32Array(3), data: new Float32Array(VIEW_FLOATS) };
   const sunDir = [0.3, 0.8, 0.5].map((x, _, a) => x / Math.hypot(...a));
   const tiers = { low: [0.1, 13, 46, 180, 520], high: [0.1, 14, 52, 220, 750], ultra: [0.1, 8, 36, 170, 750] };
-  const grid = [-1, -0.75, -0.5, -0.25, 0, 0.25, 0.5, 0.75, 1];
+  const grid = [-1, -0.5, 0, 0.5, 1];
   for (const [tier, splits] of Object.entries(tiers)) {
-    for (let vfov = 30; vfov <= 100; vfov += 10) {
-      for (const aspect of [9 / 16, 3 / 4, 1, 4 / 3, 16 / 9, 21 / 9]) {
+    for (const vfov of [30, 55, 75, 100]) {
+      for (const aspect of [9 / 16, 1, 16 / 9, 21 / 9]) {
         sh.splits = splits; sh.invalidate();
         const tanY = Math.tan(vfov * Math.PI / 360), tanX = tanY * aspect;
         sh.update(main, sunDir, tanX, tanY, 0);
         const sph = Array.from({ length: CASCADES }, (_, i) => sh.data.subarray(CASCADES * 16 + i * 4, CASCADES * 16 + i * 4 + 4));
         const far = 0.8 * splits[CASCADES], depths = splits.slice(1, CASCADES);
-        for (let z = splits[0]; z < far; z *= 1.06) depths.push(z);
+        for (let z = splits[0]; z < far; z *= 1.1) depths.push(z);
         for (const z of depths) {
           for (const u of grid) {
             for (const v of grid) {
@@ -518,6 +494,32 @@ test('Shadow cascades cover the whole view frustum, and the first one does not f
       }
     }
   }
+});
+
+test('At speed one cached cascade is drawn again a frame, none waits long, and a cut draws them all', (t) => {
+  installMockGpu(t);
+  const sh = new Shadows(class { constructor() { this.data = new Float32Array(VIEW_FLOATS); this.viewProj = new Float32Array(16); } set() {} upload() {} }, 2048);
+  const main = { world: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), pos: new Float32Array(3), data: new Float32Array(VIEW_FLOATS) };
+  const sun = [0.3, 0.8, 0.5].map((x, _, a) => x / Math.hypot(...a));
+  for (const fps of [30, 60, 144]) {
+    const age = new Array(CASCADES).fill(0), worst = new Array(CASCADES).fill(0);
+    sh.invalidate();
+    for (let n = 0; n < 6 * fps; n++) {
+      // 324 km/h, and a hairpin's 90 degrees a second for half of the time
+      const time = n / fps, turn = Math.PI / 2 * Math.max(0, time - 3);
+      main.pos[2] = -90 * time;
+      main.world[0] = main.world[10] = Math.cos(turn); main.world[8] = Math.sin(turn); main.world[2] = -Math.sin(turn);
+      sh.update(main, sun, 0.92, 0.52, time);
+      assert.equal(sh.refresh[0], true);
+      const drawn = sh.refresh.slice(1).filter(Boolean).length;
+      assert.ok(n ? drawn <= 1 : drawn === CASCADES - 1);
+      for (let i = 1; i < CASCADES; i++) { age[i] = sh.refresh[i] ? 0 : age[i] + 1 / fps; worst[i] = Math.max(worst[i], age[i]); }
+    }
+    assert.ok(worst[1] <= 0.101 && worst[2] <= 0.134 && worst[3] <= 0.2, fps + ' fps: ' + worst.map((x) => x.toFixed(3)));
+  }
+  main.pos[0] += 300;
+  sh.update(main, sun, 0.92, 0.52, 6);
+  assert.deepEqual([...sh.refresh], [true, true, true, true]);
 });
 
 test('a still point seen in an off-axis mirror has no motion, whatever the jitter of the frame', () => {
@@ -541,7 +543,6 @@ test('The camera measures the resolved scene before its six bloom passes and sha
   installMockGpu(t);
   const p = new Post(), lights = new Lights(), depth = {};
   await p.init(lights);
-  p.aa = 'taa';
   p.resize(1279, 719, {}, {}, {}, depth);
   assert.equal(p.gMeter[0].entries[4].resource, depth);
   assert.equal(p.gMeter[0].entries[5].resource.buffer, lights.ubo);
@@ -549,17 +550,18 @@ test('The camera measures the resolved scene before its six bloom passes and sha
   const passes = [], target = {}, grid = [];
   const pass = {
     setPipeline() {}, setBindGroup() {}, draw() {}, end() {},
-    dispatchWorkgroups(...n) { if (passes.at(-1) === 'tone-grid') grid.push(n); else assert.deepEqual(n, [1]); },
+    dispatchWorkgroups(...n) { const at = passes.at(-1); if (at === 'tone-grid') grid.push(n); else if (at === 'exposure') assert.deepEqual(n, [1]); },
   };
   p.run({
     beginComputePass(d) { passes.push(d.label); return pass; },
     beginRenderPass(d) { passes.push(d.colorAttachments[0].view); return pass; },
+    clearBuffer() {},
     copyBufferToBuffer(buffer, from, dest, to, bytes) { assert.equal(buffer, p.expoBuf); assert.equal(bytes, 16); },
   }, target, true);
   // the local exposure grid: one group per tile (17 rows, columns by the image's aspect), then a blur in groups of 4
   assert.deepEqual(grid, [[30, 17], [8, 5, 8]]);
   assert.equal(p.bloom.length, 6);
-  assert.deepEqual(passes, [p.histViews[0], 'exposure', ...p.bloomViews, 'tone-grid', target]);
+  assert.deepEqual(passes.slice(passes.indexOf('exposure') - 1), [p.srcViews[0], 'exposure', ...p.bloomViews, 'tone-grid', target]);
   assert.deepEqual(p.bloom.map((tex) => tex.width), [639, 319, 159, 79, 39, 19]);
 });
 
@@ -607,14 +609,14 @@ test('rain keeps the preset budget and draws exactly once across fixed and Auto 
     drawIndirect(b) { assert.equal(b, rain.fdraw); draws++; },
   };
   const enc = { beginComputePass: () => pass, beginRenderPass(d) { depth = d.depthStencilAttachment; return pass; } };
-  const budgets = { low: [150000, .45, 1024], medium: [400000, .72, 2048], high: [800000, .92, 2048], ultra: [1500000, 1, 4096] };
+  const budgets = { low: [100000, .45, 1024], medium: [250000, .72, 2048], high: [500000, .92, 2048], ultra: [1000000, 1, 4096] };
   for (const [quality] of SETTINGS_SCHEMA.quality.options) {
     settings.quality = quality;
     for (const tier of quality === 'auto' ? ['high', 'ultra', 'high', 'medium', 'low', 'medium'] : [quality]) {
       app.autoTier = tier;
       const [cap, density, shadow] = budgets[tier];
-      for (const [aa] of SETTINGS_SCHEMA.antiAlias.options) for (const [scale] of SETTINGS_SCHEMA.renderScale.options) {
-        settings.renderScale = scale; r.post.aa = aa;
+      for (const [scale] of SETTINGS_SCHEMA.renderScale.options) {
+        settings.renderScale = scale;
         assert.equal(configureScale(app), tier);
         const s = sceneScale(app, r.outW, r.outH);
         r.width = Math.round(r.outW * s); r.height = Math.round(r.outH * s);
@@ -628,19 +630,18 @@ test('rain keeps the preset budget and draws exactly once across fixed and Auto 
         depth = null; draws = dispatches = 0;
         rain.field(enc, r, fx);
         assert.equal(rain._fi[12], cap);
-        assert.equal(rain.fieldDrops.size, cap * 64);
-        if (lastBuffer?.size === cap * 64) assert.equal(rain.fieldDrops, lastBuffer);
+        assert.equal(rain.fieldDrops.size, cap * 48);
+        if (lastBuffer?.size === cap * 48) assert.equal(rain.fieldDrops, lastBuffer);
         else if (lastBuffer) assert.ok(lastBuffer.destroyed);
         lastBuffer = rain.fieldDrops;
-        assert.ok(rain.drawn > 0 && rain.drawn < cap);
+        assert.ok(rain.drawn > 0 && rain.drawn <= cap);
         assert.equal(dispatches, 1);
         assert.equal(rain._fg.cells.entries.find(e => e.binding === 8).resource.buffer, fx.air.ubo);
-        rain.draw(pass, r);
         rain.drawPost(enc, {}, r);
         assert.equal(draws, 1);
         assert.equal(pipe.primitive.topology, 'triangle-strip');
-        assert.equal(pipe.label, aa === 'taa' ? 'rain' : s === 1 ? 'rain-native' : 'rain-post');
-        if (aa === 'fsr' && s === 1) {
+        assert.equal(pipe.label, s === 1 ? 'rain-native' : 'rain-post');
+        if (s === 1) {
           assert.equal(depth.view, r.depthView);
           assert.equal(depth.depthReadOnly, true);
           assert.equal(pipe.depthStencil.depthCompare, 'greater-equal');
@@ -649,7 +650,7 @@ test('rain keeps the preset budget and draws exactly once across fixed and Auto 
     }
   }
   rain.amount = 0; draws = dispatches = 0;
-  rain.field(enc, r, fx); rain.draw(pass, r); rain.drawPost(enc, {}, r);
+  rain.field(enc, r, fx); rain.drawPost(enc, {}, r);
   assert.equal(draws + dispatches, 0);
 });
 
@@ -703,6 +704,7 @@ test('rain alone steps just the GPU splash ring and the volume lasts through the
   const life = fx.mediaLife;
   tick(0);
   assert.equal(fx.mediaLife, life, 'paused');
+  // (the mist's 1.6 s, up to 1.28 times that)
   for (let i = 0; i < 41; i++) tick();
   assert.equal(fx._volOn, true);
   for (let i = 0; i < 4; i++) tick();

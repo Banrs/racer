@@ -14,35 +14,22 @@ const PROTOCOL = 6;
 const KIND = { JSON: 0, CAR: 1, SNAPSHOT: 2 };
 const PHASES = ['formation', 'grid', 'racing', 'finished'];
 
+// The wire's types, little-endian: Writer.u8(v) and so on write one, Reader.u8() reads one.
+const TYPES = { u8: ['Uint8', 1], i8: ['Int8', 1], u16: ['Uint16', 2], i16: ['Int16', 2], f32: ['Float32', 4], f64: ['Float64', 8] };
 class Writer {
-  constructor(size = 4096) { this.buf = new ArrayBuffer(size); this.dv = new DataView(this.buf); this.n = 0; }
-  _room(k) {
-    if (this.n + k <= this.buf.byteLength) return;
-    const next = new ArrayBuffer(Math.max(this.buf.byteLength * 2, this.n + k));
-    new Uint8Array(next).set(new Uint8Array(this.buf, 0, this.n));
-    this.buf = next; this.dv = new DataView(next);
-  }
-  u8(v) { this._room(1); this.dv.setUint8(this.n, v); this.n += 1; }
-  i8(v) { this._room(1); this.dv.setInt8(this.n, v); this.n += 1; }
-  u16(v) { this._room(2); this.dv.setUint16(this.n, v, true); this.n += 2; }
-  i16(v) { this._room(2); this.dv.setInt16(this.n, v, true); this.n += 2; }
-  f32(v) { this._room(4); this.dv.setFloat32(this.n, v, true); this.n += 4; }
-  f64(v) { this._room(8); this.dv.setFloat64(this.n, v, true); this.n += 8; }
-  bytes() { return new Uint8Array(this.buf, 0, this.n).slice(); }
+  constructor(size) { this.dv = new DataView(new ArrayBuffer(size)); this.n = 0; }
+  bytes() { return new Uint8Array(this.dv.buffer, 0, this.n).slice(); }
 }
-
 class Reader {
   constructor(bytes) { this.dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength); this.n = 0; }
-  u8() { return this.dv.getUint8(this.n++); }
-  i8() { return this.dv.getInt8(this.n++); }
-  u16() { const v = this.dv.getUint16(this.n, true); this.n += 2; return v; }
-  i16() { const v = this.dv.getInt16(this.n, true); this.n += 2; return v; }
-  f32() { const v = this.dv.getFloat32(this.n, true); this.n += 4; return v; }
-  f64() { const v = this.dv.getFloat64(this.n, true); this.n += 8; return v; }
+}
+for (const [name, [type, size]] of Object.entries(TYPES)) {
+  Writer.prototype[name] = function (v) { this.dv['set' + type](this.n, v, true); this.n += size; };
+  Reader.prototype[name] = function () { const v = this.dv['get' + type](this.n, true); this.n += size; return v; };
 }
 
 const text = new TextEncoder(), untext = new TextDecoder();
-const scratchWriter = new Writer(4096);
+const scratchWriter = new Writer(1 << 14);      // (a snapshot of 20 cars takes some 4 KB)
 
 function encodeJSON(msg) {
   const body = text.encode(JSON.stringify(msg)), out = new Uint8Array(body.length + 1);

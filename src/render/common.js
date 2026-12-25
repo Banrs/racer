@@ -230,7 +230,9 @@ fn packG(s: Surface, vel: vec2f) -> GOut {
   o.albedo = vec4f(finite3(s.albedo), 1.0);
   let nl = dot(s.N, s.N);
   let n = select(vec3f(0.0, 1.0, 0.0), s.N * inverseSqrt(max(nl, 1e-30)), nl > 1e-20);
-  o.normal = vec4f(octEncode(n), clamp(specAA(n, s.roughness), 0.03, 1.0), sat(s.metallic));
+  // (the road has widened its own lobe: roadmesh.js)
+  let lobe = select(specAA(n, s.roughness), s.roughness, s.model == ${MODEL.ROAD}.0);
+  o.normal = vec4f(octEncode(n), clamp(lobe, 0.03, 1.0), sat(s.metallic));
   o.material = vec4f(s.model / 255.0, sat(s.param), sat(s.ao), emissiveEncode(s.emissive));
   o.velocity = vel;
   return o;
@@ -344,14 +346,17 @@ fn wetSurface(s0: Surface, wet: f32) -> Surface {
   if (s.model == ${MODEL.FOLIAGE}.0 || s.model == ${MODEL.GRASS}.0) {
     // a film of water on a leaf is a smooth dielectric skin over the waxy cuticle: the sheen of a wet leaf is that
     // of water, a lobe about as narrow as roughness 0.2 (Bousquet et al. 2005, specular reflection of leaves)
+    // Blades of grass stand upright and turn every way: with the ground's normal, which they shade by, and a lobe that
+    // narrow, a bank seen edge-on mirrored the sky and stood white as if in frost.
     s.albedo *= mix(1.0, 0.8, wet);
-    s.roughness = mix(s.roughness, min(s.roughness, 0.2), wet);
+    s.roughness = mix(s.roughness, min(s.roughness, select(0.2, 0.55, s.model == ${MODEL.GRASS}.0)), wet);
     return s;
   }
   let porous = (1.0 - s.metallic) * smoothstep(0.3, 0.75, s.roughness);
   s.albedo *= mix(1.0, 0.5, porous * wet);
   let film = wet * mix(0.6, 1.0, smoothstep(0.4, 0.9, s.N.y));
-  s.roughness = mix(s.roughness, mix(0.06, 0.22, porous), film * mix(1.0, 0.75, porous));
+  // (a porous wall drinks its film and what is left follows every grain: only on ground that lies flat does it begin to gloss)
+  s.roughness = mix(s.roughness, mix(0.06, mix(0.46, 0.26, smoothstep(0.4, 0.9, s.N.y)), porous), film * mix(1.0, 0.75, porous));
   return s;
 }
 fn wetten(s0: Surface, p: vec3f, occluded: bool) -> Surface { return wetSurface(s0, wetAmount(s0, p, occluded)); }`;
@@ -531,9 +536,9 @@ fn macroNoise(xz: vec2f, gx: vec2f, gy: vec2f) -> Macro {
 }
 // Meadow grass. Terrain and verges call this with the same inputs so they meet without a seam. look: the sine of the
 // view's elevation over the ground; beyond: metres outside the barrier line (negative inside the circuit corridor).
-// Layer 3 is MAT.GRASS (textures.js imports this module, so the index is written out).
+// Layer 3 is MAT.GRASS and 1.6 its MAT_M (textures.js imports this module, so they are written out).
 fn meadow(xz: vec2f, gx: vec2f, gy: vec2f, dist: f32, look: f32, cav: f32, beyond: f32, m: Macro) -> Lay {
-  var grass = layWild(3, xz / 2.3, gx / 2.3, gy / 2.3);
+  var grass = layWild(3, xz / 1.6, gx / 1.6, gy / 1.6);
   let grassFar = textureSampleGrad(matAlbedo, sampAniso, xz / 17.0, 3, gx * (gradK() / 17.0), gy * (gradK() / 17.0));
   grass.c = mix(grass.c, grassFar.rgb, 0.4 * smoothstep(6.0, 60.0, dist));
   let mown = 1.0 - smoothstep(4.0, 10.0, beyond + (m.m9.r - 0.5) * 8.0);

@@ -15,10 +15,7 @@ const GH = 2;                     // ground map cell size (m) -> 256 x 256 m cov
 const MAX_CARS = 20;              // matches race grid size
 const CAR_F = 28;                 // floats per AirCar in uniform buffer
 
-const WGSL_AIR = /* wgsl */`
-const GN = ${GN};
-const GMASK = ${GN - 1};
-const GH = ${GH}.0;
+const WGSL_AIR_U = /* wgsl */`
 // A car's frame at the rear axle on the road and its aero parameters:
 // p: rear-axle midpoint on the road, w = speed (m/s)
 // f: forward unit axis, w = half width (m)
@@ -34,7 +31,13 @@ struct AirU {
   gorg: vec4f,     // ground map's first cell (global xz, GH m cells), z = 1 when populated
   cars: array<AirCar, ${MAX_CARS}>,
 }
+`;
 
+const WGSL_AIR = /* wgsl */`
+const GN = ${GN};
+const GMASK = ${GN - 1};
+const GH = ${GH}.0;
+${WGSL_AIR_U}
 fn lambOseen2D(d: vec2f, gam: f32, rc2: f32) -> vec2f {
   let r2 = max(dot(d, d), 1e-4);
   return vec2f(-d.y, d.x) * (gam / (6.2831853 * r2) * (1.0 - exp(-r2 / rc2)));
@@ -147,6 +150,28 @@ fn carHit(p: vec3f, q: ptr<function, vec3f>) -> i32 {
     }
   }
   return -1;
+}`;
+
+// What a car's passing does to the grass beside its path: the nose shoulders the air aside, then the car drags it along,
+// a gust that shakes and dies away within a second (Baker 2001, 'Flow and dispersion in ground vehicle wakes'). A
+// bend, as a share of the blade's height, on ground point p, `ago` seconds back.
+const WGSL_CAR_GUST = /* wgsl */`
+fn carGust(p: vec3f, ago: f32, t: f32) -> vec3f {
+  var g = vec3f(0.0);
+  for (var mask = u32(airU.prm.z); mask != 0u; mask &= mask - 1u) {
+    let c = airU.cars[countTrailingZeros(mask)];
+    let d = p - (c.p.xyz - c.v.xyz * ago);
+    let x = dot(d, c.r.xyz); let s = dot(d, c.f.xyz);
+    let past = (c.v.w - s) / c.p.w;                              // seconds since the nose went by
+    let side = max(abs(x) - c.b.x, 0.0);
+    if (past < -0.05 || past > 1.6 || side > 8.0 || abs(d.y) > 4.0) { continue; }
+    let force = min(c.p.w / 60.0, 1.2) * exp(-side / 2.2);
+    let drag = smoothstep(0.03, 0.12, past) * exp(-past / 0.42);
+    let shake = sin(31.0 * t + 1.9 * s + 2.7 * x) * 0.6 + sin(19.0 * t - 1.1 * s + 4.1 * x) * 0.4;
+    g += force * (c.f.xyz * (drag * (1.1 + 0.4 * shake))
+       + c.r.xyz * (sign(x) * (0.8 * exp(-sq((past - 0.01) / 0.03)) - drag * 0.35 * (1.0 - shake))));
+  }
+  return g;
 }`;
 
 // Shared closed-cabin clip helpers for particles.js (u = 'pu') and rain.js (u = 'ru').
@@ -280,4 +305,4 @@ class AirFlow {
   }
 }
 
-export { AirFlow, WGSL_AIR, WGSL_CABIN, GN as GROUND_CELLS };
+export { AirFlow, WGSL_AIR, WGSL_AIR_U, WGSL_CAR_GUST, WGSL_CABIN, GN as GROUND_CELLS };

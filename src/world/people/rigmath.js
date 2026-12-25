@@ -7,9 +7,10 @@ const v3copy = (o, a) => { o[0] = a[0]; o[1] = a[1]; o[2] = a[2]; return o; };
 const v3add = (o, a, b) => { o[0] = a[0] + b[0]; o[1] = a[1] + b[1]; o[2] = a[2] + b[2]; return o; };
 const v3sub = (o, a, b) => { o[0] = a[0] - b[0]; o[1] = a[1] - b[1]; o[2] = a[2] - b[2]; return o; };
 const v3dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const v3len = (a) => Math.hypot(a[0], a[1], a[2]);
-const v3dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-const v3norm = (o, a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; o[0] = a[0] / l; o[1] = a[1] / l; o[2] = a[2] / l; return o; };
+const len3 = (x, y, z) => Math.sqrt(x * x + y * y + z * z);      // (Math.hypot guards against overflow, at ten times the time)
+const v3len = (a) => len3(a[0], a[1], a[2]);
+const v3dist = (a, b) => len3(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+const v3norm = (o, a) => { const l = v3len(a) || 1; o[0] = a[0] / l; o[1] = a[1] / l; o[2] = a[2] / l; return o; };
 const v3cross = (o, a, b) => {
   const ax = a[0], ay = a[1], az = a[2], bx = b[0], by = b[1], bz = b[2];
   o[0] = ay * bz - az * by; o[1] = az * bx - ax * bz; o[2] = ax * by - ay * bx; return o;
@@ -33,6 +34,15 @@ function m3mulT(o, a, b) {
   o[0] = a0 * b0 + a1 * b1 + a2 * b2; o[1] = a0 * b3 + a1 * b4 + a2 * b5; o[2] = a0 * b6 + a1 * b7 + a2 * b8;
   o[3] = a3 * b0 + a4 * b1 + a5 * b2; o[4] = a3 * b3 + a4 * b4 + a5 * b5; o[5] = a3 * b6 + a4 * b7 + a5 * b8;
   o[6] = a6 * b0 + a7 * b1 + a8 * b2; o[7] = a6 * b3 + a7 * b4 + a8 * b5; o[8] = a6 * b6 + a7 * b7 + a8 * b8;
+  return o;
+}
+// o = transpose(a) * b
+function m3Tmul(o, a, b) {
+  const a0 = a[0], a1 = a[1], a2 = a[2], a3 = a[3], a4 = a[4], a5 = a[5], a6 = a[6], a7 = a[7], a8 = a[8];
+  const b0 = b[0], b1 = b[1], b2 = b[2], b3 = b[3], b4 = b[4], b5 = b[5], b6 = b[6], b7 = b[7], b8 = b[8];
+  o[0] = a0 * b0 + a3 * b3 + a6 * b6; o[1] = a0 * b1 + a3 * b4 + a6 * b7; o[2] = a0 * b2 + a3 * b5 + a6 * b8;
+  o[3] = a1 * b0 + a4 * b3 + a7 * b6; o[4] = a1 * b1 + a4 * b4 + a7 * b7; o[5] = a1 * b2 + a4 * b5 + a7 * b8;
+  o[6] = a2 * b0 + a5 * b3 + a8 * b6; o[7] = a2 * b1 + a5 * b4 + a8 * b7; o[8] = a2 * b2 + a5 * b5 + a8 * b8;
   return o;
 }
 function m3vec(o, m, v) {
@@ -59,8 +69,9 @@ function m3fromQuat(o, q) {
   o[6] = 2 * (x * z - w * y);     o[7] = 2 * (y * z + w * x);     o[8] = 1 - 2 * (x * x + y * y);
   return o;
 }
-function m3fromAxisAngle(o, ax, ay, az, a) {
-  const l = Math.hypot(ax, ay, az) || 1, x = ax / l, y = ay / l, z = az / l;
+function m3fromAxisAngle(o, ax, ay, az, a) { const l = len3(ax, ay, az) || 1; return m3turn(o, ax / l, ay / l, az / l, a); }
+// the same, about a unit axis
+function m3turn(o, x, y, z, a) {
   const c = Math.cos(a), s = Math.sin(a), t = 1 - c;
   o[0] = t * x * x + c;     o[1] = t * x * y - s * z; o[2] = t * x * z + s * y;
   o[3] = t * x * y + s * z; o[4] = t * y * y + c;     o[5] = t * y * z - s * x;
@@ -123,6 +134,7 @@ function solveTwoBoneIK(outB, outC, A, target, L1, L2, pole) {
   outC[2] = A[2] + _ikU[2] * dist;
 }
 
+const _qa = new Float64Array(4), _qb = new Float64Array(4);
 // Rotation matrix (row-major) -> unit quaternion [x, y, z, w], the inverse of m3fromQuat.
 function quatFromM3(m, q) {
   const tr = m[0] + m[4] + m[8];
@@ -141,14 +153,21 @@ function quatFromM3(m, q) {
   }
   return q;
 }
-// o = rotation part-way from A to B (t = 0..1), blended as quaternions so the result stays a rotation.
-const _qa = new Float64Array(4), _qb = new Float64Array(4);
+// How far a rotation turns about its (unit) axis `a`; what is left over is a swing of the axis alone. No joint turns past
+// 2.2 rad: beyond, the answer goes back to 0 at half a turn, where left round and right round are the same.
+function twistAbout(m, a) {
+  quatFromM3(m, _qa);
+  const t = 2 * Math.atan2(_qa[0] * a[0] + _qa[1] * a[1] + _qa[2] * a[2], _qa[3]);
+  const turn = t > Math.PI ? t - 2 * Math.PI : t < -Math.PI ? t + 2 * Math.PI : t;
+  return turn * (1 - smoothstep(2.2, Math.PI, Math.abs(turn)));
+}
+// o = rotation part-way from A to B (t = 0..1), the short way round and at an even rate.
 function m3blend(o, A, B, t) {
+  if (t === 0 || t === 1) return m3copy(o, t ? B : A);
   quatFromM3(A, _qa); quatFromM3(B, _qb);
-  const s = _qa[0] * _qb[0] + _qa[1] * _qb[1] + _qa[2] * _qb[2] + _qa[3] * _qb[3] < 0 ? -1 : 1;
-  for (let k = 0; k < 4; k++) _qa[k] += (s * _qb[k] - _qa[k]) * t;
-  const l = Math.hypot(_qa[0], _qa[1], _qa[2], _qa[3]) || 1;
-  for (let k = 0; k < 4; k++) _qa[k] /= l;
+  const d = _qa[0] * _qb[0] + _qa[1] * _qb[1] + _qa[2] * _qb[2] + _qa[3] * _qb[3], a = Math.acos(Math.min(1, Math.abs(d))), q = Math.sin(a);
+  const u = a < 1e-4 ? 1 - t : Math.sin((1 - t) * a) / q, v = (d < 0 ? -1 : 1) * (a < 1e-4 ? t : Math.sin(t * a) / q);
+  for (let k = 0; k < 4; k++) _qa[k] = u * _qa[k] + v * _qb[k];
   return m3fromQuat(o, _qa);
 }
 
@@ -182,35 +201,27 @@ function sampleKeys(keys, n, t, out) {
 // Steering wheel metadata extracted once from a CarModel
 function steerWheelInfo(model) {
   if (model._driverWheel) return model._driverWheel;
-  const art = model.articulations.find((a) => a.channel === 'steer'), [angle0, angle1] = art.angle;
-  const isF1 = model.class === 'f1';
-  // Measure wheel rim grip radius from steering wheel vertices if present
-  let gripR = isF1 ? 0.120 : 0.125;
-  if (model.body?.parts) {
-    const parts = model.body.parts, pos = model.body.positions;
-    let minX = Infinity, maxX = -Infinity;
-    for (let i = 0; i < parts.length; i++) {
-      if (parts[i] !== art.part) continue;
-      const x = pos[i * 3];
-      if (x < minX) minX = x;
-      if (x > maxX) maxX = x;
-    }
-    if (Number.isFinite(minX) && maxX - minX > 0.18) gripR = clamp((maxX - minX) * 0.445, 0.105, 0.148);
+  const art = model.articulations.find((a) => a.channel === 'steer');
+  // The wheel's own frame, right and up as the driver sees it, and the section of its grips at 9 and 3 o'clock: how far out
+  // their middle is, how far toward the driver, and half their width and depth.
+  const axis = v3norm(new Float64Array(3), Float64Array.from(art.axis)), right = v3norm(new Float64Array(3), v3cross([0, 0, 0], axis, [0, 1, 0])), up = v3cross(new Float64Array(3), right, axis);
+  const { parts, positions } = model.body, near = [];
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i] !== art.part) continue;
+    const d = [0, 1, 2].map((k) => positions[i * 3 + k] - art.pivot[k]);
+    if (Math.abs(v3dot(d, up)) < 0.035) near.push([Math.abs(v3dot(d, right)), -v3dot(d, axis)]);
   }
-  // (the prototype has no door: its driver reaches for where the 499P's would be)
+  const out = Math.max(...near.map((p) => p[0])), bar = near.filter((p) => p[0] > out - 0.024).map((p) => p[1]), low = Math.min(...bar), high = Math.max(...bar);
+  const grip = { r: out - 0.015, z: (low + high) / 2, half: [0.015, (high - low) / 2] };
+  // (a car without a door on its rig: where the 499P's would be)
   const door = model.articulations.find((a) => a.channel === 'door');
   return model._driverWheel = {
-    pivot: art.pivot, axis: v3norm(new Float64Array(3), Float64Array.from(art.axis)), angle0, angle1, gripR, isF1, hasDoor: !!door,
+    pivot: art.pivot, axis, right, up, grip, range: art.angle, hasDoor: !!door,
     doorPivot: door?.pivot ?? [-0.3186, 0.9438, -0.4444], doorAxis: v3norm(new Float64Array(3), Float64Array.from(door?.axis ?? [0, 1, 0])), doorAngle: door?.angle[1] ?? -1.3,
-    handle: model.driverRig ? PADDLE : DOOR_EXT_HANDLE,
   };
 }
 
 // Articulated points on the left dihedral door (part 3) in car MODEL space for a given doorOpen in [0, 1].
-// Verified against CAR_FERRARI_499P door mesh: closed bbox x=[-0.514,-0.081], y=[0.578,1.045], z=[-0.674,+0.017].
-const PADDLE = [-0.470, 0.845, 0.025];        // the RB17's rear external release
-const DOOR_EXT_HANDLE = [-0.40, 0.88, -0.01]; // outer rear edge at mid height: where the left hand takes the door from outside
-const DOOR_INT_HANDLE = [-0.31, 0.71, -0.26]; // inner mid-lower door grip (below visor, inside doorway, zero clip)
 const _doorRotM = new Float64Array(9);
 function doorPoint(wheel, localPt, doorOpen, out = [0, 0, 0]) {
   const dAng = wheel.doorAngle * clamp(doorOpen, 0, 1);
@@ -226,7 +237,7 @@ function doorPoint(wheel, localPt, doorOpen, out = [0, 0, 0]) {
 
 // Le Mans start boarding: the door's timing and the stride, shared by sim/race.js, game/camera.js and people/rig.js.
 const ARRIVAL = { x: -1.24, z: 0.02 };
-const DOOR_PULL = [0.045, 0.13, 0.19];
+const DOOR_PULL = [0.045, 0.17, 0.25];
 const DOOR_HANDED = 0.85;
 const DOOR_SHUT = [0.06, 0.48];
 function doorOpenAt(stage, t) {
@@ -242,5 +253,7 @@ function doorOpenAt(stage, t) {
 const cadence = (v) => lerp(0.60 + 0.42 * v, 1.78 + 0.035 * v, smoothstep(1.2, 2.3, v));
 // Distance per cycle.
 const strideLength = (v) => Math.max(0.04, v / cadence(v));
+// What a runner's legs are doing in m/s: the speed; and a turn on the spot is walked too.
+const paceOf = ({ speed = 0, turnRate = 0 }) => Math.max(speed, Math.min(0.9, 0.30 * Math.abs(turnRate)));
 
-export { v3set, v3copy, v3add, v3sub, v3len, v3dist, v3norm, v3cross, m3id, m3copy, m3mul, m3mulT, m3vec, m3euler, m3fromQuat, m3fromAxisAngle, m3fromCols, m3frame, m3blend, sampleKeys, solveTwoBoneIK, steerWheelInfo, PADDLE, DOOR_INT_HANDLE, doorPoint, ARRIVAL, doorOpenAt, strideLength };
+export { v3set, v3copy, v3add, v3sub, v3dot, v3len, v3dist, v3norm, v3cross, m3id, m3copy, m3mul, m3mulT, m3Tmul, m3vec, m3euler, m3fromQuat, m3fromAxisAngle, m3turn, m3fromCols, m3frame, m3blend, twistAbout, sampleKeys, solveTwoBoneIK, steerWheelInfo, doorPoint, ARRIVAL, doorOpenAt, strideLength, paceOf };

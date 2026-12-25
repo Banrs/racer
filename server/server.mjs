@@ -61,17 +61,6 @@ function fromThisMachine(req) {
   return loop && !req.headers['x-forwarded-for'] && !req.headers['tailscale-user-login'];
 }
 
-// Prefer an explicit gzip weight to the wildcard when both are offered.
-function acceptsGzip(header = '') {
-  let wildcard = false;
-  for (const item of header.split(',')) {
-    const [coding, weight = '1'] = item.trim().toLowerCase().split(/\s*;\s*q\s*=\s*/);
-    if (coding === 'gzip') return Number(weight) > 0;
-    if (coding === '*') wildcard = Number(weight) > 0;
-  }
-  return wildcard;
-}
-
 // Start a server; resolves with { port, room, close() } once it listens.
 function startServer(o) {
   const log = o.quiet ? () => {} : (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
@@ -89,7 +78,7 @@ function startServer(o) {
   };
   const room = new Room({ log, defaults: { gridSize: o.gridSize ?? 20 }, name: os.hostname(), build: o.build, served: servedBuild });
   let port = 0;
-  const status = () => ({ app: 'alpenglow', protocol: PROTOCOL, build: o.build, name: room.name, port, players: room.players.filter((p) => p.greeted).length, state: room.state });
+  const status = () => ({ app: 'alpenglow', protocol: PROTOCOL, build: o.build, name: room.name, port, players: room.greeted.length, state: room.state });
   const serve = (req, res) => {
     let path = null;
     try { path = new URL(req.url, 'http://x').pathname; } catch { /* malformed URL */ }
@@ -103,10 +92,9 @@ function startServer(o) {
       if (err) { res.writeHead(500, { 'content-type': 'text/plain' }).end('Alpenglow.html is missing'); return; }
       const tag = 'W/"' + st.size + '-' + st.mtimeMs + '"';
       const headers = { etag: tag, vary: 'Accept-Encoding', 'cache-control': 'no-cache' };
-      const matches = (req.headers['if-none-match'] || '').split(',').map(value => value.trim().replace(/^W\//, ''));
-      if (matches.includes('*') || matches.includes(tag.slice(2))) { res.writeHead(304, headers).end(); return; }
+      if (req.headers['if-none-match'] === tag) { res.writeHead(304, headers).end(); return; }
       headers['content-type'] = 'text/html; charset=utf-8';
-      const gzip = acceptsGzip(req.headers['accept-encoding']);
+      const gzip = /\bgzip\b(?!\s*;\s*q=0(\.0*)?\s*(,|$))/i.test(req.headers['accept-encoding']);        // (offered, and not at weight 0)
       if (gzip) headers['content-encoding'] = 'gzip';
       else headers['content-length'] = st.size;
       res.writeHead(200, headers);

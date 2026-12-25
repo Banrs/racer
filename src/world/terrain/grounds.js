@@ -41,14 +41,15 @@ function pads(track) {
 
 // Signed distance from (x, z) to a convex quad (negative inside) and the height of its plane there.
 function quadAt(Q, x, z, o) {
+  const E = Q.edges;
   let d = -Infinity, near = Infinity;
-  for (let i = 0; i < 4; i++) {
-    const A = Q.p[i], B = Q.p[(i + 1) & 3], ex = B[0] - A[0], ez = B[2] - A[2], len = Math.hypot(ex, ez) || 1e-6;
-    d = Math.max(d, Q.turn * ((x - A[0]) * ez - (z - A[2]) * ex) / len);
-    const t = clamp(((x - A[0]) * ex + (z - A[2]) * ez) / (len * len), 0, 1);
-    near = Math.min(near, Math.hypot(x - A[0] - ex * t, z - A[2] - ez * t));
+  for (let i = 0; i < 20; i += 5) {
+    const ax = x - E[i], az = z - E[i + 1], ex = E[i + 2], ez = E[i + 3], out = ax * ez - az * ex;      // (along and across a unit edge)
+    d = Math.max(d, out);
+    const t = clamp(ax * ex + az * ez, 0, E[i + 4]), nx = ax - ex * t, nz = az - ez * t;
+    near = Math.min(near, nx * nx + nz * nz);
   }
-  o.d = d > 0 ? near : d;
+  o.d = d > 0 ? Math.sqrt(near) : d;
   // (the plane runs on at most as far as the quad's own corners reach)
   o.y = clamp(Q.y + Q.gx * (x - Q.cx) + Q.gz * (z - Q.cz), Q.lo, Q.hi);
 }
@@ -56,7 +57,12 @@ function plane(p) {
   const c = [0, 1, 2].map((i) => (p[0][i] + p[1][i] + p[2][i] + p[3][i]) / 4);
   const u = [0, 1, 2].map((i) => p[1][i] + p[2][i] - p[0][i] - p[3][i]), v = [0, 1, 2].map((i) => p[2][i] + p[3][i] - p[0][i] - p[1][i]);
   const det = u[0] * v[2] - u[2] * v[0], ys = p.map((q) => q[1]);
-  return { p, cx: c[0], y: c[1], cz: c[2], gx: (u[1] * v[2] - v[1] * u[2]) / det, gz: (u[0] * v[1] - v[0] * u[1]) / det, lo: Math.min(...ys), hi: Math.max(...ys), turn: Math.sign(det) };
+  // each side: a corner, the unit way along it that has the quad's inside on its left, and its length
+  const edges = Float64Array.from(p.flatMap((A, i) => {
+    const B = p[(i + 1) & 3], [a, b] = det > 0 ? [A, B] : [B, A], ex = b[0] - a[0], ez = b[2] - a[2], len = Math.hypot(ex, ez) || 1e-6;
+    return [a[0], a[2], ex / len, ez / len, len];
+  }));
+  return { p, cx: c[0], y: c[1], cz: c[2], gx: (u[1] * v[2] - v[1] * u[2]) / det, gz: (u[0] * v[1] - v[0] * u[1]) / det, lo: Math.min(...ys), hi: Math.max(...ys), edges };
 }
 
 // Calls fn(index, x, z) for every texel of a res x res raster within `reach` of the quad.
@@ -86,12 +92,14 @@ function photographed(h) {
 
 // { pads: Float32Array of [height, metres outside the pad] over the near map's texels, paving: Uint8Array of [share paved,
 // kind], pavingRes } for the extents T (terraingen.js TERRAIN).
-function layGrounds(track, T) {
+// (a job: core/pieces.js)
+function* layGrounds(track, T) {
   const res = T.nearRes, pavingRes = Math.min(4096, Math.max(res, Math.round(T.nearSize / 2.5)));
-  const level = new Float32Array(res * res * 2), weight = new Map(), paving = new Uint8Array(pavingRes * pavingRes * 2), o = {};
+  const level = new Float32Array(res * res * 2), weight = new Float64Array(res * res), paving = new Uint8Array(pavingRes * pavingRes * 2), o = {};
   for (let i = 1; i < level.length; i += 2) level[i] = 1e3;
   const step = T.nearSize / pavingRes, photo = photographed(track.def.env.heightfield);
-  if (photo) for (let j = 0; j < pavingRes; j++) for (let i = 0; i < pavingRes; i++) {
+  yield;
+  if (photo) for (let j = 0; j < pavingRes; j++, yield) for (let i = 0; i < pavingRes; i++) {
     const v = photo(T.nearOrigin[0] + (i + 0.5) * step, T.nearOrigin[1] + (j + 0.5) * step);
     if (v > 0) paving[(j * pavingRes + i) * 2] = Math.round(v * 255);
   }
@@ -107,12 +115,13 @@ function layGrounds(track, T) {
     // Where pads meet, or stand near one another, each counts by its nearness.
     texels(Q, T, res, REACH, (q, x, z) => {
       quadAt(Q, x, z, o);
-      const d = Math.max(0, o.d), w = 1 / (0.4 + d) ** 4, had = weight.get(q) || 0;
+      const d = Math.max(0, o.d), near = 0.4 + d, w = 1 / (near * near * near * near), had = weight[q];
       level[q * 2] = (level[q * 2] * had + o.y * w) / (had + w);
       level[q * 2 + 1] = Math.min(level[q * 2 + 1], d);
-      weight.set(q, had + w);
+      weight[q] = had + w;
     });
     lay(Q, pad.kind);
+    yield;
   }
   // the first circuit's plan, in metres along the start straight and to the left of it: areas and roads of a width
   const F = frameAt(track, 0), at = ([a, l]) => pt(F, a, l, 0);

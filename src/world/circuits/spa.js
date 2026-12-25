@@ -21,7 +21,7 @@ const SPA = {
   ],
   env: { kind: 'country', lake: null, heightfield: SPA_HEIGHTS, terrain: { center: [240,830], farSize: 24576, farRes: 2048, nearSize: 3840, nearRes: 1920, forestRes: 1024, leafSize: 48, levels: 10 },
     forest: [[1400,2370,.75,380],[3100,4460,.6,340],[4820,6600,.7,410],[6800,1350,-.9,250]],
-    trees: { reach: 300, species: 'country' }, fields: { size: 220, hedge: .15 }, snowLine: 9000, treeLine: 9000,
+    trees: { reach: 300, species: 'upland' }, fields: { size: 220, hedge: .15 }, snowLine: 9000, treeLine: 9000,
     sites: [{ name: 'GP paddock', track: true, a0: -16, a1: 271, l0: -77, l1: -23.9 }] },
   // Painted lines in the SPW 2024 orthophoto (control stripe at station zero, start line, grid marks every 8 m).
   startGrid: { start: 122.15, poleBar: 111.7, rowGap: 16, poleSide: 1, gantry: 145 },

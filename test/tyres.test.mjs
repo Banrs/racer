@@ -80,23 +80,23 @@ test('the compound for a race follows its length, the pace and the sky', () => {
 const track = await course('arvenne');
 
 test('a field races on its sets: they warm up, wear and slow the cars that wear them out', () => {
-  const run = (tyres, laps = 2) => {
-    const race = new Race({ track, carCount: 4, models: Array(4).fill({ class: 'f1' }), role: 'host', playerSlot: -1, laps, difficulty: 0.62, seed: 11, tyres });
+  const run = (tyres, seconds) => {
+    const race = new Race({ track, carCount: 4, models: Array(4).fill({ class: 'f1' }), role: 'host', playerSlot: -1, laps: 2, difficulty: 0.62, seed: 11, tyres });
     const base = race.cars.map((c) => c.wheels.map((w) => w.gripBase ?? w.gripScale)), marks = [];
     let hot = 0, last = 0, incidents = 0;
-    for (let i = 0; i < 60 * 600 && !race.complete; i++) {
+    while (race.time < seconds && !race.complete) {
       race.step(1 / 60, null);
-      for (const e of race.events) if (e.type === 'respawn') incidents++;
+      for (const e of race.events) if (['respawn', 'timeUp', 'flag'].includes(e.type)) incidents++;
       race.clearEvents();
       const ty = race.cars[0].tyres;
       if (ty && race.phase === 'racing' && race.time - last >= 10) {
         last = race.time; marks.push(Math.max(...ty.wear)); hot = Math.max(hot, Math.max(...ty.temp));
       }
     }
-    assert.ok(race.complete, 'the race finishes');
     return { race, base, marks, hot, incidents };
   };
-  const on = run({ compound: 'auto' });
+  const on = run({ compound: 'auto' }, 600);
+  assert.ok(on.race.complete, 'the race finishes');
   assert.equal(on.race.tyres, true);
   for (const c of on.race.cars) {
     assert.ok(c.ai.low > 0 && c.ai.low < 1, 'the plan in use lies between a new set\'s and a worn one\'s: ' + c.ai.low);
@@ -112,9 +112,9 @@ test('a field races on its sets: they warm up, wear and slow the cars that wear 
   assert.ok(on.marks.length > 8);
   for (let i = 1; i < on.marks.length; i++) assert.ok(on.marks[i] > on.marks[i - 1], 'wear only grows');
   assert.ok(on.hot > soft.window[0] && on.hot < soft.window[1] + 25, 'the set comes up to temperature and does not cook: ' + on.hot);
-  assert.equal(on.incidents, 0, 'nobody is put back on the track');
+  assert.equal(on.incidents, 0, 'nobody is put back on the track, and a race by laps has no clock');
   // without tyres: no sets, the wheels as the car's own setup has them, the one speed plan
-  const off = run(null, 1);
+  const off = run(null, 20);
   assert.equal(off.race.tyres, false);
   off.race.cars.forEach((c, k) => {
     assert.equal(c.tyres, undefined);
@@ -167,7 +167,7 @@ test('the game fits the set the driver chose, shows it, and reports it at the fl
   const v = resultsView(r, 3.6, 'KM/H');
   assert.deepEqual(v.stats.at(-1), ['Tyres', 'Hard', '', Math.round(r.drive.tyres.tread * 100) + '% LEFT']);
   assert.deepEqual(v.rows.map((e) => e.tyre), r.classification.map((e) => e.tyre));
-  // the engineer's choice; and no tyres to wear when the setting is off, in a time trial, or in the title's demo
+  // the engineer's choice; and no tyres to wear when the setting is off or in a time trial
   g.start({ car: 'redbull_rb17', cars: 2, laps: 1, tyres: 'auto' });
   assert.equal(g.race.player.tyres.compound.id, 'soft');
   for (const o of [{ tyres: 'off' }, {}, { hotlap: true, tyres: 'auto' }]) {
@@ -176,8 +176,7 @@ test('the game fits the set the driver chose, shows it, and reports it at the fl
     assert.equal(g.snapshot().tyres, null);
     assert.equal(g.race.player.tyres, undefined);
   }
-  // the Tyres setting: the engineer's choice first, every compound, and off
-  assert.equal(SETTINGS_SCHEMA.tyres.def, 'auto');
+  // the Tyres setting offers the engineer's choice, every compound, and off
   assert.deepEqual(SETTINGS_SCHEMA.tyres.options.map((o) => o[0]).sort(), ['auto', 'off', ...COMPOUND_IDS].sort());
 });
 

@@ -131,9 +131,13 @@ function tyreGap({ wheel, wheelRear, dims: d }, rear, near, steer, travel) {
   const section = tyreSection(rear ? wheelRear : wheel);
   const [hubX, hubY, hubZ, camber] = rear ? [d.trackR / 2, d.wheelRadiusR, d.wheelbase / 2, d.camberR] : [d.trackF / 2, d.wheelRadius, -d.wheelbase / 2, d.camberF];
   const hub = [hubX, hubY + travel, hubZ], back = turnAbout(hub, [0, 1, 0], steer), c = Math.cos(camber), s = Math.sin(camber);
+  const box = [0, 1].map(k => [Math.min(...section.map(q => q[k])), Math.max(...section.map(q => q[k]))]), clear = (q, [lo, hi]) => Math.max(lo - q, q - hi, 0);
   let gap = Infinity, at;
   for (const p of near) {
-    const [x, y, z] = sub(back(p), hub), free = toPolygon(section, c * x - s * y, Math.hypot(c * y + s * x, z));
+    const [x, y, z] = sub(back(p), hub), across = c * x - s * y, r = Math.hypot(c * y + s * x, z);
+    // (a point farther from the section's box than the nearest so far is farther from the section too)
+    if (Math.max(clear(across, box[0]), clear(r, box[1])) >= Math.max(gap, 1e-9)) continue;
+    const free = toPolygon(section, across, r);
     if (free < gap) [gap, at] = [free, p];
   }
   return { gap, at };

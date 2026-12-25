@@ -72,7 +72,7 @@ fn fieldColor(tag:u32)->vec3f {
     case 3u: {return vec3f(.79,.79,.75);}
     case 4u: {return vec3f(.58,.034,.018);}
     case 5u: {return vec3f(.94,.63,.045);}
-    case 6u: {return vec3f(.046,.38,.26);}
+    case 6u: {return vec3f(.035,.20,.105);}
     case 7u: {return vec3f(.03,.13,.4);}
     case 8u: {return vec3f(.037,.044,.051);}
     default: {return vec3f(.065,.37,.67);}

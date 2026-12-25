@@ -3,6 +3,7 @@
 // API: init(), update(dt, frame), setVolume({ master, engine, effects, ambience }), setPaused(bool), ui(kind),
 // impact(strength, kind, pan), scrape(strength, pan), shift(up), backfire(strength), event(ev, isPlayer), dispose().
 // frame: { listener: { pos, vel, fwd, right, interior, nose, roof }, player: the Car driven or null, cars: every Car of the race,
+//   revs: { rpm, speed } heard in place of the player's own (game/openingshot.js), or null,
 //   env: { evening, crowd, forest, wind, wallL, wallR, reflL, reflR, postsL, postsR, s, trackLen,
 //   rain (share of 10 mm/h), wet (water on the track 0..1) } }
 import { clamp, saturate, smoothstep } from '../core/math.js';
@@ -27,17 +28,17 @@ const lit = (c) => !c.runner || c.runner.state === 'away' || (c.runner.state ===
 const voiceOf = (p) => (p.cylinders === 8 && !p.turbo ? 80 : p.cylinders);
 
 // Turns a frame into the kernel's parameter vector (st.params). Pure apart from st.
-function packParams(st, { listener: lis, player: pl, cars, env }, dt) {
+function packParams(st, { listener: lis, player: pl, cars, env, revs }, dt) {
   const p = st.params;
   p[L.INTERIOR] = lis.interior; p[L.NOSE] = lis.nose; p[L.ROOF] = lis.roof ? 1 : 0;
   p[L.EVENING] = saturate(env.evening); p[L.CROWD] = saturate(env.crowd); p[L.FOREST] = saturate(env.forest);
   p.fill(0, L.ROLL, L.PAN_R + 1);
   p[L.SQPITCH_F] = p[L.SQPITCH_R] = 1;
   if (pl) {
-    const c = pl.p, speed = pl.speed, ae = pl.aero, wing = 2 * (1 - ae.trim) + ae.lowDrag;
+    const c = pl.p, speed = revs?.speed ?? pl.speed, ae = pl.aero, wing = 2 * (1 - ae.trim) + ae.lowDrag;
     p[L.RUN] = lit(pl) ? 1 : 0;
     p[L.CYLINDERS] = voiceOf(c); p[L.TURBO_SPOOL] = pl.turboSpool;
-    p[L.RPM] = pl.rpm; p[L.RPM_IDLE] = c.idleRpm; p[L.RPM_MAX] = c.limiterRpm;
+    p[L.RPM] = revs?.rpm ?? pl.rpm; p[L.RPM_IDLE] = c.idleRpm; p[L.RPM_MAX] = c.limiterRpm;
     p[L.THROTTLE] = saturate(pl.throttle); p[L.BRAKE] = saturate(pl.brake); p[L.GEAR] = pl.gear; p[L.RATIO] = c.gears[pl.gear - 1] ?? 0;
     p[L.SHIFTING] = pl.shiftTimer > 0 ? 1 : 0; p[L.LIMITER] = pl.rpm >= c.redline && pl.throttle > 0.5 ? 1 : 0;
     // the share of the drive that traction and stability control hold back
@@ -45,6 +46,7 @@ function packParams(st, { listener: lis, player: pl, cars, env }, dt) {
     p[L.TC] = cut > 0.04 ? cut : 0;
     p[L.SPEED] = speed;
     p[L.BOOST] = c.boostPower > 0 ? saturate(pl.motorPower / c.boostPower) : 0; p[L.REGEN] = c.regenPower > 0 ? saturate(pl.regenPower / c.regenPower) : 0;
+    p[L.FLOOR] = clamp(Math.sqrt((pl.floorPower || 0) / 350e3), 0, 1.3);      // (what is heard of rubbing goes with the power it takes: 1 at 350 kW, 14 kN at 300 km/h)
     p[L.DRAFT] = saturate(pl.draft);
     p[L.AIRBRAKE] = saturate(ae.airBrake);
     p[L.AERO_MOVE] = st.wing < 0 ? 0 : clamp(Math.abs(wing - st.wing) / Math.max(dt, 1e-3) * 0.5, 0, 1);
@@ -354,7 +356,8 @@ class GameAudio {
     switch (ev.type) {
       case 'shift': if (mine) this.shift(!!ev.up); break;
       case 'backfire': if (mine) this.backfire(0.6); break;
-      case 'bottom': this.impact(k * clamp((ev.load || 6000) / 14000, 0.25, 1), 'bottom', 0); break;
+      // (the floor coming down on the road: one knock, as loud as it is fast. While it stays there it scrapes, L.FLOOR)
+      case 'bottom': if (ev.hit > 0) this.impact(k * clamp(ev.hit / 0.35, 0, 1), 'bottom', 0); break;
       case 'wallHit': this.impact(k * clamp((ev.speed || 0) / 10, 0.12, 1), 'wall', pan); break;
       case 'wallScrape': this.scrape(k * clamp((ev.speed || 0) / 55, 0.15, 1), pan); break;
       case 'collision': this.impact(k * clamp((ev.impulse || 0) / 5000, 0.12, 1), 'car', 0); break;

@@ -6,22 +6,13 @@
 //   node tools/netlag.mjs [--seconds 20] [--latency 0] [--jitter 0]
 //   lag: how far behind the drawn car is, in ms of its own speed (along its path)
 //   stutter: the frame-to-frame change of that error, in cm (what the eye sees as judder)
-import { pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
 import { startServer } from '../server/server.mjs';
 import { startBot, autoHost } from './bots.mjs';
 import { Race } from '../src/sim/race.js';
 
-function parseArgs(argv) {
-  const o = { seconds: 20, latency: 0, jitter: 0 };
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i], v = () => { if (i + 1 >= argv.length) throw new Error(`missing value for ${a}`); return +argv[++i]; };
-    if (a === '--seconds') o.seconds = v();
-    else if (a === '--latency') o.latency = v();
-    else if (a === '--jitter') o.jitter = v();
-    else throw new Error('unknown option ' + a);
-  }
-  return o;
-}
+const { values } = parseArgs({ options: { seconds: { type: 'string', default: '20' }, latency: { type: 'string', default: '0' }, jitter: { type: 'string', default: '0' } } });
+const [SECONDS, LAT, JIT] = [values.seconds, values.latency, values.jitter].map(Number);
 
 const until = async (what, ok, ms = 120000) => {
   const t0 = Date.now();
@@ -46,18 +37,16 @@ const history = (get) => {
   };
 };
 
-async function main() {
-  // every race says when it has stepped (the moment its state is for: now, less the step not yet taken)
-  const step = Race.prototype.step;
-  Race.prototype.step = function (dt, input) { step.call(this, dt, input); this.onStepped?.(performance.now() - this.acc * 1000); };
+// every race says when it has stepped (the moment its state is for: now, less the step not yet taken)
+const { step } = Race.prototype;
+Race.prototype.step = function (dt, input) { step.call(this, dt, input); this.onStepped?.(performance.now() - this.acc * 1000); };
 
-  const { seconds: SECONDS, latency: LAT, jitter: JIT } = parseArgs(process.argv.slice(2));
-  const server = await startServer({ port: 0, bind: '127.0.0.1', quiet: true });
-  const url = `ws://127.0.0.1:${server.port}/net`, host = autoHost(2, { circuit: 'arvenne', grid: 20 }, 3);
-  const driver = startBot({ url, name: 'Driver', latency: LAT, jitter: JIT, host });
-  const watcher = startBot({ url, name: 'Watcher', latency: LAT, jitter: JIT, host });
+const server = await startServer({ port: 0, bind: '127.0.0.1', quiet: true });
+const url = `ws://127.0.0.1:${server.port}/net`, host = autoHost(2, { circuit: 'arvenne', grid: 20 }, 3);
+const driver = startBot({ url, name: 'Driver', latency: LAT, jitter: JIT, host });
+const watcher = startBot({ url, name: 'Watcher', latency: LAT, jitter: JIT, host });
 
-  try {
+try {
   await until('both drivers to get their cars', () => driver.handovers === 1 && watcher.handovers === 1);
   await new Promise((r) => setTimeout(r, 3000));                 // (off the line and up to speed)
   const human = history(() => driver.race?.player);
@@ -115,11 +104,7 @@ async function main() {
     const sq = (p) => steps[Math.floor(p * (steps.length - 1))];
     console.log(`${key.padEnd(5)} lag ms: median ${q(0.5).toFixed(0)}, 10-90% ${q(0.1).toFixed(0)}..${q(0.9).toFixed(0)} · stutter cm/frame: median ${sq(0.5).toFixed(1)}, 90% ${sq(0.9).toFixed(1)}, 99% ${sq(0.99).toFixed(1)} (${r.length} frames)`);
   }
-  } finally {
-    driver.stop(); watcher.stop();
-    await server.close();
-    Race.prototype.step = step;
-  }
+} finally {
+  driver.stop(); watcher.stop();
+  await server.close();
 }
-
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

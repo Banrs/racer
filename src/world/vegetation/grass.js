@@ -5,9 +5,10 @@
 import { gpu, shader, renderPipeline, buffer, indexBuffer, uniformBuffer, bindGroup } from '../../gpu/device.js';
 import { aabbInFrustum, sphereInFrustum, mulberry32, clamp, lerp, saturate } from '../../core/math.js';
 import { WGSL_WET, WGSL_LAYERS, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, MODEL } from '../../render/common.js';
-import { MAT, MAT_LOD_SHIFT } from '../../render/textures.js';
+import { MAT, MAT_M, MAT_LOD_SHIFT } from '../../render/textures.js';
 import { SURF, KERB_W, GRAVEL_INSET, GRAVEL_OUTSET, SHELF } from '../track/track.js';
 import { TERRAIN, blocked } from '../terrain/terraingen.js';
+import { WGSL_AIR_U, WGSL_CAR_GUST } from '../../render/airflow.js';
 
 const CHUNK = 16;            // metres of track per chunk
 const DENS_VERGE = 24;       // tufts per m^2 on the mown verge
@@ -28,6 +29,9 @@ ${WGSL_LAYERS}
 ${WGSL_WET}
 struct GU { lod: vec4f }       // x = full-density distance, y = far limit, z = density scale, w = blades per tuft
 @group(1) @binding(0) var<uniform> gu: GU;
+${WGSL_AIR_U}
+@group(1) @binding(1) var<uniform> airU: AirU;
+${WGSL_CAR_GUST}
 
 struct VIn { @builtin(vertex_index) vi: u32, @location(0) pos: vec3f, @location(1) prm: u32 }
 struct VOut {
@@ -109,14 +113,16 @@ fn bladeAt(in: VIn, dist: f32, grow: f32, mown: f32, spread: f32, wide: f32, see
   let rate = 5.0 + 3.0 * h2.x;
   let push = vec3f(view.wind.x, 0.0, view.wind.y) * (bh * 0.45);
   let sway = windGust(root.xz, view.camPos.w, fa, rate);
-  let bend = push * sway;
+  let gust = carGust(root, 0.0, view.camPos.w);
+  let bend = push * sway + gust * bh;
   // Parallel chord of the parabola: offset the line by half the
   // midpoint error so even the simple blade follows its curved centre.
   let curve = t * t - select(0.0, 0.125, simple);
   let spine = (vec3f(0.0, bh * t, 0.0) + (lean + bend) * curve) * bladeKeep(lean, bend, bh);
   let p = root + spine + wdir * (sd * width * (1.0 - t * t * 0.8));
   // the blade's position a frame ago (the wind one frame back) for a true motion vector
-  let bendP = push * windGust(root.xz, view.camPos.w - view.camFwd.w, fa, rate);
+  let bendP = push * windGust(root.xz, view.camPos.w - view.camFwd.w, fa, rate)
+    + carGust(root, view.camFwd.w, view.camPos.w - view.camFwd.w) * bh;
   // (the small difference is taken first: at world coordinates of kilometres a still blade would not come out still)
   let spineP = (vec3f(0.0, bh * t, 0.0) + (lean + bendP) * curve) * bladeKeep(lean, bendP, bh);
   let pPrev = p + (spineP - spine);
@@ -125,7 +131,7 @@ fn bladeAt(in: VIn, dist: f32, grow: f32, mown: f32, spread: f32, wide: f32, see
   o.root = vec3f(in.pos.xz, mown);
   // bent over by a gust, the blades turn their upper faces up and into the wind: the light runs over the field with it
   // (about the mean sway, 0.49, so that the grass keeps the brightness of the ground it stands on)
-  let tilt = vec3f(view.wind.x, 0.0, view.wind.y) * ((0.49 * view.wind.z - sway) * 0.16);
+  let tilt = vec3f(view.wind.x, 0.0, view.wind.y) * ((0.49 * view.wind.z - sway) * 0.16) - gust * 0.12;
   o.turf = vec4f(normalize(gn + tilt), 1.0 - smoothstep(4.0, 22.0, dist));
   o.blade = vec4f(max(h1.x, stalk), h2.x, wdir.xz);
   o.tb = vec2f(t, sd);
@@ -138,7 +144,7 @@ fn bladeAt(in: VIn, dist: f32, grow: f32, mown: f32, spread: f32, wide: f32, see
 @fragment fn fs(in: VOut, @builtin(front_facing) front: bool) -> GOut {
   // the colour of the turf under the tuft, as the ground shaders compute it (see meadow())
   let xz = in.root.xy;
-  let tile = xz / 2.3;
+  let tile = xz / ${MAT_M.GRASS};
   let patchId = patchOf(textureSampleLevel(noiseTex, sampAniso, patchNoise(tile), 0.0).r);
   let tex = textureSampleLevel(matAlbedo, sampAniso, patchUV(tile, patchId.id + round(patchId.t)).xy, ${MAT.GRASS}, ${(3.5 + MAT_LOD_SHIFT).toFixed(1)}).rgb;
   let m60 = textureSampleLevel(noiseTex, sampAniso, xz / 233.0 + vec2f(0.37, 0.11), 0.0);
@@ -177,9 +183,9 @@ fn bladeAt(in: VIn, dist: f32, grow: f32, mown: f32, spread: f32, wide: f32, see
 }`;
 
 class Grass {
-  // track: Track; sampler: TerrainSampler
-  constructor(track, sampler) {
-    this.track = track; this.sampler = sampler;
+  // track: Track; sampler: TerrainSampler; air: the uniform of the cars' air (airflow.js)
+  constructor(track, sampler, air) {
+    this.track = track; this.sampler = sampler; this.air = air;
     this.meshOuter = track.def.env.meshOuter ?? MESH_OUTER;
     this.meshSkirt = track.def.env.meshSkirt ?? 0;
     this.density = 1;            // 0 switches the grass off; quality settings scale it
@@ -244,7 +250,7 @@ class Grass {
 
   async init() {
     const d = gpu.device;
-    this.layout = d.createBindGroupLayout({ label: 'grass', entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } }] });
+    this.layout = d.createBindGroupLayout({ label: 'grass', entries: [0, 1].map((binding) => ({ binding, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } })) });
     const module = shader('grass', CODE);
     const pipeline = (entryPoint) => renderPipeline({
       label: 'grass', layout: d.createPipelineLayout({ bindGroupLayouts: [frameBindGroupLayout(), this.layout] }),
@@ -269,11 +275,11 @@ class Grass {
     this.index = indexBuffer('grass-blades', indices);
     this._reserve(16384);
     this.ubo = uniformBuffer('grass-u', 16);
-    this.group = bindGroup(this.pipeline, 1, [this.ubo]);
+    this.group = bindGroup(this.pipeline, 1, [this.ubo, this.air]);
   }
 
   // What meadow.js draws its own tufts with: { buffer, group } of the settings, the pipeline and the blades' indices.
-  unitGroup(label) { const u = uniformBuffer(label + '-u', 16); return { u, group: bindGroup(this.meadowPipeline, 1, [u]) }; }
+  unitGroup(label) { const u = uniformBuffer(label + '-u', 16); return { u, group: bindGroup(this.meadowPipeline, 1, [u, this.air]) }; }
   begin(pass, unit) { pass.setPipeline(this.meadowPipeline); pass.setBindGroup(1, unit.group); pass.setIndexBuffer(this.index, 'uint16'); }
   get simpleIndex() { return MAX_BLADES * 9; }
 

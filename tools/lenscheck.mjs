@@ -1,10 +1,11 @@
 // Run after npm run build. Requires Chrome with WebGPU. The controlled water inputs replace the weather in this throwaway page.
 import assert from 'node:assert/strict';
-import { openGame } from './waterpage.mjs';
+import { openGame } from './gamepage.mjs';
 import { LENS_MAX_TILE } from '../src/render/windscreen.js';
 
-const [file = 'Alpenglow.html', quality = 'high', antiAlias = 'fsr', car = 'redbull_rb17'] = process.argv.slice(2);
-const { browser, page, errors } = await openGame(file, { quality, antiAlias, car, motionBlur: antiAlias !== 'taa' });
+const [file = 'Alpenglow.html', quality = 'high', car = 'redbull_rb17'] = process.argv.slice(2);
+const { browser, page, errors } = await openGame({ file, onTrack: true,
+  settings: { circuit: 'sarthe', weather: 'rain', car, quality, motionBlur: true } });
 try {
   const report = await page.evaluate(async () => {
     const a = window.__ag, dev = a.gpu.device, post = a.renderer.post;
@@ -14,8 +15,6 @@ try {
     g.paused = false;
     a.sizeOverride = [960, 540];
     g.race.player.reset(3260, 0, 48);
-    // Track both blend paths in this isolated browser. TAA with no blur
-    // must copy the scene to avoid baking the water into temporal history.
     const passes = new Set();
     const begin = GPUCommandEncoder.prototype.beginRenderPass;
     GPUCommandEncoder.prototype.beginRenderPass = function (descriptor) {
@@ -23,8 +22,7 @@ try {
       return begin.call(this, descriptor);
     };
     const expectLayer = (name) => {
-      const path = post.aa === 'taa' && !post.motionBlur ? 'copy' : 'comp';
-      if (!passes.has('water-' + path + '-' + name)) throw Error('Missing water pass for ' + name);
+      if (!passes.has('water-comp-' + name)) throw Error('Missing water pass for ' + name);
     };
     const show = async (mode, steps) => {
       passes.clear();
@@ -86,10 +84,10 @@ try {
       dst.unmap(); dst.destroy();
       return data;
     }
-    await show(0, 16);
+    await show(3, 16);        // (the chase view's lens is dry)
     const hits = new Uint32Array(await read(a.rainFx.impacts)).filter(v => v >>> 26);
     const ages = new Set(hits.map(v => (v >>> 18) & 255)).size;
-    const chase = await exterior();
+    const onboard = await exterior();
     await show(4, 14);
     const closed = glass.active;
     const cabin = closed ? await sample(glass.view, 960, 540) : await exterior();
@@ -107,7 +105,7 @@ try {
       open = await sample(glass.view, 960, 540);
     }
     post.lens = false;
-    await show(0, 8);
+    await show(3, 8);
     const returned = await exterior();
     GPUCommandEncoder.prototype.beginRenderPass = begin;
     // Keep only the lens running for 30 seconds of simulated road spray.
@@ -123,16 +121,15 @@ try {
     const live = drops.filter((v, i) => i % 12 === 6 && v > 0).length;
     const spray = { live, slots: drops.length / 12, maxTile };
     buffer.destroy(); staging.destroy();
-    return { chase, closed, cabin, mode, overlay, open, hits: hits.length, ages, spray, returned, aa: post.aa, blur: post.motionBlur, errors: a.gpu.errors.length };
+    return { onboard, closed, cabin, mode, overlay, open, hits: hits.length, ages, spray, returned, blur: post.motionBlur, errors: a.gpu.errors.length };
   });
   console.log(JSON.stringify(report));
   assert.deepEqual(errors, []);
   assert.equal(report.errors, 0);
-  assert.equal(report.aa, antiAlias);
   assert.ok(report.hits > 0 && report.ages > 1, 'impacts reach the road and persist across frames');
   const { live, slots, maxTile } = report.spray;
   assert.ok(live > 0 && live < slots * 0.9 && maxTile <= LENS_MAX_TILE, 'the lens keeps room for incoming water');
-  for (const f of [report.chase, report.returned]) {
+  for (const f of [report.onboard, report.returned]) {
     assert.ok(f.wet > 500 && f.lit > 400 && f.middle > 20, 'lens is lit and covers the axis as well as the edges');
     assert.ok(f.dense < f.opaque * 0.16, 'a readable sightline remains');
   }

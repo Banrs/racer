@@ -29,10 +29,11 @@ function paramLayout() {
     RAIN: 51,                     // rain falling, as a share of 10 mm/h (a storm's downpour: 2 to 3)
     WET: 52,                      // water on the track 0..1
     ROOF: 53,                     // 1 when the in-car view is behind a closed cockpit's glass, 0 an open cockpit
-    RIVALS: 54, RIVAL_STRIDE: 13, RIVAL_COUNT: 10,
+    FLOOR: 54,                    // the floor rubbing on the road, 1 when that takes 350 kW
+    RIVALS: 55, RIVAL_STRIDE: 13, RIVAL_COUNT: 10,
     R_GAIN: 0, R_RPM: 1, R_THROTTLE: 2, R_PAN: 3, R_DIST: 4, R_DDOT: 5, R_LOWPASS: 6, R_SEND: 7, R_WHOOSH: 8,
     R_REAR: 9, R_CUT: 10, R_CYLINDERS: 11, R_ID: 12,
-    COUNT: 184,
+    COUNT: 185,
     EV_UI: 1, EV_IMPACT: 2, EV_BACKFIRE: 3, EV_SHIFT: 4, EV_SCRAPE: 5, EV_THUNDER: 6,
   };
 }
@@ -100,7 +101,7 @@ function createKernel(sampleRate) {
   K[L.EVENING] = K[L.CROWD] = K[L.FOREST] = kc(0.35);
   K[L.VOL_MASTER] = K[L.VOL_ENGINE] = K[L.VOL_EFFECTS] = K[L.VOL_AMBIENCE] = kc(0.08);
   K[L.LIVE] = kc(0.045); K[L.RUN] = kc(0.12); K[L.RPM_IDLE] = K[L.RPM_MAX] = 1;
-  K[L.TURBO_SPOOL] = kc(0.035);
+  K[L.TURBO_SPOOL] = kc(0.035); K[L.FLOOR] = kc(0.006);
   K[L.WALL_L] = K[L.WALL_R] = kc(0.05); K[L.REFL_L] = K[L.REFL_R] = K[L.POSTS_L] = K[L.POSTS_R] = kc(0.1);
   K[L.RAIN] = K[L.WET] = kc(0.6); K[L.ROOF] = kc(0.12);
   for (let v = 0; v < NR; v++) {
@@ -150,7 +151,7 @@ function createKernel(sampleRate) {
   let engT = 0, dph = 0, rpmN = 0, rpmNow = 3000, load = 0.2, engOn = false;
   let evI = 0, evCyc = 0, nextE = 0.0001, inI = 0, inCyc = 0, nextI = 0.43;
   // combustion state, set at control rate, read by the firing events
-  let cov = 0.05, riseS = 0.0002, decAng = 40, pumpA = 0.1, cutAll = false, cutRand = 0, limOn = false, limCyc = 0;
+  let cov = 0.05, riseS = 0.0002, decAng = 40, pumpA = 0.1, cutAll = false, tcHold = 0, limOn = false, limCyc = 0;
   let win01 = 0, overFuel = 0, pPopCut = 0, pPopOver = 0, weakP = 0, bark = 0, bang = 0, bangN = 0, gateNz = 0.3, inAmt = 0, inDec = 0.002;
   let rpmPrev = 3000, rpmRate = 0, blip = 0, idleWob = 0, idleWobT = 0, wobT = 0;
   const rV = 0.8, kJ = -0.62, rO = 0.93, cV = ks(5200), cOpen = ks(1700), cHp = ks(82), cNl = svf(5400), cJet = svf(3300), cBark = svf(1080), cGb = svf(2450);
@@ -226,6 +227,8 @@ function createKernel(sampleRate) {
   const buC = ks(105);
   let brG = 0, brC = 0.2, abG = 0, acG = 0, acInc = 0;
   const abC = svf(320), [roll, windL, windR, bedL, bedR, brake, airBr] = many(7, Svf);
+  let flG = 0, flC2 = svf(1500);                                    // the floor rubbing on the road: the tub it shakes, and the skid blocks over the grain of the asphalt
+  const flC1 = svf(420), [floor1, floor2] = many(2, Svf);
   const [kerb, grass, rumble, buffet] = many(4, Lp), [kerbO, actuator] = many(2, Osc);
 
   // ------------------------------------------------------------------ rain and thunder
@@ -352,10 +355,10 @@ function createKernel(sampleRate) {
       shot(0, 310, 0.9, 0.3 * q, 2.76, 0.2 * q, 0, 1000, 1, 0.0006, 0.05, pan, 0.3, 0);
       nzShot(0, 0.42 * q, 1800, 1.0, 0.0006, 0.05, pan, 0.35);
       shot(0, 85, 0.6, 0.42 * q, 2.1, 0.1 * q, 0, 1000, 1, 0.001, 0.08, pan * 0.5, 0.2, 0);
-    } else {                                              // underbody strike: plank on asphalt, chassis thud
-      nzShot(0, 0.32 * q, 4200, 1.0, 0.002, 0.08, pan, 0.25);
-      nzShot(0, 0.2 * q, 1300, 1.6, 0.002, 0.06, pan, 0.2);
-      shot(0, 48, 0.7, 0.45 * q, 1.6, 0.12 * q, 0, 1000, 1, 0.002, 0.09, 0, 0.15, 0);
+    } else {                                              // the floor comes down on the road: plank on asphalt, chassis thud, as loud as it is fast
+      nzShot(0, 0.32 * s, 4200, 1.0, 0.002, 0.08, pan, 0.25);
+      nzShot(0, 0.2 * s, 1300, 1.6, 0.002, 0.06, pan, 0.2);
+      shot(0, 48, 0.7, 0.45 * s, 1.6, 0.12 * s, 0, 1000, 1, 0.002, 0.09, 0, 0.15, 0);
     }
   }
   function scrape(strength, pan) {
@@ -439,13 +442,13 @@ function createKernel(sampleRate) {
   function exFire(frac) {
     const c = order[evI], bank = evI & 1 ? bankB : bankA;
     let a, rise = riseS, dec = decAng, gz = gateNz, popA = 0, burn = true;
-    const q = rnd(), cyc = evCyc;
+    rnd(); const cyc = evCyc;
     if (cutAll) burn = false;
     else if (limOn && (limCyc % 5) >= 2) burn = false;            // hard-cut limiter: 2 cycles fire, 3 cut
-    else if (q < cutRand) burn = false;                             // traction control drops cylinders
     if (overFuel > 0) burn = burn && rnd() < overFuel;              // overrun: only some cylinders get the retarded spark
     if (burn) {
-      const ld = overFuel > 0 && load < 0.12 ? 0.04 + 0.22 * rnd() * (0.4 + win01) : load;
+      // (traction control weakens every charge alike: cylinders left out at random, with bangs from them, crackle)
+      const ld = (overFuel > 0 && load < 0.12 ? 0.04 + 0.22 * rnd() * (0.4 + win01) : load) * (1 - 0.4 * tcHold);
       a = (0.1 + 0.9 * ld) * CYL_AMP[c] * (1 + cov * gauss());
       if (weakP > 0 && rnd() < weakP) a *= 0.35 + 0.3 * rnd();       // slow burn at idle: the lumpy cycles
       a *= 1 + 0.36 * bark;
@@ -486,6 +489,7 @@ function createKernel(sampleRate) {
     // ---- tyres
     const v = S[L.SPEED], vr = Math.min(1, v / 70), tyreW = chase + 0.85 * cock + 1.3 * nose;
     const hard = S[ROLL] + 0.8 * S[ROLL + 1] + 1.25 * S[ROLL + 4];
+    flC2 = svf(500 + v / 0.045);                                   // (stones some 4 cm apart: the faster, the higher)
     roC = svf((330 + 9 * v) * (1 + 0.6 * S[ROLL + 4] / (hard + 0.05)));
     roG = vFx * 0.28 * Math.pow(vr, 1.3) * hard * tyreW; roGL = roG * (0.5 + 0.5 * cock);
     keG = vFx * 0.55 * S[L.KERB] * (0.8 + 0.4 * interior); keInc = Math.max(4, v / 0.75) * isr;
@@ -655,7 +659,7 @@ function createKernel(sampleRate) {
     // ignition cuts: upshift cut (never cut during downshift rev-match!), limiter, traction control
     cutAll = shifting && !shiftDown;
     limOn = P[L.LIMITER] > 0.5;
-    cutRand = clamp(P[L.TC], 0, 0.85);
+    tcHold = clamp(S[L.TC], 0, 0.85);
     clunkT += dtc; lashT += dtc;
     if (shiftDown && shifting && shiftAge < dtc * 1.5) bark = Math.max(bark, 0.85);
     if (!shifting && wasShifting) {
@@ -680,7 +684,7 @@ function createKernel(sampleRate) {
     win01 = win;
     overFuel = over ? 0.03 + 0.52 * win * clamp((rpm - 4800) / 4800, 0, 1) : 0;
     pPopOver = over ? (0.0008 + 0.18 * win * win) * clamp((rpm - 4500) / 4000, 0, 1) : 0;
-    pPopCut = cutAll ? 0.01 : limOn ? 0.06 : cutRand > 0 ? 0.12 : 0;   // per cut event (about 1100 a second at the top)
+    pPopCut = cutAll ? 0.01 : limOn ? 0.06 : 0;   // per cut event (about 1100 a second at the top)
     // combustion character: cycle-to-cycle scatter falls with load; pulses sharpen and lengthen with load
     cov = 0.03 + 0.11 * (1 - load) * (1 - load) + 0.05 * atIdle;
     weakP = 0.04 * atIdle + 0.01 * (1 - load);
@@ -785,6 +789,7 @@ function createKernel(sampleRate) {
       v.wh = g * vFx * 0.09 * S[o + L.R_WHOOSH];
     }
 
+    flG = S[L.FLOOR] > 1e-3 ? S[L.VOL_EFFECTS] * 0.6 * S[L.FLOOR] * (0.6 + 0.4 * S[L.INTERIOR]) : 0;
     master = S[L.VOL_MASTER] * S[L.LIVE];
   }
 
@@ -864,6 +869,7 @@ function createKernel(sampleRate) {
         ty += kerb.run((k2 * k2 - 0.2) * (1 + 0.6 * n2), keC) * kg;
       }
       if (gOn) ty += grass.run(n3, grC) * gg;
+      if (flG > 0) ty += (floor1.band(n4, flC1, 0.7) + floor2.band(n3, flC2, 0.9) * 0.55) * flG;
       ty += rumble.run(n1, wiRumC) * wrg + buffet.run(n3, buC) * bg;
       if (xOn) {
         ty += brake.band(n4, bc, 0.9) * brg + airBr.band(n2, abC, 1.1) * abg + (actuator.sin(aci) + 0.5 * SIN[((actuator.p * 12288) | 0) & 4095]) * acg;

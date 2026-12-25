@@ -4,7 +4,6 @@ import { loadJSON, saveJSON } from '../core/store.js';
 import { TIME_OF_DAY, TIME_OF_DAY_IDS } from '../core/sun.js';
 import { CIRCUITS, DEFAULT_CIRCUIT } from '../world/circuits/index.js';
 import { CAR_CATALOG } from '../world/carassets.js';
-import { PROTOTYPE } from '../world/carslot.js';
 import { AID_PRESETS, aidsPreset } from '../sim/aids.js';
 import { LAST_LIGHT } from '../game/season.js';
 
@@ -29,15 +28,15 @@ const WEATHER_TEXT = { rain: ' · Rain', drying: ' · Drying track', storm: ' ·
 const conditionsText = (tod, weather) => todOf(tod).light + (WEATHER_TEXT[weather] || '');
 const kickerText = (tod) => todOf(tod).kicker;
 const introSunT = (tod) => todOf(tod).intro;
-// Formula 1, then Le Mans, GT3, track cars, then the game's own prototype
+// Formula 1, then Le Mans, GT3 and track cars
 const CLASS_MENU = ['f1', 'lmh', 'gt3', 'track'];
-const MENU_CARS = [...CAR_CATALOG.toSorted((a, b) => CLASS_MENU.indexOf(a.class) - CLASS_MENU.indexOf(b.class)), PROTOTYPE];
+const MENU_CARS = CAR_CATALOG.toSorted((a, b) => CLASS_MENU.indexOf(a.class) - CLASS_MENU.indexOf(b.class));
 
 // Every persisted setting: its choices (or [min, max, step] range), default and menu copy.
 const SETTINGS_SCHEMA = {
   circuit: { label: 'Circuit', def: DEFAULT_CIRCUIT, options: CIRCUITS.map((c) => [c.id, c.shortName]), hint: '' },
   car: { label: 'Car', def: MENU_CARS[0].id, options: MENU_CARS.map((c) => [c.id, c.name]), hint: 'Select the car you’ll drive.' },
-  field: { label: 'Rivals', def: 'same', options: [['same', 'My class'], ['mixed', 'Mixed classes']], hint: 'F1 with Le Mans cars, or GT3 with Le Mans cars. The quicker class starts first.' },
+  field: { label: 'Rivals', def: 'same', options: [['same', 'My class'], ['mixed', 'Mixed classes']], hint: 'F1 with Le Mans or track cars, or GT3 with Le Mans cars. The quicker class starts first.' },
   // the start, kept per kind of field: a grid with a Formula 1 car in it (startF1), or Le Mans and GT3 cars only (startLM)
   startF1: { label: 'Start', def: 'standing', options: [['standing', 'Standing start'], ['formation', 'Formation lap'], ['rolling', 'Rolling start']], hint: 'Choose how the race begins.' },
   startLM: { label: 'Start', def: 'rolling', options: [['rolling', 'Rolling start'], ['lemans', 'Le Mans start'], ['standing', 'Standing start'], ['formation', 'Formation lap']], hint: 'Choose how the race begins.' },
@@ -62,7 +61,6 @@ const SETTINGS_SCHEMA = {
   autoFps: { label: 'Auto target', def: 60, options: [[60, '60 fps'], [90, '90 fps'], [120, '120 fps'], [0, 'Display']], hint: 'Auto quality aims for this rate and can run faster. Display follows your screen.' },
   showFps: { label: 'FPS counter', def: false, options: ONOFF, hint: 'Show frames per second and the scene resolution beneath the lap timer.' },
   renderScale: { label: 'Resolution scale', def: 1, options: [[0.5, '50%'], [0.67, '67%'], [0.75, '75%'], [0.85, '85%'], [1, '100%']], hint: 'Below 100%, the game upscales to fit your screen.' },
-  antiAlias: { label: 'Anti-aliasing', def: 'fsr', options: [['fsr', 'FSR 3.1 Native AA'], ['taa', 'TAA (legacy)']], hint: 'FSR smooths edges and sharpens fine details.' },
   motionBlur: { label: 'Motion blur', def: true, options: ONOFF, hint: 'Blur fast movement to convey speed.' },
   futureBuildings: { label: 'Future buildings', def: false, options: ONOFF, hint: 'Add stands and a hotel that Spa and Le Mans plan to build.' },
   boardLights: { label: 'LED boards', def: true, options: ONOFF, hint: 'Illuminate advertising boards at the track.' },
@@ -91,8 +89,9 @@ function el(tag, cls, text) {
   if (text != null) n.textContent = text;
   return n;
 }
+// a figure under its caption; small: a word after it
 function addStat(parent, label, value, cls, small) {
-  const d = el('div'), b = el('b', cls || '', value);
+  const d = el('div', 'ag-stat'), b = el('b', cls || '', value);
   if (small) b.append(el('small', '', small));
   d.append(el('span', 'ag-cap', label), b);
   parent.append(d);
@@ -119,6 +118,15 @@ function fmtGap(g, digits) {
   const a = +Math.abs(g).toFixed(digits), sign = g < 0 ? MINUS : '+';      // (rounded first: 59.9996 is +1:00.0)
   if (a >= 60) return sign + ((a / 60) | 0) + ':' + two(Math.floor(a % 60)) + '.' + Math.floor((a * 10) % 10);
   return sign + a.toFixed(digits);
+}
+// the lap just finished stays up for a moment (s) before the new one's clock, on the HUD as on the steering wheel
+const LAP_SHOWN = 4;
+const lapHeld = (s) => s.lastLap > 0 && (s.phase === 'finished' || (s.phase === 'racing' && s.lapTime < LAP_SHOWN));
+// The lamp of a driving aid, asked every frame, for an aid cuts in for less than a tick. It stays lit 250 ms after, so that
+// it does not flicker.
+function heldLamp() {
+  let at = -Infinity;
+  return (on, now) => { if (on) at = now; return now - at < 250; };
 }
 function ordinal(n) {
   const v = n % 100;
@@ -179,16 +187,16 @@ function validSetting(key, v) {
   return sc.options.some((o) => o[0] === v) ? v : sc.def;
 }
 function loadSettings() {
-  const saved = loadJSON(STORE_KEY), out = {};
-  if (saved && typeof saved === 'object' && saved.circuit === 'sauvenay') saved.circuit = 'sarthe'; // circuit id before the rename
+  const saved = Object(loadJSON(STORE_KEY)), out = {};
+  if (saved.circuit === 'sauvenay') saved.circuit = 'sarthe';              // (its id before the rename)
   // (the start was one on/off setting that only Formula 1 fields followed)
-  if (saved && typeof saved === 'object' && saved.skipFormationLap === false && !('startF1' in saved)) saved.startF1 = 'formation';
-  for (const k in SETTINGS_SCHEMA) out[k] = validSetting(k, saved && typeof saved === 'object' ? saved[k] : undefined);
+  if (saved.skipFormationLap === false && !('startF1' in saved)) saved.startF1 = 'formation';
+  for (const k in SETTINGS_SCHEMA) out[k] = validSetting(k, saved[k]);
   // settings saved before the aids preset existed adopt the default preset; a named preset always sets its four levels
-  if (!saved || typeof saved !== 'object' || !('aids' in saved)) out.aids = SETTINGS_SCHEMA.aids.def;
+  if (!('aids' in saved)) out.aids = SETTINGS_SCHEMA.aids.def;
   if (AID_PRESETS[out.aids]) Object.assign(out, AID_PRESETS[out.aids]); else out.aids = aidsPreset(out);
   return out;
 }
 const saveSettings = (s) => { saveJSON(STORE_KEY, s); };      // (storage unavailable: settings last for the session)
 
-export { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, raceLength, minutesText, lengthText, carsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, gearText, el, addStat, UNITS, km3, kmRound, fmtLap, fmtRun, fmtClock, fmtGap, ordinal, resultsView, jumpStartText, validSetting, loadSettings, saveSettings };
+export { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, raceLength, minutesText, lengthText, carsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, gearText, el, addStat, UNITS, km3, kmRound, fmtLap, fmtRun, fmtClock, fmtGap, lapHeld, heldLamp, ordinal, resultsView, jumpStartText, validSetting, loadSettings, saveSettings };

@@ -1,121 +1,16 @@
-// Post chain: temporal anti-aliasing (FSR 3.1 / legacy TAA), motion blur, the title camera's focus, pre-bloom curved-glass & visor/lens
+// Post chain: temporal anti-aliasing (FSR 3.1), motion blur, pre-bloom curved-glass & visor/lens
 // water compositing, then the iris, six-scale bloom and film response from cameraResponse.js.
 import { gpu, texture, fullscreenPipeline, bindGroup, drawFullscreen, sampler, shader, computePipeline, uniformBuffer, storageBuffer } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY, wgslCatmull5, WGSL_TEMPORAL, WGSL_EXPO_STATE, WGSL_SHOWN_EXPO, WGSL_BRDF, HDR_FORMAT } from './common.js';
-import { METER_CS, BLOOM_LEVELS, BLOOM_FS, GLARE_FS, FINAL_FS } from './cameraResponse.js';
+import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY, WGSL_BRDF, HDR_FORMAT } from './common.js';
+import { DAYLIGHT, METER_CS, BLOOM_LEVELS, BLOOM_FS, GLARE_FS, FINAL_FS } from './cameraResponse.js';
 import { Windscreen, LensWater, WGSL_GLASS, WGSL_BEADS, LENS_TX, LENS_TY, LENS_MAX_TILE, LENS_TW, LENS_TH } from './windscreen.js';
 import { Fsr3 } from './fsr3.js';
-import { LensFocus } from './focus.js';
 import { LocalExposure } from './localexposure.js';
 import { Heat } from './heat.js';
 
 const VEL_FORMAT = 'rg16float';
 const CLEAR_BLACK = [0, 0, 0, 1];
 const CLEAR_ZERO = [0, 0, 0, 0];
-
-const TAA_FS = /* wgsl */`
-${WGSL_VIEW}
-${WGSL_COMMON}
-@group(0) @binding(0) var<uniform> view: View;
-@group(0) @binding(1) var curTex: texture_2d<f32>;
-@group(0) @binding(2) var histTex: texture_2d<f32>;
-@group(0) @binding(3) var velTex: texture_2d<f32>;
-@group(0) @binding(4) var depthTex: texture_depth_2d;
-@group(0) @binding(5) var lin: sampler;
-${WGSL_VIEW_RAY}
-${WGSL_TEMPORAL}
-${WGSL_EXPO_STATE}
-@group(0) @binding(7) var<storage, read> expo: ExpoState;
-${WGSL_SHOWN_EXPO}
-fn histTap(uv: vec2f) -> vec3f { return tm(baseOf(textureSampleLevel(histTex, lin, uv, 0.0).rgb * view.preExp.z)); }
-fn tm(c: vec3f) -> vec3f { let e = c * shownExposure(); return e / (1.0 + luma(e)); }
-fn itm(c: vec3f) -> vec3f {
-  let e = max(c, vec3f(0.0));
-  return e / max(1.0 - min(luma(e), 0.995), 5e-3) / shownExposure();
-}
-const TAA_KNEE = 199.0;
-fn baseOf(c: vec3f) -> vec3f { return c * min(1.0, TAA_KNEE / max(luma(c) * shownExposure(), 1e-9)); }
-${wgslCatmull5('histCatmull', 'vec3f', (uv) => `histTap(${uv})`)}
-struct TaaOut { @location(0) color: vec4f, @location(1) vel: vec4f }
-@group(0) @binding(6) var velPrev: texture_2d<f32>;
-@fragment fn fs_main(in: FsOut) -> TaaOut {
-  let osize = view.outSize.xy;
-  let rsize = view.size.xy;
-  let maxP = vec2i(rsize) - 1;
-  let k = min(osize.x * view.size.z, 2.0);
-  let kc = 0.5 + 0.5 * k;
-  let jpx = vec2f(view.jitter.x * 0.5 * rsize.x, -view.jitter.y * 0.5 * rsize.y);
-  let rp = in.uv * rsize;
-  let q0 = vec2i(floor(rp));
-  var m1 = vec3f(0.0); var m2 = vec3f(0.0);
-  var nmin = vec3f(1e9); var nmax = vec3f(-1e9);
-  var cf = vec3f(0.0); var wf = 0.0; var wmax = 0.0;
-  var xf = vec3f(0.0); var xmax = vec3f(0.0);
-  var best = -1.0; var bestP = clamp(q0, vec2i(0), maxP);
-  var vlo = vec2f(1e9); var vhi = vec2f(-1e9);
-  for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
-    let qq = q0 + vec2i(x, y);
-    let q = clamp(qq, vec2i(0), maxP);
-    let cl = hdr3(textureLoad(curTex, q, 0).rgb);
-    let cb = baseOf(cl);
-    let c = RGBToYCoCg(tm(cb));
-    m1 += c; m2 += c * c; nmin = min(nmin, c); nmax = max(nmax, c);
-    let d = vec2f(qq) + 0.5 - jpx - rp;
-    let w = exp(-2.29 * dot(d, d) * kc * kc);
-    cf += c * w; wf += w; wmax = max(wmax, exp(-2.29 * dot(d, d) * k * k));
-    xf += (cl - cb) * w; xmax = max(xmax, cl - cb);
-    let dz = textureLoad(depthTex, q, 0);
-    if (dz > best) { best = dz; bestP = q; }
-    let vq = textureLoad(velTex, q, 0).xy;
-    vlo = min(vlo, vq); vhi = max(vhi, vq);
-  } }
-  let cur = cf / max(wf, 1e-6);
-  var vel = textureLoad(velTex, bestP, 0).xy;
-  if (best <= 0.0) {
-    let dir = viewRayUV(in.uv, vec2f(0.0));
-    let pc = view.prevViewProjNJ * vec4f(dir, 0.0);
-    let pu = ndcToUv(pc.xy / max(pc.w, 1e-4));
-    vel = in.uv - pu;
-  }
-  vel = finite4(vec4f(vel, 0.0, 0.0), vec4f(0.0)).xy;
-  let prevUV = in.uv - vel;
-  let speed = length(vel * osize);
-  let speedN = speed * dtScale60();
-  let edge = sat((length((vhi - vlo) * osize) - 1.5) / 6.0);
-  let hs = finite4(textureSampleLevel(histTex, lin, prevUV, 0.0), vec4f(0.0));
-  var hist = RGBToYCoCg(histCatmull(prevUV, osize));
-  let pp = clamp(vec2i(prevUV * osize), vec2i(0), vec2i(osize) - 1);
-  let vp = textureLoad(velPrev, pp, 0).xy * prevDtScale();
-  let dvel = length((vp - vel) * osize);
-  let rel = dvel / max(max(speed, length(vp * osize)), 1.0);
-  let disocc = sat((dvel - 1.0) / 2.0) * sat((rel - 0.45) / 0.25);
-  let mean = m1 / 9.0;
-  let sigma = sqrt(max(m2 / 9.0 - mean * mean, vec3f(0.0)));
-  let gamma = mix(1.25, 0.78, sat(speedN / 4.0)) * mix(1.0, 0.80, edge);
-  let mv = max(sat(speedN / 2.0), edge);
-  let lo = mix(mean - gamma * sigma, max(nmin, mean - gamma * sigma), mv);
-  let hi = mix(mean + gamma * sigma, min(nmax, mean + gamma * sigma), mv);
-  let ctr = 0.5 * (hi + lo); let ext = 0.5 * abs(hi - lo) + 1e-5;
-  let dv = hist - ctr;
-  let units = abs(dv / ext);
-  let mu = max(units.x, max(units.y, units.z));
-  if (mu > 1.0) { hist = ctr + dv / mu; }
-  // Rapidly reset history on strong lighting-change / disocclusion divergence (clears moving-car/wiper trails in 1-2 frames)
-  let cap = mix(10.0, 4.0, sat(speedN / 20.0)) * mix(1.0, 0.60, edge);
-  var H = finite4(vec4f(min(hs.a, cap) * (1.0 - disocc) * mix(1.0, 0.15, sat((mu - 1.0) * 1.5))), vec4f(0.0)).x;
-  if (prevUV.x < 0.0 || prevUV.x > 1.0 || prevUV.y < 0.0 || prevUV.y > 1.0 || view.misc2.z > 0.5) { H = 0.0; }
-  let wc = max(wmax, 0.03);
-  let alpha = wc / (H + wc);
-  let outc = YCoCgToRGB(mix(hist, cur, alpha));
-  let hl = hs.rgb * view.preExp.z;
-  let xp = hl - baseOf(hl);
-  let xh = min(xp, max(2.0 * xmax, 0.75 * (1.0 - disocc) * (1.0 - sat(speedN / 20.0)) * xp));
-  let xo = mix(xh, xf / max(wf, 1e-6), alpha);
-  var o: TaaOut;
-  o.color = vec4f(hdr3(itm(max(outc, vec3f(0.0))) + max(xo, vec3f(0.0))), H + wc);
-  o.vel = vec4f(vel, 0.0, 0.0);
-  return o;
-}`;
 
 // ---- motion blur: per-pixel reconstruction filter ---------------------------------------------------------------
 const WGSL_MBU = /* wgsl */`
@@ -218,6 +113,11 @@ ${WGSL_VIEW_RAY}
 // the angle the wheel turns through while the shutter is open.
 struct Wheels { count: vec4f, w: array<vec4f, ${MAX_SPUN * 2}> }
 @group(0) @binding(8) var<uniform> wheels: Wheels;
+// h: the height of a point over the wheel's face, r2: its distance from the axis, squared. On the wheel itself, that is neither
+// the bodywork before it nor the road at its foot; and outside the rim only on the wall, for the tread and its shoulders run straight.
+fn onFace(h: f32, r2: f32, R: f32) -> bool {
+  return h < 0.012 && r2 < R * R && h > select(-0.45, -0.03, r2 > 0.52 * R * R);
+}
 // A motion vector is a straight line, and a wheel at speed turns through a quarter of a turn in one exposure: its picture is
 // drawn out round its own axis instead. a: how much of that this pixel takes (0 off the wheels).
 fn spun(uv: vec2f, z: f32, noise: f32) -> vec4f {
@@ -226,8 +126,7 @@ fn spun(uv: vec2f, z: f32, noise: f32) -> vec4f {
     let c = wheels.w[2 * i]; let axis = wheels.w[2 * i + 1];
     let facing = dot(ray, axis.xyz);
     let own = ray * z - c.xyz; let h = dot(own, axis.xyz);
-    // (on the wheel itself: neither the bodywork before it nor the road at its foot, nor the tread, which runs straight)
-    if (abs(facing) < 0.05 || h > 0.012 || h < -0.45 || dot(own, own) - h * h > c.w * c.w) { continue; }
+    if (abs(facing) < 0.05 || !onFace(h, dot(own, own) - h * h, c.w)) { continue; }
     let d = ray * (dot(c.xyz, axis.xyz) / facing) - c.xyz; let side = cross(axis.xyz, d);
     let arc = length(d) * axis.w / (z * view.misc.y) * 0.5 * view.outSize.y;         // (px)
     let taps = clamp(i32(arc * 0.4), 8, 48);
@@ -237,8 +136,8 @@ fn spun(uv: vec2f, z: f32, noise: f32) -> vec4f {
       let q = c.xyz + d * cos(a) + side * sin(a);
       let at = ndcToUv(vec2f(dot(q, view.camRight.xyz) / view.misc.x, dot(q, view.camUp.xyz) / view.misc.y) / dot(q, view.camFwd.xyz));
       let zq = linZ(clamp(vec2i(at * view.outSize.xy), vec2i(0), vec2i(view.outSize.xy) - 1));
-      let hq = dot(viewRayUV(at, vec2f(0.0)) * zq - c.xyz, axis.xyz);
-      if (hq > 0.012 || hq < -0.45) { continue; }
+      let oq = viewRayUV(at, vec2f(0.0)) * zq - c.xyz; let hq = dot(oq, axis.xyz);
+      if (!onFace(hq, dot(oq, oq) - hq * hq, c.w)) { continue; }
       let s = textureSampleLevel(src, lin, at, 0.0).rgb;
       let w = 1.0 / (1.0 + 8.0 * luma(s));                      // (white is 1/8: a glint a pixel wide would leave its dots)
       sum += s * w; ws += w;
@@ -256,21 +155,24 @@ fn reflMoving(p: vec2i) -> f32 {
   return textureLoad(motionMask, r, 0).g;
 }
 // How far a car shades the ground at an output uv (lighting.js gCarShade; the lit frame is jittered, the resolved one is
-// not): the four texels about it, and their spread from the shade of the pixel being streaked.
+// not).
 fn shadeUV(uv: vec2f) -> vec2f { return uv + view.jitter.xy * vec2f(0.5, -0.5); }
 fn carShade(uv: vec2f) -> f32 {
   if (mb.hasMask < 0.5) { return 0.0; }
   return textureSampleLevel(motionMask, lin, shadeUV(uv), 0.0).b;
 }
 // A car's shadow stands still under the car while the ground streams through it, so a pixel is streaked with ground in
-// the same shade as itself: the shadow keeps its outline, and on either side of it the asphalt still runs. Ground as
-// bright as the pixel serves too: where a tree shades both, the car's outline does not show.
+// the same shade as itself: the shadow keeps its outline, and on either side of it the asphalt still runs. A pixel of the
+// penumbra is part lit ground, part shaded, and takes of both by those shares (held to its own shade alone it found next
+// to nothing alike, and a line of ground stood unstreaked along the shadow's edge). Ground as bright as the pixel serves
+// too: where a tree shades both, the car's outline does not show.
 fn sameShade(uv: vec2f, shade: f32, c: vec3f, c0: vec3f) -> f32 {
   if (mb.hasMask < 0.5) { return 1.0; }
-  let d = abs(textureGather(2, motionMask, lin, shadeUV(uv)) - shade);
+  let d = textureGather(2, motionMask, lin, shadeUV(uv));
+  let dark = min(min(d.x, d.y), min(d.z, d.w)); let bright = 1.0 - max(max(d.x, d.y), max(d.z, d.w));
   let l = luma(c); let l0 = luma(c0);
   let alike = 1.0 - smoothstep(0.12, 0.3, abs(l - l0) / max(max(l, l0), 1e-6));
-  return max(1.0 - smoothstep(0.06, 0.2, max(max(d.x, d.y), max(d.z, d.w))), alike);
+  return max(mix(bright * bright, dark * dark, shade), alike);
 }
 // A pixel on the outline of something nearer that hardly moves (the car ahead of the camera) is part that thing and part
 // the ground rushing past, mixed by the anti-aliasing. Streaking it as ground alone threw the mix away and left the
@@ -376,7 +278,7 @@ fn motionTap(q: vec2f, maxP: vec2i, s: vec2f, mX: f32, zX: f32, lenX: f32, dvDir
   return vec4f(mix(c0, streak, sat(lenN - 0.5)), 1.0);
 }`;
 
-// ---- visor (SF-26) and chase-cam lens water: reduced-resolution drops with analytical bokeh ---------------------
+// ---- visor (SF-26) and on-board lens water: reduced-resolution drops with analytical bokeh ---------------------
 const DROPS_FS = /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COMMON}
@@ -410,7 +312,7 @@ ${WGSL_BEADS}
   let tid = ty * LENS_TX + tx;
   let beads = beadsAt(uvG, tid, LENS_MAX_TILE, blur, vec2f(0.0), vec3f(1.0, 1.0, 0.0), true);
 
-  // Delicate translucent rivulet trails (crisp sleek streams on SF-26 visor, subtle on chase lens)
+  // Delicate translucent rivulet trails (crisp sleek streams on SF-26 visor, subtle on a camera lens)
   let tStep = vec2f(1.0 / ${LENS_TW}.0, 1.0 / ${LENS_TH}.0);
   let trC = textureSampleLevel(trailTex, lin, uvG, 0.0).r;
   let trailMask = smoothstep(0.012, 0.55, trC) * 0.34;
@@ -489,16 +391,6 @@ const WATER_COMP_FS = /* wgsl */`
 @fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
   return textureSampleLevel(waterTex, lin, in.uv, 0.0);
 }`;
-// Combined scene + water copy-composite used ONLY when TAA is active and motion blur is off (keeps TAA history clean)
-const WATER_COPY_COMP_FS = /* wgsl */`
-@group(0) @binding(0) var sceneTex: texture_2d<f32>;
-@group(0) @binding(1) var waterTex: texture_2d<f32>;
-@group(0) @binding(2) var lin: sampler;
-@fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
-  let c = textureLoad(sceneTex, vec2i(in.pos.xy), 0).rgb;
-  let w = textureSampleLevel(waterTex, lin, in.uv, 0.0);
-  return vec4f(c * (1.0 - w.a) + w.rgb, 1.0);
-}`;
 
 // Scene downsample for water refraction (plain energy-preserving mean)
 const WATER_DOWN_FS = /* wgsl */`
@@ -527,30 +419,24 @@ class Post {
     this.lightUbo = lights.ubo;
     const hdr = [{ format: HDR_FORMAT }];
     const premulBlend = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } };
-    [this.pTaa, this.pTileX, this.pTileY, this.pNbr, this.pMotion, this.pDown, this.pGlare, this.pFinal, this.pWaterComp, this.pWaterCopyComp] = await Promise.all([
-      fullscreenPipeline('taa', TAA_FS, [{ format: HDR_FORMAT }, { format: VEL_FORMAT }]),
+    [this.pTileX, this.pTileY, this.pNbr, this.pMotion, this.pDown, this.pGlare, this.pFinal, this.pWaterComp] = await Promise.all([
       fullscreenPipeline('mb-tilex', MB_TILE_X, hdr), fullscreenPipeline('mb-tiley', MB_TILE_Y, hdr), fullscreenPipeline('mb-neighbour', MB_NEIGHBOUR, hdr),
       fullscreenPipeline('motionblur', MB_GATHER, hdr),
       fullscreenPipeline('bloom-down', BLOOM_FS, hdr),
       fullscreenPipeline('aperture', GLARE_FS, hdr),
       fullscreenPipeline('final', FINAL_FS(false), [{ format: gpu.format }]),
       fullscreenPipeline('water-comp', WATER_COMP_FS, [{ format: HDR_FORMAT, blend: premulBlend }]),
-      fullscreenPipeline('water-copy-comp', WATER_COPY_COMP_FS, hdr),
     ]);
     this.glass = new Windscreen();
     this.lensWater = new LensWater();
     this.fsr = new Fsr3();
-    this.focus = new LensFocus();
     this.tone = new LocalExposure();
-    this.aa = 'fsr';
-    this._aaAlloc = null;
     [this.pDrops, this.pWDown] = await Promise.all([
       fullscreenPipeline('lens-drops', DROPS_FS, [{ format: 'rgba16float' }]),
       fullscreenPipeline('water-down', WATER_DOWN_FS, [{ format: HDR_FORMAT }]),
       this.glass.init(),
       this.lensWater.init(),
       this.fsr.init(),
-      this.focus.init(),
       this.tone.init(),
     ]);
     const d = gpu.device;
@@ -566,7 +452,6 @@ class Post {
     this.hdrOut = false; this.hdrNote = ''; this.peak = 1;
     this.whiteout = 0;          // the picture overexposed, 0 .. 1 (all light): the way out of the garage and into the race
     this.pFinalSDR = this.pFinal;
-    this.sharpen = 0.95;
     this.prmBufs = [];
     for (let i = 0; i < BLOOM_LEVELS; i++) this.prmBufs.push(uniformBuffer('bloom-prm', 16));
     this.mbUbo = uniformBuffer('mb-u', 16);
@@ -584,33 +469,24 @@ class Post {
   }
 
   resize(w, h, viewUbo, hdrView, velView, depthView, rw = w, rh = h, maskView = null) {
-    this._resizeArgs = [w, h, viewUbo, hdrView, velView, depthView, rw, rh, maskView];
     this._depthView = depthView;
     // Auto adjusts the scene independently of the canvas. Motion,
     // bloom, lens and windscreen targets still cover the same pixels.
     // Only bind groups reading a scene texture must follow that change.
-    if (this._aaAlloc !== this.aa || this._viewUbo !== viewUbo || this.outW !== w || this.outH !== h ||
+    if (this._viewUbo !== viewUbo || this.outW !== w || this.outH !== h ||
         this._mbData[2] !== (maskView ? 1 : 0)) {
       this._resizeOutput(w, h, viewUbo, depthView, maskView);
     }
     const lin = sampler('linear');
-    if (this.aa === 'fsr') {
-      this.gTaa = null;
-      this.fsr.resize(rw, rh, w, h, { viewUbo, color: hdrView, velocity: velView, depth: depthView, masks: maskView, expoBuf: this.expoBuf, out: this.histViews, vel: this.velHistViews });
-    } else {
-      this.gTaa = [0, 1].map((i) => bindGroup(this.pTaa, 0, [viewUbo, hdrView, this.histViews[1 - i], velView, depthView, lin, this.velHistViews[1 - i], this.expoBuf]));
-    }
-
-    this.focus.bind(w, h, viewUbo, this.srcViews, depthView);
+    this.fsr.resize(rw, rh, w, h, { viewUbo, color: hdrView, velocity: velView, depth: depthView, masks: maskView, expoBuf: this.expoBuf, out: this.srcViews[0], vel: this.velHistViews });
     const mask = maskView || this._dummyMaskView;
     this.gTileX = [0, 1].map((i) => bindGroup(this.pTileX, 0, [viewUbo, this.mbUbo, this.velHistViews[i], mask]));
-    this.gMotion = [0, 1].map((i) => bindGroup(this.pMotion, 0, [viewUbo, this.mbUbo, this.histViews[i], this.velHistViews[i], depthView, this.nbrView, lin, mask, this.wheelUbo]));
+    this.gMotion = [0, 1].map((i) => bindGroup(this.pMotion, 0, [viewUbo, this.mbUbo, this.srcViews[0], this.velHistViews[i], depthView, this.nbrView, lin, mask, this.wheelUbo]));
     this.gMeter = this.srcViews.map((v) => bindGroup(this.pMeter, 0, [viewUbo, v, lin, this.expoBuf, depthView, this.lightUbo, this.expoU]));
     this._bindFinal();
   }
 
   _resizeOutput(w, h, viewUbo, depthView, maskView) {
-    this._aaAlloc = this.aa;
     const d = gpu.device, lin = sampler('linear');
     this.outW = w; this.outH = h;
     this.lensWater.aspect = w / Math.max(h, 1);
@@ -618,27 +494,10 @@ class Post {
     this.textures = [];
     const mk = (label, ww, hh, format = HDR_FORMAT) => { const t = texture(label, format, ww, hh); this.textures.push(t); return t; };
 
-    // FSR keeps its own history, so it needs one resolved output target; the legacy TAA ping-pongs two
-    if (this.aa === 'fsr') {
-      const t0 = mk('taa0', w, h);
-      const v0 = t0.createView();
-      this.hist = [t0];
-      this.histViews = [v0, v0];
-    } else {
-      this.fsr.destroy?.();
-      this.hist = [mk('taa0', w, h), mk('taa1', w, h)];
-      this.histViews = this.hist.map((t) => t.createView());
-    }
-    // the velocity history (taavel0/1) is kept while the display size is the same (an anti-aliasing switch), so the
-    // bind groups of ssr.js and gi.js never point at destroyed textures
-    if (!this.velHist || this._velW !== w || this._velH !== h) {
-      if (this.velHist) for (const t of this.velHist) t.destroy();
-      this.velHist = [texture('taavel0', VEL_FORMAT, w, h), texture('taavel1', VEL_FORMAT, w, h)];
-      this.velHistViews = this.velHist.map((t) => t.createView());
-      this._velW = w; this._velH = h;
-    }
-    this.mb = mk('motion', w, h); this.mbView = this.mb.createView();
-    this.srcViews = [this.histViews[0], this.histViews[1], this.mbView];
+    // the motion of the last two resolved frames (ssr.js and gi.js bind it too)
+    this.velHistViews = [0, 1].map((i) => mk('velocity' + i, w, h, VEL_FORMAT).createView());
+    // the picture as FSR resolves it, and with the motion blur
+    this.srcViews = ['resolved', 'motion'].map((label) => mk(label, w, h).createView());
 
     // (the longest streak, either way: the road beside a car at 300 km/h asks for some 12 px of 1080)
     const K = Math.max(8, Math.round(24 * h / 1080));
@@ -679,8 +538,6 @@ class Post {
     this._dropsSky = null;
     this._gCompGlass = bindGroup(this.pWaterComp, 0, [this.glass.view, lin], 'water-comp-glass');
     this._gCompDrops = bindGroup(this.pWaterComp, 0, [this.dropsView, lin], 'water-comp-drops');
-    this._gCopyCompGlass = this.histViews.map((v) => bindGroup(this.pWaterCopyComp, 0, [v, this.glass.view, lin], 'water-copy-glass'));
-    this._gCopyCompDrops = this.histViews.map((v) => bindGroup(this.pWaterCopyComp, 0, [v, this.dropsView, lin], 'water-copy-drops'));
 
     this.gTileY = bindGroup(this.pTileY, 0, [this.mbUbo, this.tileXView]);
     this.gNbr = bindGroup(this.pNbr, 0, [this.tileView]);
@@ -793,9 +650,8 @@ class Post {
     const pu = this._postU, eu = this._expoU;
     this.peak = this.hdrOut ? this.hdrPeak() : 1;
     pu[0] = this.peak; pu[1] = this.hdrOut ? this.hdrPaperOut() : 1;
-    // RCAS already sharpens FSR. The native detail pass is for legacy TAA.
-    pu[2] = this.aa === 'fsr' ? 0 : this.sharpen; pu[3] = this.lens ? 1 : 0;
-    pu[4] = this.whiteout;
+    pu[2] = this.whiteout; pu[3] = this.lens ? 1 : 0;
+    pu.set(this.fixed ? [1, 1, 1] : DAYLIGHT, 4);        // (the garage's camera is set for its own lamps)
     q.writeBuffer(this.postU, 0, pu);
     eu[0] = 2.38 + 5.42 * Math.min(1, Math.max(0, (sunY + 0.12) / 0.2)); eu[1] = Math.min(dt, 0.25); eu[2] = cockpit ? 1 : 0; eu[3] = this.fixed ? 1 : 0;
     q.writeBuffer(this.expoU, 0, eu);
@@ -817,23 +673,18 @@ class Post {
     const cur = this.flip; this.flip = 1 - this.flip;
     const pass = (pipe, view, group, clear = CLEAR_BLACK) => drawFullscreen(enc, pipe, [view], [group], pipe.label, clear);
 
-    if (this.aa === 'fsr') this.fsr.run(enc, cur);
-    else drawFullscreen(enc, this.pTaa, [this.histViews[cur], this.velHistViews[cur]], [this.gTaa[cur]], 'taa', CLEAR_BLACK);
-
-    let src = this.aa === 'fsr' ? 0 : cur;
+    this.fsr.run(enc, cur);
+    let src = 0;
     if (this.motionBlur && !reset && this.gMotion) {
       pass(this.pTileX, this.tileXView, this.gTileX[cur]);
       pass(this.pTileY, this.tileView, this.gTileY);
       pass(this.pNbr, this.nbrView, this.gNbr);
-      pass(this.pMotion, this.mbView, this.gMotion[cur]);
-      src = 2;
+      pass(this.pMotion, this.srcViews[1], this.gMotion[cur]);
+      src = 1;
     }
 
-    // (blended in place, so never over the legacy resolver's history)
-    if (this.lens && (src === 2 || this.aa === 'fsr')) this.focus.run(enc, src);
-
     // falling rain, over the upscaled image (rain.js drawPost: a history would average its streaks away)
-    if (this.aa === 'fsr' && this.onAfterAA) this.onAfterAA(enc, this.srcViews[src]);
+    if (this.onAfterAA) this.onAfterAA(enc, this.srcViews[src]);
 
     // windscreen and visor/lens water: simulated, drawn and composited before bloom and chromatic aberration, so
     // their glints bloom
@@ -842,27 +693,14 @@ class Post {
     if (doLens || doGlass) {
       pass(this.pWDown, this.wAView, this.gWDownA[src], null);
       pass(this.pWDown, this.wCView, this.gWDownC, null);
-      const canBlendInPlace = src === 2 || this.aa === 'fsr';
       if (doLens) {
         this._ensureDropsGroups();
         if (this._gDrops && this.lensWater.run(enc)) {
           pass(this.pDrops, this.dropsView, this._gDrops[src][this.lensWater.trailIndex], CLEAR_ZERO);
-          if (canBlendInPlace) {
-            drawFullscreen(enc, this.pWaterComp, [this.srcViews[src]], [this._gCompDrops], 'water-comp-drops', null);
-          } else {
-            drawFullscreen(enc, this.pWaterCopyComp, [this.mbView], [this._gCopyCompDrops[src]], 'water-copy-drops', null);
-            src = 2;
-          }
+          drawFullscreen(enc, this.pWaterComp, [this.srcViews[src]], [this._gCompDrops], 'water-comp-drops', null);
         }
       }
-      if (doGlass && this.glass.run(enc, src)) {
-        if (canBlendInPlace || src === 2) {
-          drawFullscreen(enc, this.pWaterComp, [this.srcViews[src]], [this._gCompGlass], 'water-comp-glass', null);
-        } else {
-          drawFullscreen(enc, this.pWaterCopyComp, [this.mbView], [this._gCopyCompGlass[src]], 'water-copy-glass', null);
-          src = 2;
-        }
-      }
+      if (doGlass && this.glass.run(enc, src)) drawFullscreen(enc, this.pWaterComp, [this.srcViews[src]], [this._gCompGlass], 'water-comp-glass', null);
     }
 
     // Measure the resolved linear scene before the lens scatters the highlights.

@@ -1,7 +1,8 @@
 // The Arête GT3, the house car of Alpenglow Works: a mid-engined V8 for the GT3 class, drawn and shaped in its own wind tunnel for
 // this game (docs/ARETE.md). Its meshes, moving parts, dimensions and viewpoints, as a CarModel (carslot.js).
+import { ARETE_META } from './coded.js';
 import { CarMesh, vAdd } from './rb17/cad.js';
-import { AERO, STANCE, addDiffuser, addDivePlanes, addFloor, addWing } from './arete/aero.js';
+import { STANCE, addDiffuser, addDivePlanes, addFloor, addWing } from './arete/aero.js';
 import { addBody, bodyHeight, skinWidth } from './arete/body.js';
 import { addCabin } from './arete/cabin.js';
 import { MIRROR, addFittings } from './arete/fittings.js';
@@ -12,21 +13,6 @@ import { STATION } from './arete/seat.js';
 import { HEADLAMP, addShell } from './arete/shell.js';
 import { addBrakes, addWheelHouses, buildWheel } from './arete/wheels.js';
 import { partPanes } from './glass.js';
-
-const ARETE_META = {
-  id: 'alpenglow_arete_gt3',
-  name: 'Alpenglow Arête GT3',
-  shortName: 'Arête GT3',
-  class: 'gt3',
-  primary: '#d8d3c8',
-  accent: '#d2452a',
-  pattern: 0,
-  livery: { regions: true, colors: [[.045, .05, .06], [.87, .86, .83], [.055, .075, .15], [.95, .27, .13]] },
-  dims: {
-    useForPhysics: true, wheelbase: PKG.wheelbase, trackF: 2 * PKG.halfTrackF, trackR: 2 * PKG.halfTrackR, wheelRadius: PKG.tyreF.radius, wheelRadiusR: PKG.tyreR.radius,
-    length: AERO.wing.s + AERO.wing.chord - AERO.splitter.front, width: 2.22, bodyworkWidth: 2.05, height: AERO.wing.h + .120,
-  },
-};
 
 // The body is drawn level and stands on its wheels a little nose down, by STANCE at the two axles.
 const settle = s => STANCE[0] + (STANCE[1] - STANCE[0]) * (s - PKG.sFront) / PKG.wheelbase;
@@ -86,7 +72,7 @@ function buildAreteCar() {
       tcamPitch: -.12,
       driverEye: lowered([-.36, .892, -.166]),
       cockpitPitch: -.07,
-      cockpitFov: 74,
+      cockpitFov: 60,
       wheelDisplay: { ...display, centre: lowered(display.centre) },
       shiftLights,
       shiftLamps: 15,
@@ -94,4 +80,4 @@ function buildAreteCar() {
   };
 }
 
-export { ARETE_META, buildAreteCar };
+export { buildAreteCar };

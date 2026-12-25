@@ -8,7 +8,7 @@ import { sampleKeys } from './rigmath.js';
 
 function cabinTravel(stage, t) {
   if (stage === 'drive' || stage === 'away') return 1;
-  if (stage === 'enter') return Math.max(-1, -0.16 + (t - 1) * 3);
+  if (stage === 'enter') return Math.max(-1, -0.16 + (t - 1) * 3.65);
   if (stage === 'fire') return t < 0.18 ? -0.16 * (1 - t / 0.18) : smoothstep(0.30, 0.78, t);
   return -1;
 }

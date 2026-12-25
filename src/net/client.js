@@ -58,27 +58,13 @@ class StateBuffer {
   }
   _predict(out, dt) {
     if (dt <= 0) return;
-    let ax = 0, ay = 0, az = 0;
-    const span = this.span, prev = this.prev;
-    if (span > 0.004 && span < 0.15) {
-      ax = (out[VEL] - prev[VEL]) / span; ay = (out[VEL + 1] - prev[VEL + 1]) / span; az = (out[VEL + 2] - prev[VEL + 2]) / span;
-      const m = Math.hypot(ax, ay, az);
-      if (m > MAX_ACCEL) { const k = MAX_ACCEL / m; ax *= k; ay *= k; az *= k; }
-    }
-    const dt2 = 0.5 * dt * dt;
-    out[POS] += out[VEL] * dt + ax * dt2; out[VEL] += ax * dt;
-    out[POS + 1] += out[VEL + 1] * dt + ay * dt2; out[VEL + 1] += ay * dt;
-    out[POS + 2] += out[VEL + 2] * dt + az * dt2; out[VEL + 2] += az * dt;
+    // the acceleration between the last two states, and the body's turn rates, both held
+    const { span, prev } = this, a = [0, 1, 2].map((i) => (span > 0.004 && span < 0.15 ? (out[VEL + i] - prev[VEL + i]) / span : 0)), k = Math.min(1, MAX_ACCEL / (Math.hypot(...a) || 1));
+    for (let i = 0; i < 3; i++) { out[POS + i] += (out[VEL + i] + a[i] * k * dt / 2) * dt; out[VEL + i] += a[i] * k * dt; }
     out[S] += Math.hypot(out[VEL], out[VEL + 2]) * dt;
-    const bx = out[ANG], by = out[ANG + 1], bz = out[ANG + 2], steps = Math.ceil(dt / 0.01), h = dt / steps * 0.5;
-    let x = out[Q0], y = out[Q0 + 1], z = out[Q0 + 2], w = out[Q0 + 3];
-    for (let s = 0; s < steps; s++) {
-      const nx = x + h * (w * bx + y * bz - z * by), ny = y + h * (w * by + z * bx - x * bz);
-      const nz = z + h * (w * bz + x * by - y * bx), nw = w - h * (x * bx + y * by + z * bz);
-      const l = 1 / Math.hypot(nx, ny, nz, nw);
-      x = nx * l; y = ny * l; z = nz * l; w = nw * l;
-    }
-    out[Q0] = x; out[Q0 + 1] = y; out[Q0 + 2] = z; out[Q0 + 3] = w;
+    const [x, y, z, w] = out.subarray(Q0, Q0 + 4), turn = out.subarray(ANG, ANG + 3), rate = Math.hypot(...turn) || 1;
+    const [bx, by, bz] = turn.map((v) => v / rate * Math.sin(rate * dt / 2)), bw = Math.cos(rate * dt / 2);
+    out.set([w * bx + x * bw + y * bz - z * by, w * by + y * bw + z * bx - x * bz, w * bz + z * bw + x * by - y * bx, w * bw - x * bx - y * by - z * bz], Q0);
   }
 }
 

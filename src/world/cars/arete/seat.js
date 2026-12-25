@@ -1,5 +1,5 @@
 // The driver's place: the seat with its head restraint, the harness, the pedals and the wheel. The driver sits as in the RB17 (whose pose
-// people/rb17.js knows), moved as a whole by STATION: this file draws in the RB17's millimetres [aft, right, up] and `here` puts it in its place.
+// people/seat.js knows), moved as a whole by STATION: this file draws in the RB17's millimetres [aft, right, up] and `here` puts it in its place.
 import { ZONE as Z } from '../../carslot.js';
 import { CarMesh, clamp, lerp, linspace, pchipPts } from '../rb17/cad.js';
 import { DRIVER, addSeat } from '../rb17/seats.js';

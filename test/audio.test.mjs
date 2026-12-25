@@ -2,7 +2,12 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createAudioState, packParams } from '../src/audio/audio.js';
-import { paramLayout, createKernel } from '../src/audio/kernel.js';
+import { paramLayout, defaultParams, createKernel } from '../src/audio/kernel.js';
+import { DriveOut } from '../src/game/driveout.js';
+import { OpeningRevs } from '../src/game/openingshot.js';
+import { MENU_CARS } from '../src/ui/settings.js';
+import { Race, carParams } from '../src/sim/race.js';
+import { getTrack } from '../src/world/track/track.js';
 
 test('the kernel makes finite UI sound before its first parameters', () => {
   const L = paramLayout(), st = createAudioState();
@@ -48,4 +53,85 @@ test('a tab shown again leaves the audio paused while a circuit is being built',
   assert.equal(when(false, { ui: { screen: 'pause' } }), true);
   assert.equal(when(false, { paused: true }), true);
   assert.equal(when(false, { studio: { on: true } }), false, 'the menus are heard over the studio');
+});
+
+// ---- crackle
+const REVS = { 10: [3000, 15000], 8: [2700, 15000], 6: [1700, 8000], 80: [1900, 9000] };       // idle and most, by voice
+// Bursts a second: 2 ms envelopes of what is above 1.5 kHz that stand 2.2 times over the 120 ms round them. An engine has none, a crackle has
+function bursts(x) {
+  const c = Math.exp(-2 * Math.PI * 1500 / 48000), env = [];
+  let x1 = 0, y1 = 0, y2 = 0, e = 0;
+  x.forEach((v, i) => { const y = c * (y1 + v - x1), z = c * (y2 + y - y1); x1 = v; y1 = y; y2 = z; e += z * z; if (i % 96 === 95) { env.push(Math.sqrt(e)); e = 0; } });
+  let n = 0, last = -9;
+  for (let i = 30; i < env.length - 30; i++) if (env[i] > 2.2 * env.slice(i - 30, i + 31).sort((a, b) => a - b)[30]) { if (i - last > 4) n++; last = i; }
+  return n / (x.length / 48000);
+}
+function heard(voice, set, seconds = 2.5, make = createKernel) {        // the engine alone, from behind the car, its first half second left out
+  const L = paramLayout(), kernel = make(48000), { params } = createAudioState(), l = new Float32Array(800), r = new Float32Array(800), out = [], [idle, most] = REVS[voice];
+  Object.assign(params, { [L.RUN]: 1, [L.LIVE]: 1, [L.CYLINDERS]: voice, [L.RPM_IDLE]: idle, [L.RPM_MAX]: most, [L.THROTTLE]: 1, [L.GEAR]: 1, [L.RATIO]: 4, [L.VOL_EFFECTS]: 0, [L.VOL_AMBIENCE]: 0, [L.TURBO_SPOOL]: 1 });
+  for (let k = 0; k < seconds * 60; k++) { set(params, L, k, most); kernel.setParams(params); kernel.process(l, r, 800); if (k >= 30) out.push(...l); }
+  assert.ok(out.every(Number.isFinite));
+  return out;
+}
+
+test('traction control takes torque off without a crackle, away from the line and flat out over bumps', () => {
+  for (const voice of [10, 8, 6, 80]) {
+    const line = heard(voice, (p, L, k, most) => { p[L.RPM] = 0.6 * most; p[L.TC] = 0.28 + 0.03 * Math.sin(k); });
+    assert.equal(bursts(line), 0, `voice ${voice}, the clutch slipping on the line`);
+    // (a wheel that leaves the road and lands: the cut comes and goes several times a second)
+    const bumps = heard(voice, (p, L, k, most) => { p[L.RPM] = (0.85 + 0.03 * Math.sin(k / 3)) * most; p[L.TC] = k % 14 < 5 ? 0.5 : 0; });
+    assert.ok(bursts(bumps) <= 0.5, `voice ${voice}, over bumps: ${bursts(bumps)} bursts a second`);
+  }
+});
+
+test('the floor on the road: one knock as it comes down, and a scrape for as long as it stays', () => {
+  const L = paramLayout(), race = new Race({ track: getTrack('arvenne'), carCount: 1, playerSlot: 0, models: [{ class: 'lmh' }] }), car = race.player;
+  const step = (n, press) => { const hits = []; let events = 0; for (let k = 0; k < n; k++) { if (press) car.vel[1] = Math.min(car.vel[1], -press); race.step(1 / 60, { steer: 0, throttle: 0.5, brake: 0 }); for (const e of race.events) if (e.type === 'bottom') { events++; if (e.hit > 0) hits.push(e.hit); } race.clearEvents(); } return { events, hits }; };
+  while (race.phase !== 'racing') step(1);
+  car.reset(300, 0, 75); step(30);
+  assert.equal(car.floorPower, 0, 'clear of the road');
+  const held = step(40, 0.25);                               // (pressed down for two thirds of a second)
+  assert.ok(held.events > 8 && held.hits.length >= 1 && held.hits.length <= 4, `${held.events} events, ${held.hits.length} of them a floor coming down`);
+  assert.ok(car.floorPower > 2e4, `rubbing: ${car.floorPower.toFixed(0)} W`);
+  const state = createAudioState(), { params } = state, kernel = createKernel(48000), l = new Float32Array(800), r = new Float32Array(800), out = [];
+  packParams(state, { listener: { interior: 0, nose: 0, roof: false }, player: car, cars: [], env: { evening: 0, crowd: 0, forest: 0, wet: 0, rain: 0 } }, 1 / 60);
+  assert.ok(params[L.FLOOR] > 0.2);
+  // the scrape by itself is even: no beat at the 20 events a second
+  const only = createAudioState().params; Object.assign(only, { [L.LIVE]: 1, [L.VOL_AMBIENCE]: 0, [L.FLOOR]: 0.7 });
+  for (let k = 0; k < 240; k++) { kernel.setParams(only); kernel.process(l, r, 800); if (k >= 45) out.push(...l); }
+  const beat = new Array(10).fill(0); out.forEach((v, i) => { beat[((i / 240) | 0) % 10] += v * v; });
+  const swing = Math.sqrt(Math.max(...beat) / Math.min(...beat));
+  assert.ok(out.some((v) => Math.abs(v) > 0.02) && swing < 1.3, `it beats: ${swing.toFixed(2)}`);
+  step(60); assert.ok(car.floorPower < 1, 'up again, silent');
+});
+
+test('the parameters end where the last rival does', () => {
+  const L = paramLayout(); assert.equal(L.COUNT, L.RIVALS + L.RIVAL_STRIDE * L.RIVAL_COUNT);
+});
+
+test('the kernel runs on its source text alone, as the AudioWorklet gets it', () => {
+  const make = new Function(`'use strict'; const paramLayout = ${paramLayout}; const defaultParams = ${defaultParams}; return ${createKernel};`)();
+  assert.ok(heard(6, (p, L) => { p[L.RPM] = 6000; }, 0.7, make).some((v) => Math.abs(v) > 0.01));
+});
+
+test('the revs go from the garage to the grid without a jump', () => {
+  for (const car of MENU_CARS) {
+    const p = carParams(car), film = new DriveOut(p, p.wheelRadiusR), range = p.redline - p.idleRpm, st = createAudioState(), L = paramLayout();
+    let last = 0, most = 0;
+    while (!film.done && film.clock < 20) { film.update(1 / 60, Math.min(1, film.clock / 3)); if (film.pull > 0) most = Math.max(most, Math.abs(film.rpm - last)); last = film.rpm; }
+    assert.ok(film.rpm > p.idleRpm && film.rpm < p.idleRpm + 0.4 * range, `${car.id}: the revs of first gear at ${film.speed.toFixed(0)} m/s, ${film.rpm.toFixed(0)}`);
+    assert.ok(film.throttle < 0.05, 'the driver has lifted');
+    for (const at of [{ rpm: p.idleRpm, speed: 0 }, { rpm: 0.7 * p.redline, speed: 45 }]) {       // on the grid, and rolling
+      const revs = new OpeningRevs(film), wheels = Array.from({ length: 4 }, () => ({ onGround: false })), pl = { p, gear: 1, throttle: 0, brake: 0, aero: { trim: 1, lowDrag: 0, airBrake: 0 }, wheels, ...at };
+      let now = film.rpm, t = 0;
+      for (; t < 5; t += 1 / 60) {
+        const heardAt = revs.update(1 / 60, pl);
+        packParams(st, { listener: { pos: [0, 0, 0] }, player: pl, cars: [], env: {}, revs: heardAt }, 1 / 60);
+        most = Math.max(most, Math.abs(st.params[L.RPM] - now)); now = st.params[L.RPM];
+        if (!heardAt) break;
+      }
+      assert.ok(t > 0.4 && t < 2.5 && Math.abs(now - at.rpm) < 1, `${car.id}: after ${t.toFixed(1)} s the race's own revs`);
+    }
+    assert.ok(most < 0.05 * range, `${car.id}: at most ${most.toFixed(0)} rpm in one frame`);
+  }
 });

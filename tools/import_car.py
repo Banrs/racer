@@ -1,10 +1,10 @@
-# Imports a full-detail car from an FBX into Alpenglow's embedded car format (src/world/cars/<id>.js and the asset it
-# names, src/assets/<id>.bin, read by decodeCar() in src/world/carassets.js): three meshes (body, front wheel, rear
+# Imports a full-detail car from an FBX into Alpenglow's own format (src/world/cars/<id>.js and tools/cars/<id>.bin, from which
+# tools/bake.mjs makes the asset that the game loads; tools/bake/scanned.mjs reads it): three meshes (body, front wheel, rear
 # wheel), a livery mask and a detail atlas.
 #
 #   python tools/import_car.py <car.fbx> <textures dir> <existing car .js> <out .js>
 #          [--livery mask.png] [--blender blender.exe] [--work dir] [--wheelbase metres] [--preview sheet.png] [--list]
-#          [--assets dir]   (where the asset goes: src/assets by default; its name is the existing car's)
+#          [--assets dir]   (where <id>.bin goes: tools/cars by default; its name is the existing car's)
 #
 # Needs Python 3 with numpy, scipy and Pillow, and Blender 4 or newer (it reads the FBX: tools/import_fbx.py).
 # The existing car file gives the metadata (names, credits, cameras, the livery colours).
@@ -24,7 +24,7 @@
 #  - Parts (rig()): 1 the flap of the rear wing, 2 the steering wheel, 3 the left door (the smooth panel of the shell
 #    around the left side window, with that window and what is fixed to it), 6 / 7 its gas strut (door_rig()),
 #    11 / 15 / 19 / 24 the uprights with their brake calipers and ducts.
-import sys, os, re, json, zlib, struct, io, subprocess, argparse
+import os, re, json, zlib, struct, io, subprocess, argparse
 import numpy as np
 from scipy.spatial import cKDTree
 from scipy.optimize import least_squares
@@ -402,7 +402,7 @@ def main():
     ap = argparse.ArgumentParser(); ap.add_argument("fbx"); ap.add_argument("textures"); ap.add_argument("base"); ap.add_argument("out")
     ap.add_argument("--blender", default=os.environ.get("BLENDER", "blender")); ap.add_argument("--work"); ap.add_argument("--wheelbase", type=float); ap.add_argument("--livery")
     ap.add_argument("--preview"); ap.add_argument("--list", action="store_true"); ap.add_argument("--open", type=float, default=0, help="preview with the door this far open (0..1)")
-    ap.add_argument("--assets", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "assets"))
+    ap.add_argument("--assets", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "cars"))
     args = ap.parse_args()
     work = args.work or os.path.dirname(os.path.abspath(args.out)); os.makedirs(work, exist_ok=True)
     base = read_base(args.base); sc = load_scene(args.fbx, work, args.blender)

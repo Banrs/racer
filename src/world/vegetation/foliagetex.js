@@ -6,6 +6,7 @@
 // Transparent texels carry the colour of the nearest geometry (a fattened under-pass), so filtering never pulls in
 // black; mips are alpha-weighted. Card space: x across 0..256, y along 0 (base) .. 512 (tip); sampled uv.y = 1 at
 // the base.
+import { breathe } from '../../core/pieces.js';
 import { gpu, unscoped, shader, renderPipeline, fullscreenPipeline, drawFullscreen, texture, buffer, vertexBuffer, indexBuffer, bindGroup } from '../../gpu/device.js';
 import { mulberry32, saturate } from '../../core/math.js';
 
@@ -13,19 +14,19 @@ const FOLIAGE = { SPRUCE: 0, FIR: 1, LARCH: 2, PINE: 3, OAK: 4, POPLAR: 5, HEDGE
 const FOLIAGE_LAYERS = 12;
 // per layer: translucency of the material (thin broad leaves pass more light than needles; the leathery chestnut and
 // the waxy oak less than the thin beech and poplar leaf)
-const FOLIAGE_TRANS = [0.45, 0.4, 0.65, 0.45, 0.72, 0.8, 0.68, 0.85, 0.75, 0.15, 0.82, 0.64];
+const FOLIAGE_TRANS = [0.16, 0.14, 0.35, 0.18, 0.6, 0.7, 0.55, 0.7, 0.58, 0.1, 0.72, 0.52];
 // per layer: specular roughness of the leaves (shaders.js; trees.js gives it to the impostors)
 const LEAF_ROUGH = [0.72, 0.72, 0.72, 0.72, 0.6, 0.6, 0.6, 0.6, 0.6, 0.62, 0.6, 0.52];
 // The length in metres a card of each layer stands for at scale 1: the cluster drawn on it then keeps its leaves and
 // needles at their measured sizes (below, per species), and treegen.js sizes its cards from this.
-const CARD_M = [0.56, 0.56, 0.55, 0.8, 1.0, 0.75, 0.6, 0.85, 0.7, 0.9, 1.0, 1.25];
+const CARD_M = [1.0, 0.95, 0.95, 0.8, 1.0, 0.75, 0.6, 0.85, 0.75, 0.9, 1.0, 1.25];
 const W = 256, H = 512;          // card space the branchlets are built in
 const BAKE = 2;                   // texels per card unit: needles are a couple of units wide and keep their outline
 
-// Leaf colours are sRGB, set so their linear values follow measured leaf reflectance (LOPEX93 leaf database,
-// PROSPECT model, Jacquemoud & Baret 1990): the green peak of a fresh broad leaf or larch needle is about 0.10-0.13
-// over the sRGB green band, chlorophyll holds blue to about a third of that and red to about half; spruce and fir
-// needles are darker (green about 0.06). Brighter or more saturated foliage reads lime under a white lamp.
+// Leaf colours are sRGB. Their brightness follows measured leaf reflectance (LOPEX93 leaf database, PROSPECT model,
+// Jacquemoud & Baret 1990): the green peak of a fresh broad leaf or larch needle is about 0.10-0.13 over the sRGB green
+// band; spruce and fir needles are darker (green about 0.06). Their hue is that of scanned leaves (Poly Haven's fir,
+// fern, nettle and shrub scans): red is 0.65-0.75 of green, blue 0.2-0.3, both linear. A leaf is olive, never emerald.
 const lin = (c) => Math.pow(c / 255, 2.2);
 // Primitive list: per vertex base xyz, offset xy (fattened in the under-pass), normal xy, thickness, rgb (linear)
 class Prims {
@@ -182,7 +183,7 @@ function conifer(P, rnd, o) {
 }
 
 function larch(P, rnd) {
-  const o = { dark: [41, 64, 37], mid: [59, 85, 50], light: [71, 99, 59] };
+  const o = { dark: [42, 51, 32], mid: [58, 70, 43], light: [73, 86, 53] };
   // European larch (Larix decidua): needles 12-30 mm, soft, in rosettes of 30-40 on short shoots along the long
   // shoots, single and spiral on the year's new shoots (Farjon 2010)
   const rosette = (x, y, r, z) => {
@@ -215,7 +216,7 @@ function larch(P, rnd) {
 
 // maritime pine (Pinus pinaster): needles 10-25 cm in pairs, stiff, in a brush on the outer part of the shoots
 function pineTuft(P, rnd) {
-  const c = { dark: [32, 48, 30], mid: [52, 74, 47], light: [75, 97, 62] };
+  const c = { dark: [40, 47, 30], mid: [61, 71, 44], light: [85, 96, 60] };
   const brush = (x, y, a, len) => {
     const ex = x + Math.cos(a) * len, ey = y + Math.sin(a) * len;
     P.seg(x, y, ex, ey, 4, 2.5, [112, 76, 48], [120, 86, 54], 0.2, 0.25, 0.2, 0.6);
@@ -327,10 +328,10 @@ function leafSpray(P, rnd, o) {
     for (let q = 0; q < 2; q++) leaf(px, py, aa, rnd() * 6.283, 1, 0.8, tone + 0.15, zs);      // the leaves of the end bud
     return pts;
   };
-  const axis = shoot(W / 2 + (rnd() - 0.5) * 6, 0, Math.PI / 2 + (rnd() - 0.5) * 0.16, H * 0.9, 0, 0.66, 0.6, 0.35);
+  const axis = shoot(W / 2 + (rnd() - 0.5) * 6, 0, Math.PI / 2 + (rnd() - 0.5) * 0.16, H * 0.9, 0, 0.5, 0.6, 0.35);
   const on = (y) => { let j = 1; while (j + 1 < axis.length && axis[j][1] < y) j++; const [p, q] = [axis[j - 1], axis[j]], t = saturate((y - p[1]) / Math.max(1, q[1] - p[1])); return [p[0] + (q[0] - p[0]) * t, y, q[2]]; };
   let sd = rnd() < 0.5 ? 1 : -1;
-  for (let y = H * 0.1; y < H * 0.84; y += o.lat * (0.7 + 0.6 * rnd())) {
+  for (let y = H * 0.05; y < H * 0.86; y += o.lat * (0.7 + 0.6 * rnd())) {
     sd = -sd;
     if (rnd() < 0.1) continue;
     const f = y / H, [x, , a] = on(y), sa = a - sd * o.sideAng * (0.75 + 0.5 * rnd()) * (1.12 - 0.45 * f);
@@ -345,7 +346,7 @@ function leafSpray(P, rnd, o) {
 }
 
 function fern(P, rnd) {
-  const dark = [39, 71, 34], light = [69, 99, 56];
+  const dark = [50, 63, 31], light = [83, 99, 48];
   let x = 128, y = 0, a = Math.PI / 2 + 0.05;
   const N = 34;
   for (let i = 0; i < N; i++) {
@@ -404,32 +405,32 @@ function build(layer) {
   const P = new Prims(), rnd = mulberry32(4242 + layer * 131);
   const F = FOLIAGE;
   switch (layer) {
-    case F.SPRUCE: conifer(P, rnd, { first: 16, gap: 20, side: 122, taper: 0.5, sideAng: 0.9, gap3: 15, wave: 0.7,
-      n: { step: U(F.SPRUCE, 0.0014), per: 1, len: U(F.SPRUCE, 0.019), wid: U(F.SPRUCE, 0.0013), alpha: 1.05, dark: [12, 26, 16], mid: [24, 46, 28], light: [46, 72, 42], fresh: 0.16, fresh_c: [71, 99, 59], twig: [74, 52, 36], th: 0.35 } }); break;
-    case F.FIR: conifer(P, rnd, { first: 18, gap: 23, side: 112, taper: 0.5, sideAng: 1.1, gap3: 30, wave: 2.1,
-      n: { step: U(F.FIR, 0.0019), per: 1, pect: true, len: U(F.FIR, 0.023), wid: U(F.FIR, 0.0022), alpha: 1.3, dark: [11, 28, 18], mid: [20, 46, 28], light: [38, 70, 44], fresh: 0.14, fresh_c: [65, 95, 58], twig: [80, 64, 44], th: 0.35 } }); break;
+    case F.SPRUCE: conifer(P, rnd, { first: 10, gap: 25, side: 116, taper: 0.55, sideAng: 0.85, gap3: 17, wave: 0.7,
+      n: { step: U(F.SPRUCE, 0.0024), per: 1, len: U(F.SPRUCE, 0.02), wid: U(F.SPRUCE, 0.0019), alpha: 1.05, dark: [33, 40, 26], mid: [48, 58, 36], light: [66, 78, 46], fresh: 0.16, fresh_c: [82, 95, 52], twig: [74, 52, 36], th: 0.35 } }); break;
+    case F.FIR: conifer(P, rnd, { first: 12, gap: 27, side: 114, taper: 0.5, sideAng: 1.05, gap3: 24, wave: 2.1,
+      n: { step: U(F.FIR, 0.0028), per: 1, pect: true, len: U(F.FIR, 0.024), wid: U(F.FIR, 0.0026), alpha: 1.3, dark: [28, 37, 27], mid: [41, 53, 36], light: [58, 72, 46], fresh: 0.14, fresh_c: [77, 91, 52], twig: [80, 64, 44], th: 0.35 } }); break;
     case F.LARCH: larch(P, rnd); break;
     case F.PINE: pineTuft(P, rnd); break;
     // oak leaves 7-12 cm, petiole 2-7 mm, crowded at the shoot tips; 5-7 pairs of veins
-    case F.OAK: leafSpray(P, rnd, { lat: U(F.OAK, 0.085), side: U(F.OAK, 0.26), sub: U(F.OAK, 0.11), sideAng: 0.85, node: U(F.OAK, 0.036), crowd: 0.7, per: 1, div: 2.513, zig: 0.06, spread: 0.85, len: U(F.OAK, 0.095), aspect: 0.58, petiole: 0.05, incl: 0.36, droop: 0.3,
-      dark: [31, 54, 28], light: [65, 92, 52], twig: [74, 60, 44], tw: 3.4, th: 0.6, outline: OUT.oak, fold: 0.25, veins: 6, veinRise: 0.1, n: 26 }); break;
+    case F.OAK: leafSpray(P, rnd, { lat: U(F.OAK, 0.055), side: U(F.OAK, 0.27), sub: U(F.OAK, 0.08), sideAng: 0.85, node: U(F.OAK, 0.036), crowd: 0.7, per: 1, div: 2.513, zig: 0.06, spread: 0.85, len: U(F.OAK, 0.095), aspect: 0.58, petiole: 0.05, incl: 0.36, droop: 0.3,
+      dark: [45, 55, 30], light: [79, 93, 50], twig: [74, 60, 44], tw: 3.4, th: 0.6, outline: OUT.oak, fold: 0.25, veins: 6, veinRise: 0.1, n: 26 }); break;
     // Lombardy poplar: blades 5-8 cm on flattened petioles about as long, so they flutter
-    case F.POPLAR: leafSpray(P, rnd, { lat: U(F.POPLAR, 0.07), side: U(F.POPLAR, 0.2), sub: U(F.POPLAR, 0.09), sideAng: 0.7, node: U(F.POPLAR, 0.028), crowd: 0.3, div: 2.513, zig: 0.05, spread: 0.9, len: U(F.POPLAR, 0.065), aspect: 0.95, petiole: 0.7, incl: 0.45, droop: 0.22,
-      dark: [39, 65, 35], light: [70, 99, 58], twig: [96, 90, 70], tw: 3, th: 0.7, outline: OUT.poplar, fold: 0.15, veins: 4, veinRise: 0.2, n: 18 }); break;
+    case F.POPLAR: leafSpray(P, rnd, { lat: U(F.POPLAR, 0.045), side: U(F.POPLAR, 0.2), sub: U(F.POPLAR, 0.06), sideAng: 0.7, node: U(F.POPLAR, 0.028), crowd: 0.3, div: 2.513, zig: 0.05, spread: 0.9, len: U(F.POPLAR, 0.065), aspect: 0.95, petiole: 0.7, incl: 0.45, droop: 0.22,
+      dark: [52, 62, 36], light: [85, 98, 55], twig: [96, 90, 70], tw: 3, th: 0.7, outline: OUT.poplar, fold: 0.15, veins: 4, veinRise: 0.2, n: 18 }); break;
     // hedgerow: hawthorn, leaves 2-4 cm on 1-2 cm petioles, densely set on short shoots
-    case F.HEDGE: leafSpray(P, rnd, { lat: U(F.HEDGE, 0.042), side: U(F.HEDGE, 0.17), sub: U(F.HEDGE, 0.05), sideAng: 0.9, node: U(F.HEDGE, 0.016), crowd: 0.3, div: 2.513, zig: 0.1, spread: 1.0, len: U(F.HEDGE, 0.032), aspect: 0.8, petiole: 0.4, incl: 0.4, droop: 0.2,
-      dark: [30, 54, 27], light: [62, 89, 50], twig: [70, 56, 42], tw: 2.6, th: 0.65, outline: OUT.hawthorn, fold: 0.3, veins: 0, n: 18 }); break;
+    case F.HEDGE: leafSpray(P, rnd, { lat: U(F.HEDGE, 0.026), side: U(F.HEDGE, 0.17), sub: U(F.HEDGE, 0.032), sideAng: 0.9, node: U(F.HEDGE, 0.016), crowd: 0.3, div: 2.513, zig: 0.1, spread: 1.0, len: U(F.HEDGE, 0.032), aspect: 0.8, petiole: 0.4, incl: 0.4, droop: 0.2,
+      dark: [43, 53, 29], light: [76, 90, 48], twig: [70, 56, 42], tw: 2.6, th: 0.65, outline: OUT.hawthorn, fold: 0.3, veins: 0, n: 18 }); break;
     case F.FERN: fern(P, rnd); break;
     // hazel / green alder: leaves 6-10 cm, double-toothed, on zigzag shoots, 6-8 pairs of veins
-    case F.BUSH: leafSpray(P, rnd, { lat: U(F.BUSH, 0.075), side: U(F.BUSH, 0.19), sub: U(F.BUSH, 0.09), sideAng: 0.9, node: U(F.BUSH, 0.034), crowd: 0.2, div: Math.PI, zig: 0.16, spread: 1.05, len: U(F.BUSH, 0.075), aspect: 0.85, petiole: 0.12, incl: 0.34, droop: 0.26,
-      dark: [37, 62, 33], light: [68, 95, 55], twig: [80, 58, 40], tw: 2.8, th: 0.65, outline: OUT.hazel, fold: 0.2, veins: 7, veinRise: 0.14, n: 26 }); break;
+    case F.BUSH: leafSpray(P, rnd, { lat: U(F.BUSH, 0.06), side: U(F.BUSH, 0.2), sub: U(F.BUSH, 0.08), sideAng: 0.9, node: U(F.BUSH, 0.034), crowd: 0.2, div: Math.PI, zig: 0.16, spread: 1.05, len: U(F.BUSH, 0.075), aspect: 0.85, petiole: 0.12, incl: 0.34, droop: 0.26,
+      dark: [49, 60, 33], light: [82, 96, 52], twig: [80, 58, 40], tw: 2.8, th: 0.65, outline: OUT.hazel, fold: 0.2, veins: 7, veinRise: 0.14, n: 26 }); break;
     // beech: leaves 5-10 cm on short petioles (about 1 cm), two-ranked on zigzag shoots that lie in flat sprays; 5-9
     // pairs of straight parallel veins
-    case F.BEECH: leafSpray(P, rnd, { lat: U(F.BEECH, 0.075), side: U(F.BEECH, 0.27), sub: U(F.BEECH, 0.1), sideAng: 0.85, node: U(F.BEECH, 0.032), crowd: 0.1, div: Math.PI, zig: 0.17, spread: 1.0, len: U(F.BEECH, 0.075), aspect: 0.56, petiole: 0.12, incl: 0.24, droop: 0.18,
-      dark: [36, 60, 28], light: [74, 99, 50], twig: [88, 74, 60], tw: 2.6, th: 0.75, outline: OUT.beech, fold: 0.18, veins: 7, veinRise: 0.16, n: 24 }); break;
+    case F.BEECH: leafSpray(P, rnd, { lat: U(F.BEECH, 0.045), side: U(F.BEECH, 0.27), sub: U(F.BEECH, 0.06), sideAng: 0.85, node: U(F.BEECH, 0.032), crowd: 0.1, div: Math.PI, zig: 0.17, spread: 1.0, len: U(F.BEECH, 0.075), aspect: 0.56, petiole: 0.12, incl: 0.24, droop: 0.18,
+      dark: [49, 60, 31], light: [87, 101, 51], twig: [88, 74, 60], tw: 2.6, th: 0.75, outline: OUT.beech, fold: 0.18, veins: 7, veinRise: 0.16, n: 24 }); break;
     // sweet chestnut: leaves 16-28 cm on 1-2.5 cm petioles, glossy, spiral; 15-20 pairs of straight veins
-    case F.CHESTNUT: leafSpray(P, rnd, { lat: U(F.CHESTNUT, 0.13), side: U(F.CHESTNUT, 0.27), sub: 0, sideAng: 0.8, node: U(F.CHESTNUT, 0.045), crowd: 0.5, div: 2.513, zig: 0.05, spread: 0.75, len: U(F.CHESTNUT, 0.19), aspect: 0.3, petiole: 0.1, incl: 0.36, droop: 0.4,
-      dark: [29, 52, 24], light: [62, 88, 44], twig: [92, 70, 50], tw: 3.6, th: 0.55, outline: OUT.chestnut, fold: 0.28, veins: 15, veinRise: 0.08, n: 40 }); break;
+    case F.CHESTNUT: leafSpray(P, rnd, { lat: U(F.CHESTNUT, 0.075), side: U(F.CHESTNUT, 0.28), sub: 0, sideAng: 0.8, node: U(F.CHESTNUT, 0.045), crowd: 0.5, div: 2.513, zig: 0.05, spread: 0.75, len: U(F.CHESTNUT, 0.19), aspect: 0.3, petiole: 0.1, incl: 0.36, droop: 0.4,
+      dark: [42, 52, 27], light: [76, 90, 45], twig: [92, 70, 50], tw: 3.6, th: 0.55, outline: OUT.chestnut, fold: 0.28, veins: 15, veinRise: 0.08, n: 40 }); break;
     default: deadTwigs(P, rnd);
   }
   return P;
@@ -541,6 +542,9 @@ async function createFoliageTextures() {
     depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater-equal' },
     multisample: { count: 4 },
   }), downsamplePipeline()]);
+  const layers = [];
+  for (let L = 0; L < FOLIAGE_LAYERS; L++) { layers.push(build(L)); await breathe(); }
+  if (cachedFoliage) return cachedFoliage;                   // (asked for twice at once)
   // The atlas is the same for every circuit and survives a switch.
   return unscoped(() => {
     const TW = W * BAKE, TH = H * BAKE;
@@ -552,7 +556,7 @@ async function createFoliageTextures() {
     const enc = gpu.device.createCommandEncoder();
     const temp = [msaa.msA, msaa.msN, msaa.msD, ...ubo], thinness = [];
     for (let L = 0; L < FOLIAGE_LAYERS; L++) {
-      const P = build(L);
+      const P = layers[L];
       thinness.push(meanThinness(P));
       const vb = vertexBuffer('foliage-vb', new Float32Array(P.v));
       const ib = indexBuffer('foliage-ib', new Uint32Array(P.i));

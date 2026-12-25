@@ -29,9 +29,9 @@
 // THE SOFTWARE.
 //
 // How the engine feeds it (the "callbacks" of ffx_fsr3upscaler_callbacks_hlsl.h):
-// - colour: the lit frame at render resolution, pre-exposed (common.js hdr3), with the HDR flag on (the resolve
-//   tone-maps with Tonemap() = rgb / (1 + max(rgb)) around its blends). Exposure() is the metered exposure over the
-//   pre-exposure, the image as it will be shown; DeltaPreExposure() the change of pre-exposure since last frame.
+// - colour: the lit frame at render resolution, pre-exposed (common.js hdr3), with the HDR flag on. Exposure() is the
+//   metered exposure over the pre-exposure, the image as it will be shown; DeltaPreExposure() the change of
+//   pre-exposure since last frame.
 // - depth: reverse-Z with an infinite far plane (the inverted + infinite depth flags): view depth = near / d.
 // - motion: the engine's velocity holds uv now minus uv then; FSR's motion vector points from now to then, in uv
 //   units at render resolution (the low-resolution motion vector option), so it is the velocity negated. The sky has
@@ -42,17 +42,19 @@
 //   rain, lamp lenses) into an rgba8unorm target with max blending (its b is the motion blur's: lighting.js gCarShade; its a marks a screen whose picture has just changed: gNewPicture); the composition mask also takes the reflections of
 //   moving things on the wet road (ssr.js alpha >= 2), which the motion vectors of the road cannot explain.
 //
-// One addition: light far above white (more than 199 times it, exposed) goes around the resolve as a linear running
-// mean, as the legacy TAA's does (post.js TAA_KNEE): the tone-mapped blend and the rectification box would take the
-// energy of a floodlight head or the sun's disc smaller than a pixel down with every jitter step that misses it, and
-// that energy is what the bloom and the lens ghosts spread.
+// Two additions. The whole resolve (the taps of this frame and of the history, the rectification box, the blend) runs on
+// tone-mapped colour, where AMD filters linear light and tone-maps the last blend alone: a white barrier in the sun is
+// five times white, so a tenth of a pixel of it already showed as white, and every such edge came out half a pixel too
+// wide and in steps. And light far above white (more than 199 times it, exposed) goes around the resolve as a linear
+// running mean: the tone map and the rectification box would take the energy of a floodlight head or the sun's disc
+// smaller than a pixel down with every jitter step that misses it, and that energy is what the bloom and the lens
+// ghosts spread.
 import { gpu, texture, sampler, shader, computePipeline, fullscreenPipeline, entryBindGroup, drawFullscreen, uniformBuffer, FULLSCREEN_VS } from '../gpu/device.js';
 import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY, WGSL_EXPO_STATE, WGSL_SHOWN_EXPO } from './common.js';
 
 // The upsampling taps of the accumulate pass (ComputeUpsampledColorAndWeight), unrolled in AMD's order (row, column of
-// the flipped 3x3), each weighed as it is read. full: AMD's arithmetic, with the first sample's tone map, the factor for
-// taps off the screen, and the light above the knee set aside; otherwise without those three steps, for the pixels
-// where they change nothing.
+// the flipped 3x3), each weighed as it is read. full: with the factor for taps off the screen, and the light above the
+// knee set aside; otherwise without those two steps, for the pixels where they change nothing.
 // FindDepthExtents' offsets in AMD's order (the first nearest wins a tie), with their N3 fields
 const DEPTH_TAPS = [['zz', 0, 0], ['pz', 1, 0], ['zp', 0, 1], ['zm', 0, -1], ['mz', -1, 0], ['mp', -1, 1], ['pp', 1, 1], ['mm', -1, -1], ['pm', 1, -1]];
 const TAPS = ['00', '01', '02', '10', '11', '12', '20', '21', '22'];
@@ -68,12 +70,11 @@ function upsampleTaps(full, native) {
       let fOnScreenFactor = f32(IsOnScreen(s${k}, lr));
       let base = baseOf(c${k});
       let excess = c${k} - base;
-      // HDR input: the first sample of a pixel is upsampled tone-mapped
-      let fSample = RGBToYCoCg(select(base, Tonemap(base), bIsInitialSample));
+      let fSample = RGBToYCoCg(Tonemap(base));
       let fSampleWeight = select(fOnScreenFactor * ${weight}, 0.0, bIsInitialSample);
       let fBoxSampleWeight = ${box} * fOnScreenFactor;
       upX += excess * fSampleWeight; xBox += excess * fBoxSampleWeight; xMax = max(xMax, excess * fOnScreenFactor);` : `
-      let fSample = RGBToYCoCg(c${k});
+      let fSample = RGBToYCoCg(Tonemap(c${k}));
       let fSampleWeight = ${weight};
       let fBoxSampleWeight = ${box};`) + `
       up += fSample * fSampleWeight; upW += fSampleWeight;
@@ -162,7 +163,7 @@ fn Exposure() -> f32 {
 fn LoadInputDepth(p: vec2i) -> f32 { return textureLoad(r_input_depth, clamp(p, vec2i(0), RenderSize() - 1), 0); }
 fn LoadInputColor(p: vec2i) -> vec3f { return textureLoad(r_input_color, p, 0).rgb; }
 // The engine's velocity is uv now minus uv then; FSR's vector goes from now to then. The sky's comes from the camera
-// alone: the view direction at infinity, through last frame's unjittered view-projection (as the legacy TAA does).
+// alone: the view direction at infinity, through last frame's unjittered view-projection.
 fn LoadInputMotionVectorValue(p: vec2i, fDepth: f32) -> vec2f {
   var mv = -textureLoad(r_input_velocity, p, 0).xy;
   if (fDepth <= 0.0) {
@@ -234,8 +235,11 @@ fn RectificationBoxComputeVarianceBoxData(box: ptr<function, RectificationBox>) 
 fn MinDividedByMax3(v0: f32, v1: f32, fOnZeroReturnValue: f32) -> f32 { let m = max(v0, v1); return select(fOnZeroReturnValue, min(v0, v1) / m, m != 0.0); }
 fn MinDividedByMax(v0: f32, v1: f32) -> f32 { let m = max(v0, v1); return select(0.0, min(v0, v1) / m, m != 0.0); }
 fn RGBToLuma(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
-fn Tonemap(c: vec3f) -> vec3f { return c / (max(max(0.0, c.r), max(c.g, c.b)) + 1.0); }
-fn InverseTonemap(c: vec3f) -> vec3f { return c / max(FSR3UPSCALER_TONEMAP_EPSILON, 1.0 - max(c.r, max(c.g, c.b))); }
+// Middle grey at a half (AMD: white at a half): from a fiftieth of white to five times white this stays within 0.07 of the
+// code value the film gives a grey (cameraResponse.js film), so a pixel half covered is shown half way.
+const MIDDLE = 0.18;
+fn Tonemap(c: vec3f) -> vec3f { return c / (max(max(0.0, c.r), max(c.g, c.b)) + MIDDLE); }
+fn InverseTonemap(c: vec3f) -> vec3f { return c * (MIDDLE / max(FSR3UPSCALER_TONEMAP_EPSILON, 1.0 - max(c.r, max(c.g, c.b)))); }
 fn IsUvInside(uv: vec2f) -> bool { return uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0; }
 fn ClampLoad(p: vec2i, o: vec2i, size: vec2i) -> vec2i { return clamp(p + o, vec2i(0), size - 1); }
 fn ClampUv(uv: vec2f, iTextureSize: vec2i, iResourceSize: vec2i) -> vec2f {
@@ -679,8 +683,10 @@ fn Lanczos2ApproxSqNoClamp(x2: f32) -> f32 {
 }
 fn Lanczos2ApproxSq(x2: f32) -> f32 { return Lanczos2ApproxSqNoClamp(min(x2, 4.0)); }
 fn ClampCoord(p: vec2i, o: vec2i, size: vec2i) -> vec2i { return clamp(p + o, vec2i(1), size - 2); }
-// HistorySample: a 4x4 Lanczos2 of the history, clamped to its inner 2x2 (deringing)
-fn HistorySample(fUvSample: vec2f, size: vec2i) -> vec4f {
+// HistorySample: a 4x4 Lanczos2 of the history, tone-mapped (k: to this frame's exposed units), clamped to its inner 2x2
+// (deringing)
+fn HistoryTap(p: vec2i, k: f32) -> vec4f { let h = LoadHistory(p); return vec4f(Tonemap(h.rgb * k), h.w); }
+fn HistorySample(fUvSample: vec2f, size: vec2i, k: f32) -> vec4f {
   var fPxSample = fUvSample * vec2f(size) - 0.5;
   let fPxFrac = fract(fPxSample);
   fPxSample = clamp(fPxSample, vec2f(0.0), vec2f(size - 1));
@@ -696,11 +702,11 @@ fn HistorySample(fUvSample: vec2f, size: vec2i) -> vec4f {
   var c02: vec4f; var c12: vec4f; var c22: vec4f; var c32: vec4f;
   var c03: vec4f; var c13: vec4f; var c23: vec4f; var c33: vec4f;
   if (all(ip >= vec2i(2)) && all(ip <= size - vec2i(4))) {
-${[0, 1, 2, 3].map((y) => `    c0${y} = LoadHistory(ip + vec2i(-1, ${y - 1})); c1${y} = LoadHistory(ip + vec2i(0, ${y - 1}));
-    c2${y} = LoadHistory(ip + vec2i(1, ${y - 1})); c3${y} = LoadHistory(ip + vec2i(2, ${y - 1}));`).join(String.fromCharCode(10))}
+${[0, 1, 2, 3].map((y) => `    c0${y} = HistoryTap(ip + vec2i(-1, ${y - 1}), k); c1${y} = HistoryTap(ip + vec2i(0, ${y - 1}), k);
+    c2${y} = HistoryTap(ip + vec2i(1, ${y - 1}), k); c3${y} = HistoryTap(ip + vec2i(2, ${y - 1}), k);`).join(String.fromCharCode(10))}
   } else {
-${[0, 1, 2, 3].map((y) => `    c0${y} = LoadHistory(ClampCoord(ip, vec2i(-1, ${y - 1}), size)); c1${y} = LoadHistory(ClampCoord(ip, vec2i(0, ${y - 1}), size));
-    c2${y} = LoadHistory(ClampCoord(ip, vec2i(1, ${y - 1}), size)); c3${y} = LoadHistory(ClampCoord(ip, vec2i(2, ${y - 1}), size));`).join(String.fromCharCode(10))}
+${[0, 1, 2, 3].map((y) => `    c0${y} = HistoryTap(ClampCoord(ip, vec2i(-1, ${y - 1}), size), k); c1${y} = HistoryTap(ClampCoord(ip, vec2i(0, ${y - 1}), size), k);
+    c2${y} = HistoryTap(ClampCoord(ip, vec2i(1, ${y - 1}), size), k); c3${y} = HistoryTap(ClampCoord(ip, vec2i(2, ${y - 1}), size), k);`).join(String.fromCharCode(10))}
   }
 ${[0, 1, 2, 3].map((y) => `  { let wy = Lanczos2(${y - 1}.0 - fPxFrac.y); let row = (wx0 * c0${y} + wx1 * c1${y} + wx2 * c2${y} + wx3 * c3${y}) / wxs; acc += row * wy; wsum += wy; }`).join(String.fromCharCode(10))}
   let dmin = min(min(c11, c21), min(c12, c22)); let dmax = max(max(c11, c21), max(c12, c22));
@@ -801,7 +807,7 @@ ${upsampleTaps(false, native)}
     (*d).fUpsampledWeight *= fAverageLanczosWeightPerFrame;
   }
   if (bIsInitialSample) {
-    (*d).fUpsampledColor = RGBToYCoCg(InverseTonemap(YCoCgToRGB(box.boxCenter)));
+    (*d).fUpsampledColor = box.boxCenter;
     (*d).fUpsampledWeight = 1.0;
     (*d).fHistoryWeight = 0.0;
     (*d).fExcess = xBox / max(xBoxW, 1e-9);
@@ -828,11 +834,8 @@ fn Accumulate(d: ptr<function, Data>) {
   // avoid invalid values when the accumulation and the upsampled weight are 0
   (*d).fHistoryWeight *= f32((*d).fHistoryWeight > FSR3UPSCALER_FP16_MIN);
   (*d).fHistoryWeight = max(FSR3UPSCALER_EPSILON, (*d).fHistoryWeight + (*d).fUpsampledWeight);
-  // YCoCg -> RGB -> Tonemap -> YCoCg (the RGB tone map keeps the colour from desaturating)
-  let up = RGBToYCoCg(Tonemap(YCoCgToRGB((*d).fUpsampledColor)));
-  let hi = RGBToYCoCg(Tonemap(YCoCgToRGB((*d).fHistoryColor)));
   let fAlpha = sat((*d).fUpsampledWeight / (*d).fHistoryWeight);
-  (*d).fHistoryColor = InverseTonemap(YCoCgToRGB(mix(hi, up, fAlpha)));
+  (*d).fHistoryColor = InverseTonemap(YCoCgToRGB(mix((*d).fHistoryColor, (*d).fUpsampledColor, fAlpha)));
   (*d).fAlpha = fAlpha;
 }
 // GetMotionVector (low-resolution vectors). AMD reads the render pixel under the output pixel; when upscaling, every
@@ -883,8 +886,8 @@ ${native ? `  // (the luma instability in this pass: m is the jittered mask samp
   var xHist = vec3f(0.0);
   if (p.bIsExistingSample && !p.bIsNewSample) {
     // ReprojectHistoryColor
-    let h = HistorySample(p.fReprojectedHrUv, PreviousFrameUpscaleSize());
-    d.fHistoryColor = RGBToYCoCg(h.rgb * DeltaPreExposure() * E);
+    let h = HistorySample(p.fReprojectedHrUv, PreviousFrameUpscaleSize(), DeltaPreExposure() * E);
+    d.fHistoryColor = RGBToYCoCg(h.rgb);
     d.fLock = h.w;
     xHist = textureSampleLevel(r_excess_history, s_LinearClamp, p.fReprojectedHrUv, 0.0).rgb * DeltaPreExposure() * E;
   }
@@ -898,7 +901,7 @@ ${native ? `  // (the luma instability in this pass: m is the jittered mask samp
   let color = max(d.fHistoryColor / E, vec3f(0.0));
   // the light above the knee: a linear running mean with the resolve's own blend weight. Where this neighbourhood
   // holds less (a light that has moved on), last frame's fades by a quarter a frame rather than at once: a light
-  // smaller than a pixel is missed by some jitter positions and must not blink out with them (post.js TAA_FS). Not on
+  // smaller than a pixel is missed by some jitter positions and must not blink out with them. Not on
   // what moves or has just come into view: there the tail lamps of the car ahead stood on the road behind it as red bars.
   let xh = min(xHist, max(2.0 * d.fExcessMax, 0.75 * (1.0 - p.fDisocclusion) * (1.0 - sat(p.f4KVelocity / 20.0)) * xHist));
   let xo = max(mix(xh, d.fExcess, d.fAlpha), vec3f(0.0)) / E;
@@ -908,7 +911,7 @@ ${native ? '' : `  // The upscaler scatters locks sparsely. Clear just the ones 
   o.history = vec4f(finite3(color), d.fLock);
   o.excess = vec4f(min(finite3(xo), vec3f(6.0e4)), 1.0);
   // The motion of the resolved frame in the engine's convention, for the motion blur, the reflections and next frame's
-  // TAA: each pixel's own surface's, from the render pixel the motion blur also reads its depth at (post.js MB_GATHER
+  // reprojections: each pixel's own surface's, from the render pixel the motion blur also reads its depth at (post.js MB_GATHER
   // linZ). (Not the dilated vector the history follows: along an edge that gives the background next to a car the
   // car's stillness with the background's depth, and the blur then leaves a sharp, stepped band of background beside
   // the car, smeared with the car's colour where the neighbourhood's motion drags it over.)
@@ -1120,12 +1123,12 @@ class Fsr3 {
     drawFullscreen(enc, this.pReactivity, [v.rmasks, v.accum[i]], [G.react], 'fsr3-prepare-reactivity', [0, 0, 0, 0]);
     if (this.pAccum === this.pNative) {
       // native 1:1: the accumulate pass writes the luma history itself (fused fs_luma_instability)
-      drawFullscreen(enc, this.pAccum, [v.hist[i], v.excess[i], io.vel[i] || io.vel[0], v.lumaHist[i]], [G.accum], 'fsr3-accumulate', [0, 0, 0, 0]);
+      drawFullscreen(enc, this.pAccum, [v.hist[i], v.excess[i], io.vel[i], v.lumaHist[i]], [G.accum], 'fsr3-accumulate', [0, 0, 0, 0]);
     } else {
       drawFullscreen(enc, this.pInstab, [v.lumaHist[i], v.instab], [G.instab], 'fsr3-luma-instability', [0, 0, 0, 0]);
-      drawFullscreen(enc, this.pAccum, [v.hist[i], v.excess[i], io.vel[i] || io.vel[0]], [G.accum], 'fsr3-accumulate', [0, 0, 0, 0]);
+      drawFullscreen(enc, this.pAccum, [v.hist[i], v.excess[i], io.vel[i]], [G.accum], 'fsr3-accumulate', [0, 0, 0, 0]);
     }
-    drawFullscreen(enc, this.pRcas, [io.out[i] || io.out[0]], [G.rcas], 'fsr3-rcas', [0, 0, 0, 1]);
+    drawFullscreen(enc, this.pRcas, [io.out], [G.rcas], 'fsr3-rcas', [0, 0, 0, 1]);
   }
 }
 

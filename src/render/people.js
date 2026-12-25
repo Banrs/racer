@@ -2,12 +2,11 @@
 // climbing in and driving. Each wears its team's overall, gloves and boots, and a helmet painted for the driver.
 import { gpu, shader, renderPipeline, buffer, computePassPipeline, bindGroup } from '../gpu/device.js';
 import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, shadowPrimitive, MODEL } from './common.js';
-import { PZONE } from '../world/people/assets.js';
+import { PZONE, STRIDE, BUILD_RANGE, SEAT_RANGE, PATTERN_RANGE } from '../world/people/assets.js';
 import { BADGES, createBadges } from '../world/people/badges.js';
 import { FLEX_AT, PALETTE_FLOATS } from '../world/people/skeleton.js';
 import { sphereInFrustum, clamp } from '../core/math.js';
 import { WGSL_COVER } from './coverage.js';
-import { simplifyCarMesh } from './carlod.js';
 
 // Per driver: c0 suit (w: its cut), c1 accent (w: the helmet's design), c2 helmet (w: build), flags (x: how far the belts are on, y: drawn, z: team, w: driver)
 const META_FLOATS = 16, META_ROWS = META_FLOATS / 4;
@@ -17,9 +16,6 @@ const NONE = [];
 const COVER_SLOTS = 20, COVER_GROUP = 64;
 const NEAR_PIXELS = 300;               // a figure taller than this on the screen is drawn whole, with its near mesh
 const DISTANT_PIXELS = 84;            // and one shorter than this (most of a field) with the distant one
-
-// A vertex: 15 words. Quantized ranges in metres.
-const STRIDE = 60, BUILD_RANGE = 0.04, SEAT_RANGE = 0.25, PATTERN_RANGE = 4;
 
 // How a vertex is unpacked and posed: the build's morph, then the overall's shape between standing and seated by how far
 // the joints it creases with are bent, then the skinning.
@@ -375,7 +371,7 @@ fn paint(q: vec2f, d: DriverMeta, w: f32) -> vec3f {
   let pixel = max(0.00008, max(length(dpdx(lp)), length(dpdy(lp))));
   let threads = 1.0 - smoothstep(0.00031, 0.00136, pixel);
   let wv = sin((lp.x + lp.y) * 2580.0) * sin((lp.z - lp.y) * 2020.0) * threads;
-  let valley = smoothstep(0.52, 0.95, in.hollow); let ridge = smoothstep(0.46, 0.12, in.hollow);
+  let valley = smoothstep(0.52, 0.95, in.hollow);
 
   // The wrist midpoint, forearm and palm normal come from the driver's two rest hand frames. Reflect both hands into
   // the same pattern.
@@ -396,8 +392,8 @@ fn paint(q: vec2f, d: DriverMeta, w: f32) -> vec3f {
       c.height = 0.0012 * smoothstep(0.0, 0.0015, tab) + 0.00025 * sin(lp.y * 2400.0) * threads;
     }
     s.albedo = mix(c.col, contrast(c.col), c.ink * 0.92);
-    // worn along the ridges of its folds, a little darker in them; the weave's own light
-    s.albedo *= (1.0 + 0.05 * wv) * (1.0 - 0.20 * valley) * (1.0 + 0.06 * ridge);
+    // a little darker in its folds; the weave's own light
+    s.albedo *= (1.0 + 0.05 * wv) * (1.0 - 0.20 * valley);
     s.N = relief(s.N, eye, c.height + 0.00006 * wv);
     s.roughness = clamp(c.rough - 0.16 * c.ink - 0.03 * wv, 0.55, 0.95);
     s.ao = 1.0 - 0.55 * valley;
@@ -534,51 +530,9 @@ const DRIVER_LAYOUT = [{
   ],
 }];
 
-// A third index list for drivers a few dozen pixels tall, most of a field: the far mesh with the edges of its overall,
-// gloves, hood and shell collapsed onto vertices they already have (so few triangles: at most), belts first as in the
-// others. Boots, visor and fittings are small, and stay. (Zones moved clear of the car's, whose lamps it spares.)
-const DISTANT = new Map([[PZONE.SUIT, 1900], [PZONE.GLOVE, 640], [PZONE.BALACLAVA, 160], [PZONE.SHELL, 1100]]);
-function distantFigure(M) {
-  const { indices, belts } = M.far, zones = M.zones.map((z) => z + 128), kept = [], thinned = new Map([...DISTANT.keys()].map((z) => [z, []]));
-  for (let t = belts; t < indices.length; t += 3) (thinned.get(M.zones[indices[t]]) || kept).push(indices[t], indices[t + 1], indices[t + 2]);
-  const out = [...indices.subarray(0, belts), ...kept];
-  for (const [zone, list] of thinned) for (const v of simplifyCarMesh({ positions: M.positions, normals: M.normals, zones, indices: Uint32Array.from(list) }, DISTANT.get(zone)).indices) out.push(v);
-  return { indices: Uint32Array.from(out), belts };
-}
-// The figure in one vertex and one index buffer: the near mesh's triangles, the far one's, then the distant one's.
-function uploadFigure(M) {
-  const bytes = new ArrayBuffer(M.count * STRIDE), f32 = new Float32Array(bytes), i16 = new Int16Array(bytes), u8 = new Uint8Array(bytes);
-  const q = (v) => Math.round(clamp(v, -1, 1) * 32767);
-  const oct = (o, N, v) => {
-    let x = N[v], y = N[v + 1];
-    const z = N[v + 2], l = Math.abs(x) + Math.abs(y) + Math.abs(z) || 1;
-    x /= l; y /= l;
-    i16[o] = q(z >= 0 ? x : (1 - Math.abs(y)) * (x >= 0 ? 1 : -1));
-    i16[o + 1] = q(z >= 0 ? y : (1 - Math.abs(x)) * (y >= 0 ? 1 : -1));
-  };
-  for (let i = 0; i < M.count; i++) {
-    const f = i * STRIDE / 4, h = f * 2, b = f * 4, v = i * 3;
-    for (let k = 0; k < 3; k++) {
-      f32[f + k] = M.positions[v + k];
-      i16[h + 6 + k] = q(M.build[v + k] / BUILD_RANGE); i16[h + 10 + k] = q(M.seat[v + k] / SEAT_RANGE); i16[h + 18 + k] = q(M.pattern[v + k] / PATTERN_RANGE);
-    }
-    i16[h + 9] = q(M.side[i] / 127);
-    oct(h + 14, M.normals, v); oct(h + 16, M.seatNormals, v);
-    for (let k = 0; k < 4; k++) { u8[b + 44 + k] = M.joints[i * 4 + k]; u8[b + 48 + k] = M.weights[i * 4 + k]; u8[b + 56 + k] = M.flex[i * 4 + k]; }
-    u8[b + 52] = M.zones[i]; u8[b + 53] = Math.round(M.hollow[i] * 255); u8[b + 54] = Math.round(M.seatHollow[i] * 255);
-  }
-  const { near, far } = M, distant = distantFigure(M), indices = new Uint32Array(near.indices.length + far.indices.length + distant.indices.length);
-  indices.set(near.indices); indices.set(far.indices, near.indices.length); indices.set(distant.indices, near.indices.length + far.indices.length);
-  return {
-    vb: buffer('driver-vb', bytes, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE),
-    ib: buffer('driver-ib', indices, GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE),
-    near: near.indices.length, own: near.own, belts: near.belts, far: far.indices.length, farBelts: far.belts, distant: distant.indices.length, distantBelts: distant.belts,
-  };
-}
-
 class People {
   constructor(figure, count) {
-    this.figure = figure;
+    this.figure = figure;                       // (loadFigure: world/people/assets.js)
     this.count = count;
     this.visible = 0;
     this.meta = new Float32Array(count * META_FLOATS);
@@ -605,7 +559,13 @@ class People {
 
   async init() {
     const d = gpu.device;
-    this.mesh = uploadFigure(this.figure);
+    const { vertices, indices, ...ranges } = this.figure;
+    this.mesh = {
+      ...ranges,
+      vb: buffer('driver-vb', vertices, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE),
+      ib: buffer('driver-ib', indices, GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE),
+    };
+    this.figure = null;
     this.badges = await createBadges();
     const S = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
     this.metaBuf = buffer('people-meta', this.meta.byteLength, S);
@@ -808,4 +768,4 @@ class People {
   }
 }
 
-export { People, distantFigure };
+export { People };

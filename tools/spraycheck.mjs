@@ -1,9 +1,9 @@
 // Run after npm run build. Requires Chrome with WebGPU. The synthetic parcel replaces the particles in this throwaway page.
 import assert from 'node:assert/strict';
-import { openGame } from './waterpage.mjs';
+import { openGame } from './gamepage.mjs';
 
 const [file = 'Alpenglow.html', quality = 'high'] = process.argv.slice(2);
-const { browser, page, errors } = await openGame(file, { quality });
+const { browser, page, errors } = await openGame({ file, onTrack: true, settings: { circuit: 'sarthe', car: 'redbull_rb17', weather: 'rain', quality } });
 try {
   const test = await page.evaluate(async () => {
     const a = window.__ag, r = a.renderer, fx = a.fx, dev = a.gpu.device;

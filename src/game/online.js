@@ -14,12 +14,9 @@ const LOBBY_KEYS = ['circuit', 'gridSize', 'weather', 'timeOfDay', 'field', 'sta
 
 // The server's WebSocket next to the page (same host and port), or one given as host[:port].
 function serverUrl(address) {
-  const secure = location.protocol === 'https:';
-  if (!address) return `${secure ? 'wss' : 'ws'}://${location.host}/net`;
   if (/^wss?:\/\//.test(address)) return address;
-  const m = /^https?:\/\/([^/]+)/.exec(address);
-  if (m) return `${address.startsWith('https') ? 'wss' : 'ws'}://${m[1]}/net`;
-  return `${secure ? 'wss' : 'ws'}://${address.replace(/\/.*$/, '')}/net`;
+  const [, scheme = location.protocol, host] = /^(?:(https?:)\/\/)?([^/]*)/.exec(address || location.host);
+  return `${scheme === 'https:' ? 'wss' : 'ws'}://${host}/net`;
 }
 
 function createOnline(hooks) {
@@ -45,13 +42,13 @@ function createOnline(hooks) {
       car: config.humans[0].car || st.car, playerSlot: me.slot, difficulty: s.difficulty, field: s.field,
       startF1: s.startF1, startLM: s.startLM, weather: s.weather, timeOfDay: s.timeOfDay,
       assists: assistsOf(st),
-      net: { role: 'client', seed: config.seed, humans: config.humans, heroSlot: config.humans[0].slot, ghostHumans: s.contact !== 'full', cars: config.cars ?? 20 },
+      net: { role: 'client', seed: config.seed, humans: config.humans, heroSlot: config.humans[0].slot, ghostHumans: s.contact !== 'full', cars: config.cars },
     });
     const game = hooks.game();
     game.afterStep = () => { if (net === client && game.race === client.race) client.afterStep(); };
     client.follow(game.race);
     // (a tab hidden since before the race was built: no change of visibility will say so, and it cannot drive)
-    if (typeof document !== 'undefined' && document.hidden) client.away(true);
+    if (globalThis.document?.hidden) client.away(true);
     client.loaded(game.raceOptions);
     racing = true;
     status = '';
@@ -78,9 +75,9 @@ function createOnline(hooks) {
           // nothing back: see setting).
           if (!client.isHostPlayer) {
             applying = true;
-            try { for (const k of LOBBY_KEYS) if (k in l.settings) ui.setSetting(k, l.settings[k], false); } finally { applying = false; }
-          }
-          else if (!client.sentSettings && l.state === 'lobby') {
+            for (const k of LOBBY_KEYS) if (k in l.settings) ui.setSetting(k, l.settings[k], false);
+            applying = false;
+          } else if (!client.sentSettings && l.state === 'lobby') {
             client.sentSettings = true;
             client.settings(Object.fromEntries(LOBBY_KEYS.map((k) => [k, ui.settings[k]])));
           }
@@ -100,7 +97,7 @@ function createOnline(hooks) {
         error: (text) => {
           if (client !== net) return;
           if (client.closed) {                         // the connection is gone: back to the menu
-            net = null; lobby = null;
+            net = lobby = null;
             if (racing) { racing = false; hooks.toTitle(); ui.message(text, 'warn', 6); }
           } else failed = text;                        // the server stopped the race: its 'end' follows
           say(text);
@@ -111,9 +108,8 @@ function createOnline(hooks) {
 
     leave() {
       raceToken++;
-      const n = net;
-      net = null; lobby = null; racing = false; status = failed = '';
-      if (n) n.close();
+      net?.close();
+      net = lobby = null; racing = false; status = failed = '';
       show();
     },
 
@@ -125,8 +121,8 @@ function createOnline(hooks) {
     // (a setting the room itself just put in the menu is no change of this player's: sent back, two of them would
     // chase each other round the room for good)
     setting(key, value) { if (!applying && net?.isHost && LOBBY_KEYS.includes(key) && lobby?.state === 'lobby') net.settings({ [key]: value }); },
-    profile() { if (net) net.profile({ car: ui.settings.car }); },
-    away(hidden) { if (net && racing) net.away(hidden); },
+    profile() { net?.profile({ car: ui.settings.car }); },
+    away(hidden) { if (racing) net?.away(hidden); },
     update(dt) { net?.update(dt); },
   };
   return online;

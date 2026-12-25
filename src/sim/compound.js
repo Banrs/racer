@@ -76,9 +76,10 @@ const lerpAt = (xs, ys, x) => {
 
 // The grip of a tyre of compound c at temperature T (deg C), wear (0 new .. 1 finished), on a track holding water
 // (0..1), with dirt (0..1) on its tread: a share of what the weather leaves a fresh Soft at temperature.
+const wetShare = (c, water) => lerpAt(WET_W, c.wet, water);
 function tyreGrip(c, T, wear, water = 0, dirt = 0) {
   const cold = saturate((c.window[0] - T) / COLD[0]) * COLD[1], hot = saturate((T - c.window[1]) / HOT[0]) * HOT[1];
-  return c.grip * (1 - cold - hot) * (1 - WEAR_GRIP * wear - CLIFF[1] * smoothstep(CLIFF[0], 1, wear)) * lerpAt(WET_W, c.wet, water) * (1 - DIRT[0] * dirt);
+  return c.grip * (1 - cold - hot) * (1 - WEAR_GRIP * wear - CLIFF[1] * smoothstep(CLIFF[0], 1, wear)) * wetShare(c, water) * (1 - DIRT[0] * dirt);
 }
 // The temperature (deg C) a tyre holds doing work and carrying flex (about 0.7 and 0.57 at a Pro's pace) on that track.
 function tyreHeat(c, work, flex, water = 0) {
@@ -149,4 +150,4 @@ function updateTyres(car, dt, water) {
   ty.k = Math.min(ty.grip[0] + ty.grip[1], ty.grip[2] + ty.grip[3]) / 2;
 }
 
-export { COMPOUNDS, COMPOUND_IDS, START_TEMP, FLOOR as TYRE_FLOOR, tyreGrip, tyreHeat, tyreState, wearScale, pickCompound, fitTyres, updateTyres };
+export { COMPOUNDS, COMPOUND_IDS, START_TEMP, FLOOR as TYRE_FLOOR, wetShare, tyreGrip, tyreHeat, tyreState, wearScale, pickCompound, fitTyres, updateTyres };

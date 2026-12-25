@@ -1,21 +1,11 @@
-// Render-only bindings. Leave the model, its part IDs, the passenger
-// restraints and the static pedal pins unchanged. The driver's belts lie
-// in the seat while it is empty; a driver aboard wears a harness of
-// their own (people/gear.js).
+// The cabin's own moving parts: the pedals, the driver's belts, and a scanned car's wiper (cars.js). Their vertices are numbered
+// as parts when the car is baked (tools/bake/cabin.mjs), above the numbers a model gives its parts itself. The driver's belts lie
+// in the seat while it is empty; a driver aboard wears a harness of their own (people/gear.js).
 import { WHEEL_PATH } from '../world/people/cabin.js';
 
-const BRAKE = 247, THROTTLE = 248, BELT = 249;
+const BRAKE = 247, THROTTLE = 248, BELT = 249, WIPER = 250;
 
-function cabinParts(body, rig) {
-  const parts = body.parts ? body.parts.slice() : new Uint8Array(body.zones.length);
-  const tag = (range, part) => parts.fill(part, range.first, range.first + range.count);
-  tag(rig.pedals[0], BRAKE);
-  tag(rig.pedals[1], THROTTLE);
-  tag(rig.belt, BELT);
-  return parts;
-}
-
-// Same binding for geometry, history and shadows. The three cabin
+// One binding for geometry, history and shadows. The three cabin
 // channels share the baked helmet's slot on cars with a skinned driver.
 function cabinMotionWgsl(model) {
   const rig = model.driverRig;
@@ -41,4 +31,4 @@ fn cabinMotion(a: Art, part: i32, controls: vec3f) -> Art {
 }`;
 }
 
-export { cabinParts, cabinMotionWgsl };
+export { BRAKE, THROTTLE, BELT, WIPER, cabinMotionWgsl };

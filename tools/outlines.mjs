@@ -1,6 +1,6 @@
 // node tools/outlines.mjs: writes src/world/circuits/outlines.js, the shape of every circuit for the track selector.
 // Building a circuit's track takes up to a second and tens of megabytes, too much for a page that shows them all, so its
-// centreline, heights and corners are read out here once. test/tracks.test.mjs fails when they no longer match the track.
+// centreline, heights and corners are read out here once. test/survey-ground.test.mjs fails when they no longer match the track.
 import { writeFileSync } from 'node:fs';
 import { CIRCUITS } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';

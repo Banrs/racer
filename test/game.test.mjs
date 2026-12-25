@@ -1,33 +1,22 @@
-// The race session (src/game/game.js) without a renderer: field building and the HUD's delta to the best lap. And
-// the online flow's end of a race (src/game/online.js).
+// The race session (src/game/game.js) without a renderer: field building, the HUD's delta to the best lap, the results.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { Particles, rearLampScale, spraySizeScale } from '../src/render/particles.js';
-import { encodeJSON } from '../src/net/protocol.js';
-import { course } from './helpers.mjs';
-
-globalThis.window ??= { innerHeight: 900 };          // (snapshot() reads the window's height)
-const { Game, raceSeed, startSetting } = await import('../src/game/game.js');
-const { createOnline } = await import('../src/game/online.js');
+import { course, gamesOn, model } from './helpers.mjs';
 
 const track = await course('arvenne');
-const model = (id, cls) => ({ id, class: cls, anchors: {}, dims: { wheelbase: 3.4, height: 1.05, width: 1.9, length: 5.2 }, body: null });
-const models = [model('ferrari_499p', 'lmh'), model('rb17', 'f1')];
-// the renderer's objects: every call does nothing
-const noop = () => {};
-const cars = new Proxy({}, { get: (t, k) => (k in t ? t[k] : noop), set: (t, k, v) => { t[k] = v; return true; } });
-const game = () => new Game({ track, cars, models, sampler: { height: () => 0 }, setEvening: null });
+const game = await gamesOn(track);
+const { raceSeed, startSetting } = await import('../src/game/game.js');     // (once gamesOn has set up window)
 
 test('mixed fields of small grids start, the player within their own class', () => {
   const g = game();
   // (each start plans a racing line per class, about a second: the cases that went wrong)
-  for (const [car, n, slot] of [['ferrari_499p', 4, 3], ['ferrari_499p', 8, 0], ['rb17', 16, 15], ['rb17', 4, 3]]) {
+  for (const [car, n, slot] of [['ferrari_499p', 4, 3], ['ferrari_499p', 8, 0], ['redbull_rb17', 16, 15], ['redbull_rb17', 4, 3]]) {
     g.start({ car, cars: n, playerSlot: slot, field: 'mixed', laps: 1 });
     const pl = g.race.player, grid = g.carModels.map((m) => m.class[0]).join('');
     assert.ok(pl, `${car} ${n} cars, slot ${slot}: a player`);
     assert.match(grid, /^f+l+$/, `${car} ${n} cars: F1 cars first, then Le Mans cars`);
-    assert.equal(grid[pl.index], car === 'rb17' ? 'f' : 'l', `${car} ${n} cars, slot ${slot}: the player's class (${grid}, at ${pl.index})`);
+    assert.equal(grid[pl.index], car === 'redbull_rb17' ? 'f' : 'l', `${car} ${n} cars, slot ${slot}: the player's class (${grid}, at ${pl.index})`);
   }
 });
 
@@ -36,24 +25,10 @@ test('a race started from the menu draws its own seed, so no two share a weather
   for (let i = 0; i < 50; i++) { const s = raceSeed(); assert.ok(Number.isInteger(s) && s > 0 && s <= 0x7fffffff); seeds.add(s); }
   assert.ok(seeds.size > 45, 'a new seed each time');
   // the seed reaches the race's weather: two seeds, two timelines; the same seed, the same one
-  const g = game(), timeline = (seed) => { g.start({ car: 'rb17', cars: 2, playerSlot: 1, laps: 1, weather: 'changeable', seed }); return [...g.race.weather.rate]; };
+  const g = game(), timeline = (seed) => { g.start({ car: 'redbull_rb17', cars: 2, playerSlot: 1, laps: 1, weather: 'changeable', seed }); return [...g.race.weather.rate]; };
   const [a, b] = [...seeds];
   assert.notDeepEqual(timeline(a), timeline(b));
   assert.deepEqual(timeline(a), timeline(a));
-  // main.js needs a browser, so read it: startRace passes a new seed, and an online race's (o.net) replaces it
-  const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
-  assert.match(main, /g\.start\(\{[^}]*seed: o\.seed \?\? raceSeed\(\), \.\.\.o\.net \}\)/);
-});
-
-test('the title changes its time of day without a new race', () => {
-  const suns = [], g = new Game({ track, cars, models, sampler: { height: () => 0 }, setEvening: (t) => suns.push(t) });
-  g.start({ demo: true, car: 'rb17', timeOfDay: 'afternoon' });
-  const race = g.race;
-  g.update(1 / 60);
-  g.setTimeOfDay('night');
-  assert.equal(suns.at(-1), 2.05, 'the middle of the night');
-  g.update(1 / 60);
-  assert.deepEqual([g.race === race, g.evening, suns.at(-1)], [true, 2.05, 2.05], 'the same race, and it stays there');
 });
 
 test('a race whose weather moves runs from its first frame', () => {
@@ -66,7 +41,7 @@ test('a race whose weather moves runs from its first frame', () => {
 
 test('after a standing start the delta to the best lap stays continuous through lap 2', () => {
   const g = game();
-  g.start({ car: 'rb17', cars: 2, playerSlot: 1, start: 'standing', laps: 3 });
+  g.start({ car: 'redbull_rb17', cars: 2, playerSlot: 1, start: 'standing', laps: 3 });
   const race = g.race, pl = race.player;
   let prev = null, worst = 0, jump = 0, seen = 0;
   for (let i = 0; i < 20 * 400 && pl.lapsDone < 2; i++) {
@@ -96,14 +71,14 @@ test('the Start setting the menu edits is the one the race follows', () => {
   assert.equal(startSetting(['lmh', undefined, 'track'], false, 3), 'startLM');
   assert.equal(startSetting(['gt3'], true, 20), 'startLM', 'GT3 cars race with Le Mans cars');
   const g = game(), starts = { startF1: 'standing', startLM: 'rolling' };
-  for (const [car, field, n] of [['ferrari_499p', 'mixed', 1], ['ferrari_499p', 'mixed', 3], ['rb17', 'same', 1]]) {
+  for (const [car, field, n] of [['ferrari_499p', 'mixed', 1], ['ferrari_499p', 'mixed', 3], ['redbull_rb17', 'same', 1]]) {
     g.start({ car, cars: n, playerSlot: 0, field, laps: 1, ...starts });
-    const key = startSetting([car === 'rb17' ? 'f1' : 'lmh'], field === 'mixed', n);
+    const key = startSetting([car === 'redbull_rb17' ? 'f1' : 'lmh'], field === 'mixed', n);
     assert.equal(g.race.start, starts[key], `${car}, ${field}, ${n} cars: the race follows ${key}`);
     assert.equal(key, g.carModels.some((m) => m.class === 'f1') ? 'startF1' : 'startLM', `${car}, ${field}, ${n} cars: the setting for the field as it is`);
   }
   // a network race: the drivers' own cars count
-  const humans = [{ slot: 0, name: 'A', car: 'ferrari_499p' }, { slot: 1, name: 'B', car: 'rb17' }];
+  const humans = [{ slot: 0, name: 'A', car: 'ferrari_499p' }, { slot: 1, name: 'B', car: 'redbull_rb17' }];
   g.start({ car: 'ferrari_499p', cars: 2, playerSlot: 0, heroSlot: 0, humans, field: 'same', laps: 1, ...starts });
   assert.equal(g.race.start, 'standing');
 });
@@ -112,7 +87,7 @@ test('with the controls off a start waits for the driver, and a race under way r
   const g = game(), dt = 1 / 20;
   const run = (seconds, on) => { g.inputEnabled = on; for (let i = 0; i < seconds / dt; i++) g.update(dt); };
   // a grid: the lights wait through the intro; past the green the race goes on behind the results
-  g.start({ car: 'rb17', cars: 2, playerSlot: 1, start: 'standing', laps: 1 });
+  g.start({ car: 'redbull_rb17', cars: 2, playerSlot: 1, start: 'standing', laps: 1 });
   let race = g.race;
   run(2, false);
   assert.equal(race.phase, 'grid');
@@ -124,7 +99,7 @@ test('with the controls off a start waits for the driver, and a race under way r
   assert.ok(Math.abs(race.time - t0 - 2) < 0.01, `2 s with the controls off: the race clock moved ${(race.time - t0).toFixed(2)} s`);
   assert.ok(race.cars[0].raceDist > d0 + 10, 'the rival drives on');
   // a formation lap back to the grid waits too
-  g.start({ car: 'rb17', cars: 2, playerSlot: 1, start: 'formation', laps: 1 });
+  g.start({ car: 'redbull_rb17', cars: 2, playerSlot: 1, start: 'formation', laps: 1 });
   race = g.race;
   d0 = race.cars[0].s;
   run(2, false);
@@ -148,7 +123,7 @@ test('with the controls off a start waits for the driver, and a race under way r
 
 test('results: a car still running has no time, and the page follows the classification until it is final', () => {
   const g = game();
-  g.start({ car: 'rb17', cars: 4, playerSlot: 3, laps: 2 });
+  g.start({ car: 'redbull_rb17', cars: 4, playerSlot: 3, laps: 2 });
   const race = g.race, me = race.player, [a, b, c] = race.cars.filter((x) => x !== me);
   const home = (car, t, penalty = 0) => { car.finished = true; car.finishTime = t; car.lapsDone = race.laps; car.penalty = penalty; };
   const rows = () => { const r = g.results(), by = {}; for (const e of r.classification) by[e.car] = e; return [r, by]; };
@@ -183,75 +158,11 @@ test('results: a car still running has no time, and the page follows the classif
   assert.equal(g.results().final, true);
 });
 
-// A connected client with a fake socket; msg() feeds it a server message.
-function connect(screen = 'title') {
-  const sockets = [], views = [];
-  const prev = { location: globalThis.location, WebSocket: globalThis.WebSocket };
-  globalThis.location = { protocol: 'http:', host: '127.0.0.1:8642' };
-  globalThis.WebSocket = class { constructor() { this.readyState = 1; sockets.push(this); } send() {} close() { this.readyState = 3; } };
-  const calls = { toTitle: 0, startRace: 0 };
-  const ui = { screen, settings: { car: 'ferrari_499p' }, showLobby: (v) => views.push(v), setSetting: noop, message: noop };
-  const fake = { race: { cars: [] }, raceOptions: {}, afterStep: null };
-  let build = Promise.resolve();
-  const online = createOnline({ ui, game: () => fake, switchCircuit: () => build, startRace: () => { calls.startRace++; }, toTitle: () => { calls.toTitle++; } });
-  online.connect('127.0.0.1:8642', 'Me');
-  const ws = sockets[0], msg = (m) => ws.onmessage({ data: encodeJSON(m).buffer });
-  msg({ type: 'welcome', id: 9 });
-  const restore = () => { globalThis.location = prev.location; globalThis.WebSocket = prev.WebSocket; };
-  return { ui, views, calls, msg, restore, online, slowBuild: () => { let go; build = new Promise((r) => { go = r; }); return () => go(); } };
-}
-const config = (humans) => ({ seed: 1, cars: 4, settings: { circuit: 'arvenne' }, humans });
-const tick = () => new Promise((r) => setTimeout(r, 5));
-
-test('online: the end of a race this client is not in leaves it where it is', async () => {
-  const c = connect();
-  try {
-    c.msg({ type: 'race', config: config([{ id: 3, name: 'Other', car: 'ferrari_499p', slot: 0 }]) });
-    await tick();
-    c.ui.screen = 'hud';                                // (an offline race meanwhile)
-    c.msg({ type: 'end' });
-    assert.equal(c.calls.startRace, 0);
-    assert.equal(c.calls.toTitle, 0);
-  } finally { c.restore(); }
-});
-
-test('online: the end of a race takes its driver back to the lobby, not from the results', async () => {
-  for (const [screen, back] of [['hud', 1], ['results', 0]]) {
-    const c = connect();
-    try {
-      c.msg({ type: 'race', config: config([{ id: 9, name: 'Me', car: 'ferrari_499p', slot: 0 }]) });
-      await tick();
-      assert.equal(c.calls.startRace, 1);
-      c.ui.screen = screen;
-      c.msg({ type: 'end' });
-      assert.equal(c.calls.toTitle, back, `on ${screen}`);
-    } finally { c.restore(); }
-  }
-});
-
-test('online: an end while the circuit builds clears the status and starts nothing', async () => {
-  const c = connect();
-  try {
-    const built = c.slowBuild();
-    c.msg({ type: 'race', config: config([{ id: 9, name: 'Me', car: 'ferrari_499p', slot: 0 }]) });
-    await tick();
-    assert.equal(c.views.at(-1).status, 'Building the circuit…');
-    c.msg({ type: 'end' });
-    built();
-    await tick();
-    assert.equal(c.calls.startRace, 0);
-    assert.equal(c.calls.toTitle, 1, 'out of the loading screen');
-    assert.equal(c.views.at(-1).status, '');
-  } finally { c.restore(); }
-});
-
-test('The two projectors follow the rendered car and its Auto, On and Off switch', () => {
+test('The two projectors follow the rendered car and its Auto, On and Off switch', async () => {
   const lampCar = { ...model('redbull_rb17', 'track'), wiper: true,
-    anchors: { headlights: [[-0.9, 0.52, -2.09], [0.9, 0.52, -2.09]] } };
-  const g = new Game({ track, cars, models: [lampCar], sampler: { height: () => 0 }, setEvening: null });
-  const packed = [];
-  g.renderer = { sunSin: 0.5, time: 0, rain: 0 };
-  g.lights = { clearDynamic() { packed.length = 0; }, addDynamic(l) { packed.push(structuredClone(l)); }, dynFree() { return 32 - packed.length; } };
+    anchors: { chase: [0, 0.7, 0], headlights: [[-0.9, 0.52, -2.09], [0.9, 0.52, -2.09]] } };
+  const packed = [], lights = { clearDynamic() { packed.length = 0; }, addDynamic(l) { packed.push(structuredClone(l)); }, dynFree() { return 32 - packed.length; } };
+  const g = (await gamesOn(track, [lampCar], { lights }))();
   g.start({ car: lampCar.id, cars: 2, playerSlot: 1, laps: 1 });
   const read = () => { g.update(0); return packed.filter(l => l.kind === 2).map(l => l.owner); };
   assert.deepEqual(read(), []);
@@ -270,16 +181,17 @@ test('The two projectors follow the rendered car and its Auto, On and Off switch
 test('each rear strip follows the brake and its own mount without duplicating the warning lamp', () => {
   const g = game();
   g.start({ car: 'ferrari_499p', cars: 1, playerSlot: 0, laps: 1 });
-  g.renderer = { sunSin: -0.1, time: 0, rain: 1 };
+  g.renderer.sunSin = -0.1; g.renderer.rain = 1;
   g.update(0);
   const packed = [], rs = g.rs[0], warning = [0, 0.4, 2.2];
-  g.camera.world.set(rs.pos, 12);
+  g.camera.eye.set(rs.pos);
   g.carModels = [{ anchors: { taillights: [[-0.8, 0.5, 2], [0.8, 0.5, 2], warning], rainLight: warning } }];
   const render = (brake, free = 8) => {
     packed.length = 0;
     g.race.player.brake = brake;
     rs.lamp = 1;
-    g._rearLights({ addDynamic(l) { packed.push(structuredClone(l)); }, dynFree() { return free; } }, 1);
+    g.lights = { addDynamic(l) { packed.push(structuredClone(l)); }, dynFree() { return free; } };
+    g._rearLights(1);
     return packed.filter(l => l.tailCar === 0);
   };
   const [a, b] = render(0);
@@ -293,7 +205,7 @@ test('each rear strip follows the brake and its own mount without duplicating th
 test('tyre speed changes the sizes and cross sections of wet spray at constant swept volume', () => {
   const g = game();
   g.start({ car: 'ferrari_499p', cars: 1, playerSlot: 0, laps: 1 });
-  g.renderer = { rain: 1, wind: [0, 0, 0] };
+  g.renderer.rain = 1;
   const car = g.race.player;
   car.reset(120, 0, 55);
   g.camera.world.set(car.pos, 12);
@@ -301,7 +213,7 @@ test('tyre speed changes the sizes and cross sections of wet spray at constant s
   wheel.contact = true;
   wheel.surface = 0;
   function emit(tread, wet, quality) {
-    g.wet = wet;
+    g.renderer.wetness = wet;
     wheel.omega = tread / wheel.radius;
     const fx = g.fx = new Particles();
     fx.setQuality(quality);
@@ -355,8 +267,8 @@ test('a distant car trails the same plume at any frame rate', () => {
   const plume = (hz, wet) => {
     const g = game();
     g.start({ car: 'ferrari_499p', cars: 1, playerSlot: 0, laps: 1 });
-    g.renderer = { rain: 1, wind: [0, 0, 0] };
-    g.wet = wet;
+    g.renderer.rain = 1;
+    g.renderer.wetness = wet;
     const car = g.race.player, fx = g.fx = new Particles();
     car.reset(120, 0, 70);
     for (const w of car.wheels) { w.contact = true; w.surface = 0; }

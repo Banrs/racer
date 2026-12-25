@@ -1,43 +1,25 @@
-import { clamp, smoothstep } from '../core/math.js';
+import { smoothstep } from '../core/math.js';
 
 // Keep optical pooling above the aggregate and the tyre's volume through
 // the texture on the same drainage law. The tyre uses the mean texture
 // of the pavement instead of sampling its sub-centimetre stone masks.
 const REFERENCE_FILM = 0.0005; // m, calibration point for the entrained fractions
 const WGSL_DRAINAGE = /* wgsl */`
-// Drainage approximation for the racing surface. Metric Gallaway equation
-// (TII DN-GEO-03031 §11.3.2). Returns depth above aggregate peaks in mm.
-// Approximate path length on the local tangent plane, with a cambered
-// centre crown on near-level sections and a single fall on banked turns.
-fn filmDepth(normal: vec3f, lateral: vec2f, d: f32, halfWidth: f32, textureMM: f32) -> f32 {
-  let fall = normal.xz / max(normal.y, 0.1);
-  let across = dot(fall, lateral);
-  let slope = length(fall);
-  let single = smoothstep(0.006, 0.027, abs(across));
-  let path = mix(abs(d), halfWidth + sign(across) * d, single);
-  let run = clamp(path * max(1.0, slope / max(0.012, abs(across))), 0.25, 18.0);
-  let grade = max(1.0, 100.0 * slope);
-  let rate = max(0.0, view.venue.y);
-  return 0.103 * pow(textureMM, 0.11) * pow(run, 0.43) * pow(rate, 0.59) / pow(grade, 0.42) - textureMM;
+// Drainage of the racing surface: the metric Gallaway equation (TII DN-GEO-03031, 11.3.2), for run metres of road that
+// drain through a place and its fall (world/track/drainage.js). The water's depth above the tops of the stones, in mm.
+fn filmDepth(run: f32, fall: f32, textureMM: f32) -> f32 {
+  return 0.103 * pow(textureMM, 0.11) * pow(max(run, 0.25), 0.43) * pow(max(view.venue.y, 0.0), 0.59) / pow(max(100.0 * fall, 0.5), 0.42) - textureMM;
 }
 `;
 
-// The track frame measures rise in the positive left direction. Reverse
-// it to get the same downhill direction as the road normal in filmDepth.
-// Retain the slow stored water fraction through the onset/end of a shower.
-function sweptFilm(frame, lateral, rate, stored) {
+// The water (m) a tyre meets where `run` metres of road drain with the slope `fall`: the depth from the base of the
+// texture, as the tread squeezes the water out of the stones too. Keeps the slow stored water fraction through the
+// onset and the end of a shower.
+function sweptFilm({ run, fall }, rate, stored) {
   if (stored <= 0) return 0;
   const residual = REFERENCE_FILM * stored * stored;
-  if (!frame || !(rate > 0.05)) return residual;
-  const d = clamp(lateral - frame.edgeShift, -frame.hw, frame.hw);
-  const across = -frame.slope, slope = Math.hypot(across, frame.grade);
-  const single = smoothstep(0.006, 0.027, Math.abs(across));
-  const path = Math.abs(d) * (1 - single) + (frame.hw + Math.sign(across) * d) * single;
-  const run = clamp(path * Math.max(1, slope / Math.max(0.012, Math.abs(across))), 0.25, 18);
-  const grade = Math.max(1, 100 * slope);
-  // Depth from the base of the texture in metres. The tread also squeezes
-  // water out of the aggregate where there is no continuous specular film.
-  const depth = 0.000103 * 0.71 ** 0.11 * run ** 0.43 * rate ** 0.59 / grade ** 0.42;
+  if (!(rate > 0.05)) return residual;
+  const depth = 0.000103 * 0.71 ** 0.11 * Math.max(run, 0.25) ** 0.43 * rate ** 0.59 / Math.max(100 * fall, 0.5) ** 0.42;
   return residual + (depth * stored * stored - residual) * smoothstep(0.05, 2, rate);
 }
 

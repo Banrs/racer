@@ -2,7 +2,8 @@
 // a level base, slowly turning. Drawn on a 2D canvas, so it needs neither the GPU nor the circuit's world.
 // The course is drawn piece by piece from the far side to the near one, each with its wall and then its stretch of road, so
 // from any side what is in front covers what is behind. A wall is lit by the way it faces and coloured by its height.
-// When the circuit is chosen it lies down flat into the title's plan of it (fly).
+// It turns about its middle in one scale, whichever way it is seen, and lies down flat into the title's plan of it when it is
+// chosen (fly).
 import { DEG, clamp, damp, smoothstep, wrapAngle } from '../core/math.js';
 
 const START = { turn: -0.5, tilt: 34 * DEG }, TILT = [14 * DEG, 90 * DEG];       // (tilt: 90 degrees looks straight down)
@@ -15,6 +16,17 @@ const LIGHT = [-0.55, 0.835];                                // where the light 
 const extent = (s) => Math.max(s.box[2] - s.box[0], s.box[3] - s.box[1], 1);
 // how many times too tall the heights are drawn, so that they can be seen at all
 const heightScale = (s) => clamp(Math.round(TALL * extent(s) / Math.max(s.rise, 1)), 1, 12);
+// The middle of the course: of the smallest circle round it (found by stepping toward the farthest point, ever less), and how far
+// the course reaches from there
+function middle({ points: P }) {
+  let x = P[0], z = P[1], reach = 0;
+  for (let k = 1; k <= 400; k++) {
+    let far = 0; reach = -1;
+    for (let i = 0; i < P.length; i += 2) { const d = Math.hypot(P[i] - x, P[i + 1] - z); if (d > reach) { reach = d; far = i; } }
+    if (k < 400) { x += (P[far] - x) / (k + 1); z += (P[far + 1] - z) / (k + 1); }
+  }
+  return { x, z, reach };
+}
 const RAMP = [[34, 48, 72], [58, 92, 134], [128, 122, 138], [226, 124, 84]];          // the base's rim, low ground, middle, high
 
 class Relief {
@@ -35,7 +47,7 @@ class Relief {
       const a = (i - EVEN + n) % n * 2, b = (i + 1 + EVEN) % n * 2, x = P[b] - P[a], z = P[b + 1] - P[a + 1], l = Math.hypot(x, z) || 1;
       this.normals[i * 2] = -z / l; this.normals[i * 2 + 1] = x / l;
     }
-    this.paints = null;
+    this.paints = null; this.middle = middle(shape);
   }
   drag(dx, dy, dt = 1 / 60) {
     this.idle = 0; this.held = true;
@@ -67,19 +79,19 @@ class Relief {
   // Where every point stands in the picture, w x h pixels: x, y of the road, y of the base under it (this.at)
   place(w, h) {
     const { shape: s, at, flight: f } = this, n = s.heights.length, tall = heightScale(s) * Math.cos(this.tilt), c = Math.cos(this.turn), q = Math.sin(this.turn), flat = Math.sin(this.tilt), foot = FOOT * extent(s) * Math.cos(this.tilt);
-    const mx = (s.box[0] + s.box[2]) / 2, mz = (s.box[1] + s.box[3]) / 2;
-    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    const M = this.middle, up = Math.max(s.rise, 1) * heightScale(s) + FOOT * extent(s);          // (up: how high it stands over its base)
     for (let i = 0; i < n; i++) {
-      const x = s.points[i * 2] - mx, z = s.points[i * 2 + 1] - mz, X = x * c - z * q, G = (x * q + z * c) * flat, Y = G - s.heights[i] * tall - foot;
+      const x = s.points[i * 2] - M.x, z = s.points[i * 2 + 1] - M.z, X = x * c - z * q, G = (x * q + z * c) * flat, Y = G - s.heights[i] * tall - foot;
       at[i * 3] = X; at[i * 3 + 1] = Y; at[i * 3 + 2] = G;
-      x0 = Math.min(x0, X); x1 = Math.max(x1, X); y0 = Math.min(y0, Y); y1 = Math.max(y1, G);
     }
     const F = this.frame ?? { left: 0.1, right: 0.9, top: 0.1, bottom: 0.9 }, wide = (F.right - F.left) * w, high = (F.bottom - F.top) * h;
-    let k = 0.88 * Math.min(wide / Math.max(x1 - x0, 1), high / Math.max(y1 - y0, 1)), ox = (F.left + F.right) / 2 * w - (x0 + x1) / 2 * k, oy = (F.top + F.bottom) / 2 * h - (y0 + y1) / 2 * k;
+    // (as large as fits turned any way round, tilted up to 45 degrees. From straight above it may go on behind the page's edges)
+    let k = 0.96 * Math.min(wide / (2 * M.reach), high * Math.SQRT2 / (2 * M.reach + up)), ox = (F.left + F.right) / 2 * w, oy = (F.top + F.bottom) / 2 * h + up * Math.cos(this.tilt) / 2 * k;
     if (f) {
       const u = smoothstep(0, 1, f.t), long = 600 / extent(s), R = f.rect;
       const plan = Math.min(R.width / ((s.box[2] - s.box[0]) * long + 60), R.height / ((s.box[3] - s.box[1]) * long + 60));
-      k += (plan * long - k) * u; ox += (R.left + R.width / 2 - ox) * u; oy += (R.top + R.height / 2 - oy) * u;
+      const mx = M.x - (s.box[0] + s.box[2]) / 2, mz = M.z - (s.box[1] + s.box[3]) / 2;      // (the plan stands by the middle of its box)
+      k += (plan * long - k) * u; ox += (R.left + R.width / 2 + mx * plan * long - ox) * u; oy += (R.top + R.height / 2 + mz * plan * long - oy) * u;
     }
     for (let i = 0; i < n * 3; i += 3) { at[i] = ox + at[i] * k; at[i + 1] = oy + at[i + 1] * k; at[i + 2] = oy + at[i + 2] * k; }
     return k;
@@ -130,7 +142,7 @@ class Relief {
     const lap = this.traced >= 1 && !this.still && u < 1, head = Math.floor(this.lap * n), tail = Math.round(n * 0.05);
     const marks = new Map(s.sectorMarks.map((i) => [i % n, 1])); marks.set(0, 2);
     const dot = (i, r, fill, edge) => { const o = i * 3; c.beginPath(); c.arc(at[o], at[o + 1], r * size, 0, 2 * Math.PI); c.fillStyle = fill; c.fill(); if (edge) stroke(edge, 1.6); };
-    const mark = (i) => { if (marks.get(i) === 2) dot(i, 6.4, '#ff8556', '#fff8ee'); else dot(i, 4, '#fff', '#1a2130'); };
+    const mark = (i) => { if (marks.get(i) === 2) dot(i, 6.4, '#ff8655', '#fff8ee'); else dot(i, 4, '#fff', '#1a2130'); };
     for (const i of this.sort()) {
       if (i >= upto) continue;
       const a = i * 3, b = (i + 1) % n * 3, x0 = at[a], dx = at[b] - x0;
@@ -151,23 +163,23 @@ class Relief {
       // its stretch of road, with a dark edge that parts it from whatever it passes in front of; the edge ends square, and the
       // road runs on a little into the stretches either side, so nothing shows where they meet
       c.lineCap = 'butt'; road(i, i + 1); stroke('rgba(5,9,16,.85)', 6.4);
-      c.lineCap = 'round'; road(i === 0 ? 0 : i - 1, Math.min(i + 2, upto)); stroke('#f3efe8', 3.4);
+      c.lineCap = 'round'; road(i === 0 ? 0 : i - 1, Math.min(i + 2, upto)); stroke('#f5f2ec', 3.4);
       if (lap) {
         const behind = (head - i + n) % n;                     // (what the light has just passed still glows)
-        if (behind > 0 && behind <= tail) { c.globalAlpha = (1 - u) * (1 - behind / tail) ** 0.7; road(i, i + 1); stroke('#ff8556', 4.2); c.globalAlpha = 1; }
+        if (behind > 0 && behind <= tail) { c.globalAlpha = (1 - u) * (1 - behind / tail) ** 0.7; road(i, i + 1); stroke('#ff8655', 4.2); c.globalAlpha = 1; }
         if (!behind) { c.globalAlpha = 1 - u; dot(i, 5, '#ffd9c2'); c.globalAlpha = 1; }
       }
       if (marks.has(i)) mark(i);
     }
     // where the course runs behind higher ground it still shows through, faintly
     c.globalAlpha = 0.2;
-    road(0, upto === n ? n : Math.max(0, upto - 1)); stroke('#f3efe8', 2.2);
+    road(0, upto === n ? n : Math.max(0, upto - 1)); stroke('#f5f2ec', 2.2);
     c.globalAlpha = 0.35;
     for (const i of marks.keys()) if (i < upto) mark(i);
     c.globalAlpha = 1;
   }
 
-  // One frame; true once a flight has ended
+  // One frame
   tick(dt, w, h, dpr) {
     this.update(dt); this.draw(w, h, dpr);
     const f = this.flight;

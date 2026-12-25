@@ -1,7 +1,6 @@
 // What reflections can meet besides the venue (render/rtscene.js): the trees' grid and the cars' own colours.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { lampPatches, treeGrid } from '../src/render/rtscene.js';
 import { decodeCarGeometry } from '../src/world/carassets.js';
 import { ZONE } from '../src/world/carslot.js';
@@ -45,9 +44,4 @@ test("a car's lenses become patches that keep their place, size and candelas", a
   assert.equal(lampPatches({ ...mesh, zones: Array(12).fill(ZONE.PAINT) }).length, 0);
   const real = lampPatches((await decodeCarGeometry(CAR_FERRARI_296GT3)).body).filter((patch) => patch[3] === ZONE.TAILLIGHT);
   for (const [x, y, z] of CAR_FERRARI_296GT3.anchors.taillights) assert.ok(real.some((patch) => Math.hypot(patch[0] - x, patch[1] - y, patch[2] - z) < 0.12), 'a patch by each tail lamp');
-});
-test('lacquer has its own pass and leaves the upscaler its history', () => {
-  const ssr = readFileSync(new URL('../src/render/ssr.js', import.meta.url), 'utf8'), light = readFileSync(new URL('../src/render/lighting.js', import.meta.url), 'utf8');
-  assert.match(ssr, /fn lacquer\(/); assert.match(ssr, /coatedMat\(mat\)\) \{\s+\/\/ \(lacquer: its own pass\)/);
-  assert.match(light, /select\(luma\(dynRefl\), 0\.0, coated\)/);
 });

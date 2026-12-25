@@ -14,11 +14,11 @@ const FORM = 0.0012;         // the session's form: about this share of the lap 
 
 // The rivals' laps. car: the sim Car the lap is driven in (the player's: its racing line and parameters), rivals:
 // driver ids, the quickest on the day first. Returns [{ id, time (s) }], pole first.
-function rivalLaps(car, rivals, difficulty, seed = 0) {
+function rivalLaps(car, rivals, difficulty, seed) {
   const n = rivals.length, hi = soloLap(car, 1, difficulty), lo = soloLap(car, 0, difficulty), rnd = mulberry32((seed ^ 0x51a7c0de) >>> 0);
   return rivals.map((id, k) => {
-    const skill = n > 1 ? 1 - k / (n - 1) : 1, form = (rnd() + rnd() + rnd() - 1.5) * 2 * FORM;
-    return { id, time: lerp(lo, hi, skill) * (1 - ONE_LAP * (rivalOf(id)?.quali ?? 0)) * (1 + form) };
+    const skill = 1 - k / (n - 1), form = (rnd() + rnd() + rnd() - 1.5) * 2 * FORM;
+    return { id, time: lerp(lo, hi, skill) * (1 - ONE_LAP * rivalOf(id).quali) * (1 + form) };
   }).sort((a, b) => a.time - b.time);
 }
 
@@ -33,8 +33,7 @@ function classify(laps, lap) {
 // What a lap is up against, for the session's intro: pole, then the laps that open the top five, the top ten and
 // the last row (laps: the rivals', pole first). Returns [{ label, time, code (pole's driver) }].
 function lapTargets(laps) {
-  const n = laps.length, out = [{ label: 'Pole', time: laps[0].time, code: DRIVERS[laps[0].id][0].slice(0, 3) }];
-  if (n >= 6) out.push({ label: 'Top five', time: laps[4].time, code: '' });
+  const n = laps.length, out = [{ label: 'Pole', time: laps[0].time, code: DRIVERS[laps[0].id][0] }, { label: 'Top five', time: laps[4].time, code: '' }];
   if (n >= 12) out.push({ label: 'Top ten', time: laps[9].time, code: '' });
   out.push({ label: 'Last', time: laps[n - 1].time, code: '' });
   return out;

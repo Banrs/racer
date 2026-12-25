@@ -48,10 +48,12 @@ fn readLight(uv: vec2f) -> f32 {
     // The roof, steering wheel and instruments are close, dark and often
     // occupy most of a cockpit frame. Meter through the opening. Use view Z
     // so distant cars and the open sky retain their full metering weight.
+    // (the cabin lies five stops under the road and fills two thirds of the frame: at an eighth of the weight it still
+    // lifted the picture a stop and a half, and the tarmac ahead was a pale wash)
     let pix = clamp(vec2i(st * view.size.xy), vec2i(0), vec2i(view.size.xy) - 1);
     let depth = textureLoad(depthTex, pix, 0);
     let distanceZ = view.camRight.w / max(depth, 1e-7);
-    let nearWeight = mix(0.12, 1.0, smoothstep(0.95, 2.6, distanceZ));
+    let nearWeight = mix(0.04, 1.0, smoothstep(0.95, 2.6, distanceZ));
     let w = (1.1 - 0.91 * length(st - 0.5)) * mix(1.0, nearWeight, params.v.z);
     totalLight += vec4f(log2(0.0025 + min(1.96, y)), smoothstep(0.86, 4.0, y), 1.0, 0.0) * w;
     if (lights.head2.w < 0.5 || depth <= 0.0) { continue; }
@@ -103,7 +105,7 @@ fn readLight(uv: vec2f) -> f32 {
   // (by day white paint in the sun belongs just under the display's white. The local exposure in the final pass holds the
   // sky and the clouds, which used to be what kept the whole picture down)
   let daylight = smoothstep(-0.04, 0.14, view.fog.w);
-  let goal = guide * select(clamp(gain * exp2(mix(0.45, 0.845, daylight)), 0.03, params.v.x), 1.0, params.v.w > 0.0);
+  let goal = guide * select(clamp(gain * exp2(mix(0.9, 1.2, daylight)), 0.03, params.v.x), 1.0, params.v.w > 0.0);
   var ev = log2(goal);
   var coverage = sum.w;
   var lag = 0.0;
@@ -199,15 +201,23 @@ fn wing(uv: vec2f, d: vec2f) -> vec3f {
   return vec4f(sum * 0.1, 1.0);
 }`;
 
+// The camera's one white balance outdoors, for daylight at about 6000 K: white paint in the sun is a trace warm at noon and
+// golden in the evening, a trace cool under cloud and in open shade (whose light is some 8000 K), as in a broadcast.
+const DAYLIGHT = [0.92, 1, 1.045];
+
+// The film curve (film below): f puts middle grey, 0.18, at 0.20 on the screen.
+const FILM = { s: 1.667, t: 0.9 };
+FILM.f = 0.18 ** FILM.s * (0.2 ** (-1 / FILM.t) - 1);
+
 // The visor already has geometry and the HUD is aligned to the pinhole projection. Leave
 // straight lines straight. Apply dispersion, diffraction and the sensor response after AA.
 const FINAL_FS = (hdr) => /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COMMON}
 ${METER}
-// display: peak, paper white, detail gain (legacy TAA; 0 under FSR), 1 for the lens (flare, edge dispersion)
-// flash.x: how far the picture is overexposed, 0 .. 1
-struct PostU { display: vec4f, flash: vec4f }
+// display: peak, paper white, how far the picture is overexposed (0 .. 1), 1 for the lens (flare, edge dispersion)
+// balance: the white balance
+struct PostU { display: vec4f, balance: vec4f }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var scene: texture_2d<f32>;
 @group(0) @binding(2) var<storage, read> meter: Meter;
@@ -223,27 +233,20 @@ struct PostU { display: vec4f, flash: vec4f }
 ${wgslLocalExposure(12)}
 ${wgslHeat(13, 14)}
 
-// Film. Each channel follows a sigmoid in log exposure with a firm toe and a long shoulder, but in a slightly narrowed
-// gamut (Troy Sobotka's AgX inset and its inverse), so a saturated surface drifts towards white as it overexposes, the
-// way dye layers do, instead of hitting the edge of sRGB one channel at a time. Exposed 0.18 is shown at 0.21 by
-// day, with the shadows falling away steeply under it, and at 0.268 at night, on a softer curve.
+// Film: density over log exposure. Each channel's print is (q / (q + f))^t, q its exposure to the power s: s t is the
+// slope the shadows fall away with, about 1.5 as in a negative printed for a screen, and the shoulder is long: a white
+// wall in the sun stands at 0.8, four stops over middle grey at 0.95. It works in a slightly narrowed gamut (Troy Sobotka's AgX
+// inset and its inverse), so a saturated surface drifts towards white as it overexposes, the way dye layers do, instead
+// of hitting the edge of sRGB one channel at a time.
 const FILM_IN = mat3x3f(0.842479, 0.0423282, 0.0423757, 0.0784336, 0.8784686, 0.0784336, 0.0792237, 0.0791661, 0.879143);
 const FILM_OUT = mat3x3f(1.196879, -0.0528969, -0.0529716, -0.0980209, 1.151903, -0.0980435, -0.0990297, -0.0989612, 1.1510737);
 fn film(rgb: vec3f) -> vec3f {
   // Bound first to avoid overflow on the unobstructed solar disc.
   let linear = clamp(rgb, vec3f(0.0), vec3f(1e6));
   let peak = max(linear.x, max(linear.y, linear.z));
-  // At night the toe is lifted and softened: the eye has adapted to the beam, and the unlit verge and the tyre under a
-  // wing still have to be readable. By day black is black.
-  let lowLight = 1.0 - smoothstep(-0.11, 0.05, view.fog.w);
-  let toeWeight = 0.05 * lowLight * (1.0 - smoothstep(0.0, 0.135, luma(linear)));
-  let inset = FILM_IN * linear;
-  let x = inset + sqrt(inset) * toeWeight;
-  let toe = mix(1.42, 1.2, lowLight);
-  let slope = mix(1.5, 1.24, lowLight);
-  let f = pow(0.18, slope) * (pow(mix(0.21, 0.268, lowLight), -1.0 / toe) - 1.0);
-  let q = pow(max(x, vec3f(1e-6)), vec3f(slope));
-  let shown = pow(q / (q + f), vec3f(toe));
+  let x = FILM_IN * linear;
+  let q = pow(max(x, vec3f(1e-6)), vec3f(${FILM.s}));
+  let shown = pow(q / (q + ${FILM.f}), vec3f(${FILM.t}));
   ${hdr ? `// the same picture up to paper white, then the display's headroom for what is brighter
   let excess = max(x - 0.63, vec3f(0.0));
   let extension = 1.0 - pow(1.0 + 0.185 * excess, vec3f(-0.72));
@@ -255,18 +258,15 @@ fn film(rgb: vec3f) -> vec3f {
   // skin are not that pure. Held channels only ever lose light to the plain curve, so a glow still brightens all the way
   // into its core.
   let hold = 0.88 * smoothstep(0.7, 0.95, 1.0 - min(linear.x, min(linear.y, linear.z)) / max(peak, 1e-4));
-  return mix(c, min(c, linear * (max(c.x, max(c.y, c.z)) / max(peak, 1e-4))), hold);
-}
-// The print the negative is copied to. Its dyes stack up, so a pure colour comes out deeper where a screen would only make
-// it brighter; its shadows lean to teal and its highlights to amber. Where it is fully exposed no dye is left, and white is
-// the white of the paper.
-fn printed(c: vec3f) -> vec3f {
-  let hi = max(c.x, max(c.y, c.z));
-  let pure = (hi - min(c.x, min(c.y, c.z))) / max(hi, 1e-5);
-  let tone = smoothstep(0.02, 0.6, luma(c)${hdr ? ' / pu.display.y' : ''});
-  let bare = smoothstep(0.72, 1.0, luma(c)${hdr ? ' / pu.display.y' : ''});
-  let dye = mix(vec3f(0.925, 1.0, 1.02), vec3f(1.034, 1.0, 0.934), tone);
-  return c * (1.0 - 0.22 * pure * pure) * mix(dye, vec3f(1.0), bare);
+  let top = max(c.x, max(c.y, c.z));
+  let held = mix(c, min(c, linear * (top / max(peak, 1e-4))), hold);
+  // The slope that gives the shadows their contrast multiplies their colour with it: shade a little blue comes out navy, a
+  // hedge black-green. Taken back to about what the scene had. (A lamp's own channel is bright, so it keeps its hue.)
+  let toned = mix(held, vec3f(luma(held)), 0.3 - 0.3 * smoothstep(0.0, 0.35, top${hdr ? ' / pu.display.y' : ''}));
+  // A camera turns a clear sky toward cyan and deepens it: in photographs of these circuits its hue is 207 to 213 degrees,
+  // where the exact colour on an sRGB screen stands at 218 and looks violet. What is hardly blue hardly moves.
+  let azure = max(min(toned.b - toned.g, toned.g - toned.r), 0.0);
+  return max(toned + azure * vec3f(-0.4, 0.2, 0.0), vec3f(0.0));
 }
 // The colour of the direct light at a luminance of one: nearly white at noon, orange when it is low.
 fn sunHue() -> vec3f { return view.sunColor.rgb / max(luma(view.sunColor.rgb), 1e-3); }
@@ -310,57 +310,33 @@ fn haloSoft(t: texture_2d<f32>, uv: vec2f) -> vec3f {
   let e = meter.exposure.e / view.preExp.x;
   var rgb = textureLoad(scene, vec2i(in.pos.xy), 0).rgb;
   if (any(bend != vec2f(0.0))) { rgb = colourAt(seen); }
-  var boost = vec3f(0.0);
-  if (pu.display.z > 0.0) {
-    let dx = vec2f(px.x, 0.0); let dy = vec2f(0.0, px.y);
-    let mean = 0.25 * (colourAt(seen + dx) + colourAt(seen - dx) + colourAt(seen + dy) + colourAt(seen - dy));
-    let high = rgb - mean;
-    let edge = luma(abs(high)) / max(0.006 / e, luma(rgb + mean));
-    var strength = 1.0 - 0.84 * smoothstep(0.075, 0.26, edge);
-    boost = strength * clamp(high * pu.display.z, -0.2 * rgb, 0.29 * rgb);
-  }
   if (r2 > 0.22 && pu.display.w > 0.0) {
     let drift = p * r2 * r2 * min(0.00042, 1.8 * px.x);
     let edge = smoothstep(0.22, 0.55, r2);
     rgb.r = mix(rgb.r, colourAt(seen + drift).r, 0.67 * edge);
     rgb.b = mix(rgb.b, colourAt(seen - drift).b, 0.72 * edge);
   }
-  rgb = max(vec3f(0.0), rgb + boost) * e;
+  rgb = max(vec3f(0.0), rgb) * e;
   // Scatter: the share leaving each pixel falls off by octaves of radius. Red spreads a little further than blue, in the
   // glass and in the film base, which is the warm edge around a lamp or a window.
   let glow = 0.22 * textureSampleLevel(halo0, lin, uv, 0.0).rgb + 0.20 * textureSampleLevel(halo1, lin, uv, 0.0).rgb
            + 0.18 * textureSampleLevel(halo2, lin, uv, 0.0).rgb + 0.16 * haloSoft(halo3, uv)
            + 0.13 * haloSoft(halo4, uv) + 0.11 * haloSoft(halo5, uv);
-  rgb = mix(rgb, glow, vec3f(0.103, 0.074, 0.06));
+  rgb = mix(rgb, glow, vec3f(0.06, 0.05, 0.045));
   if (pu.display.w > 0.0) {
     let star = textureSampleLevel(glare, lin, uv, 0.0).rgb;
     rgb += star * (0.052 * (0.84 + 0.56 * view.misc.z));
   }
   rgb += diffraction(p * aspect * 0.5, aspect);
-  let day = smoothstep(-0.04, 0.14, view.fog.w);
-  rgb *= localGain(rgb, textureSampleLevel(halo5, lin, uv, 0.0).rgb, uv, 1.0 - day);
+  rgb *= localGain(rgb, textureSampleLevel(halo5, lin, uv, 0.0).rgb, uv);
   let lag = clamp(meter.sensor.x / max(1e-8, meter.exposure.e), -0.5, 0.62);
-  rgb *= exp2(0.21 * lag) * (1.0 + 0.12 * lag) * 1.06 * (1.0 - (0.44 + 0.25 * day) * r2 * (0.26 + 0.29 * r2));
-  // Colour balance. The sky, the sun and the lamps are already the colours they should be, so the grade stays small: a
-  // little cool in the shadows, most of it at night, a little warm under a low sun, and foliage and paint a touch less
-  // vivid than their albedo. Lamps and reflections of the sun keep their full colour.
-  let grey = luma(rgb);
-  let toe = 1.0 - smoothstep(0.038, 0.43, grey);
-  let amber = day * (1.0 - smoothstep(0.17, 0.43, view.fog.w)) * smoothstep(50.0, 4000.0, luma(view.sunColor.rgb));
-  // A camera set for daylight sees white paint in the sun as nearly white. A third of the high sun's own tint is taken out,
-  // none of a low sun's, whose colour is the point of the hour.
-  let white = pow(max(sunHue(), vec3f(0.2)), vec3f(-0.3 * smoothstep(0.2, 0.45, view.fog.w) * view.sunDir.w * (1.0 - view.pad.y)));
-  let balance = white * mix(vec3f(1.0), vec3f(0.93, 1.0, 1.09), toe * (0.6 - 0.5 * day)) * (1.0 + amber * vec3f(0.05, 0.006, -0.055));
-  // Open shade under a clear sky is lit by the blue of the sky alone. The eye discounts most of that cast, and a camera
-  // left at daylight shows it, so take out part of it.
-  let skyCast = sat((rgb.b - max(rgb.r, rgb.g)) / max(rgb.b, 1e-4)) * toe * day;
-  let saturation = (0.91 + 0.09 * smoothstep(0.6, 2.0, max(rgb.r, max(rgb.g, rgb.b)))) * (1.0 - 0.75 * skyCast);
+  // (the lens loses a third of a stop into the corners)
+  rgb *= exp2(0.21 * lag) * (1.0 + 0.12 * lag) * (1.0 - 0.2 * r2);
   // The way out of the garage: the exposure runs away, then the light scattered in the lens fills the frame, the dark
   // places last. (After the meter, which would correct it.)
-  let flash = pu.flash.x;
+  let flash = pu.display.z;
   let flood = exp2(3.6 * flash * flash) - 1.0;
-  let graded = balance * max(mix(vec3f(grey), rgb, saturation), vec3f(0.0));
-  rgb = printed(film(graded * (1.0 + flood) + vec3f(1.0, 0.965, 0.91) * (1.1 * flood * flash * flash * flash)));
+  rgb = film(pu.balance.rgb * rgb * (1.0 + flood) + vec3f(1.0, 0.965, 0.91) * (1.1 * flood * flash * flash * flash));
   // (on an HDR display a full screen of it is paper white, never the peak)
   ${hdr ? `rgb = min(rgb, vec3f(mix(pu.display.x, pu.display.y, smoothstep(0.0, 0.45, flash))));` : ''}
 
@@ -379,4 +355,4 @@ fn haloSoft(t: texture_2d<f32>, uv: vec2f) -> vec3f {
   return vec4f(clamp(finite3(code), vec3f(0.0), vec3f(pow(pu.display.x, 1.0 / 2.2))), 1.0);
 }`;
 
-export { METER_CS, BLOOM_LEVELS, BLOOM_FS, GLARE_FS, FINAL_FS };
+export { DAYLIGHT, METER_CS, BLOOM_LEVELS, BLOOM_FS, GLARE_FS, FINAL_FS };

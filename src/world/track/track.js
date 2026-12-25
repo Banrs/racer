@@ -8,6 +8,7 @@
 import { clamp, lerp, mod, DEG, boxSmooth } from '../../core/math.js';
 import { circuitById, DEFAULT_CIRCUIT } from '../circuits/index.js';
 import { SurveyRoad } from './surveyedroad.js';
+import { Drainage } from './drainage.js';
 
 const SURF = { ASPHALT: 0, KERB: 1, GRASS: 2, GRAVEL: 3, RUNOFF: 4 };
 // NONE: no barrier (open ground, an opening in the barrier): nothing is drawn there and the cars pass (vehicle.js
@@ -127,6 +128,7 @@ const cellKey = (cx, cz) => cx * 4096 + (cz & 4095);
 class Track {
   // def: a circuit definition
   constructor(def) {
+    this._tmpFrame = {}; this._tmpGround = {}; this._lane = {};
     this.def = def;
     this.id = def.id;
     this.name = def.name;
@@ -375,6 +377,9 @@ class Track {
 
   // Interpolated centreline frame at s. Writes into `o`:
   // x y z (position), tx tz (unit forward), lx lz (unit left), grade (dy/ds), slope (dy/dd), hw, k (curvature, + = left).
+  // How the rain runs off the road (worked out when it is first wet).
+  get drainage() { return this._drainage ??= new Drainage(this); }
+
   frame(s, o = {}) {
     const n = this.n, f = this.wrapS(s) / this.ds;
     const i = Math.floor(f) % n, j = (i + 1) % n, u = f - Math.floor(f);
@@ -382,7 +387,7 @@ class Track {
     o.z = lerp(this.pz[i], this.pz[j], u);
     o.y = lerp(this.py[i], this.py[j], u);
     let tx = lerp(this.tx[i], this.tx[j], u), tz = lerp(this.tz[i], this.tz[j], u);
-    const l = Math.hypot(tx, tz) || 1; tx /= l; tz /= l;
+    const l = Math.sqrt(tx * tx + tz * tz) || 1; tx /= l; tz /= l;
     o.tx = tx; o.tz = tz; o.lx = tz; o.lz = -tx;
     o.grade = lerp(this.grade[i], this.grade[j], u);
     o.slope = lerp(this.slope[i], this.slope[j], u);
@@ -395,7 +400,7 @@ class Track {
 
   // World position of track coordinates (s, d), on the road/run-off surface. Returns [x, y, z].
   toWorld(s, d, out = [0, 0, 0]) {
-    const f = this.frame(s, this._tmpFrame || (this._tmpFrame = {}));
+    const f = this.frame(s, this._tmpFrame);
     const lim = f.hw + SHELF;
     out[0] = f.x + f.lx * d; out[1] = f.y + f.slope * clamp(d, -lim, lim); out[2] = f.z + f.lz * d;
     if (this.surveyRoad) out[1] = this.surveyedGround(out[0], out[2]).y;
@@ -403,7 +408,7 @@ class Track {
   }
 
   surveyedGround(x, z) {
-    const ground = this._tmpGround || (this._tmpGround = {});
+    const ground = this._tmpGround;
     this.surveyRoad.sample(x, z, ground);
     return ground;
   }
@@ -462,7 +467,7 @@ class Track {
       (ax*ex+az*ez)/(ex*ex+ez*ez), 0, 1);
     const cx = px[a] + ex * u, cz = pz[a] + ez * u;
     let lx = this.lx[a] + (this.lx[b] - this.lx[a]) * u, lz = this.lz[a] + (this.lz[b] - this.lz[a]) * u;
-    const ll = Math.hypot(lx, lz) || 1;
+    const ll = Math.sqrt(lx * lx + lz * lz) || 1;
     o.s = (a + u) * this.ds;
     o.d = ((x - cx) * lx + (z - cz) * lz) / ll;
     o.i = a; o.u = u;
@@ -474,7 +479,7 @@ class Track {
   vehiclePosition(x,z,hint,o) {
     this.locate(x,z,hint,o);
     if (!this.surveyRoad || Math.abs(o.d-this.edgeShift[o.i])<=this.hw[o.i]) return o;
-    const lane=this._lane || (this._lane={});
+    const lane=this._lane;
     if (!this.surveyRoad.pitAt(x,z,lane)) return o;
     const {nearest,timing}=lane.route, {i,u}=lane, j=i+1;
     const near=nearest[u<.5 ? i : j];
@@ -536,7 +541,7 @@ class Track {
       // the ground drawn there: the surveyed road mesh (road, run-off, the shelf behind a barrier) where it reaches,
       // else the terrain (a car can be out through an opening in the barrier)
       const ground = this.surveyedGround(x, z);
-      const inv = 1 / Math.hypot(ground.dx, 1, ground.dz);
+      const inv = 1 / Math.sqrt(ground.dx * ground.dx + 1 + ground.dz * ground.dz);
       o.y = ground.y; o.nx = -ground.dx * inv; o.ny = inv; o.nz = -ground.dz * inv;
       o.gravelFraction = ground.gravelFraction;
       o.type = ground.material < 0 ? SURF.GRASS : ground.material;
@@ -580,7 +585,7 @@ class Track {
     // a kerb leans the ground as its mesh does, fading out with its height at the ends of the run
     if (e > -0.1 && e < KERB_W + 0.1 && this.kerb[side][a]) ls += (side ? -1 : 1) * kerbLean(e) * this._kerbRise(side, a, b, u);
     const nx = -ls * lxi - grade * txi, nz = -ls * lzi - grade * tzi;
-    const nl = 1 / Math.hypot(nx, 1, nz);
+    const nl = 1 / Math.sqrt(nx * nx + 1 + nz * nz);
     o.y = y; o.nx = nx * nl; o.ny = nl; o.nz = nz * nl;
     o.type = type; o.edge = e; o.side = side;
     return o;
@@ -591,7 +596,7 @@ class Track {
     const road = this.surveyRoad;
     if (!road) return this.surface(x, z, hint, o);
     if (!road.road(x, z, o)) road.land(x, z, o);
-    const inv = 1 / Math.hypot(o.dx, 1, o.dz);
+    const inv = 1 / Math.sqrt(o.dx * o.dx + 1 + o.dz * o.dz);
     o.nx = -o.dx * inv; o.ny = inv; o.nz = -o.dz * inv;
     return o;
   }

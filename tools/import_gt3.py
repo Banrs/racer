@@ -1,8 +1,7 @@
 # Imports the Ferrari 296 GT3 by MattDoesBlender (CC BY-NC-SA 4.0, a glTF binary from Sketchfab) into Alpenglow's
-# embedded car format (src/world/carassets.js). Only the shape is taken over: no picture of the model's is stored.
+# car format, as tools/import_car.py writes it. Only the shape is taken over: no picture of the model's is stored.
 #
 #   python tools/import_gt3.py <car.glb> <textures dir> <car .js> [--blender blender] [--work dir] [--assets dir]
-#          [--fit paint.f32]
 #
 # Needs what tools/import_car.py needs (Python 3 with numpy, scipy and Pillow; Blender 4 or newer). The car file is
 # read for its hand-set anchors and written back with the measured dims, anchors and articulations.
@@ -14,12 +13,11 @@
 #  - Dropped: every quad that carries a decal (makers' names, badges, sponsors, warning labels, the number boards), the
 #    blurred rims, the low-detail cockpit, the inner copies of the panes, the belts (people/gear.js draws the driver's)
 #    and the read-outs laid over the screen.
-#  - Paint: not here. The colours are regions laid out in metres (src/render/carlivery.js). tools/liveryfit.mjs compares those regions
-#    with the original paint, for which --fit writes points of it (nine float32 each: position, normal, colour).
-import sys, os, re, json, zlib, struct, argparse
+#  - Paint: not here. The colours are regions laid out in metres (src/render/carlivery.js).
+import os, re, json, zlib, struct, argparse
 import numpy as np
 from PIL import Image
-from import_car import ZONE, car_frame, corner_of, encode, face_normals, load_scene, pieces, sample_points, interp, srgb_to_lin
+from import_car import ZONE, car_frame, corner_of, encode, load_scene, pieces
 
 ZONE = {**ZONE, "LENS": 22, "TOWSTRAP": 23, "MACHINED": 24, "SUEDE": 26, "WEBBING": 27, "SWITCH_BLUE": 28, "SWITCH_YELLOW": 29, "SWITCH_GREEN": 30,
         "SWITCH_CYAN": 31, "SWITCH_RED": 32, "DRL": 33, "FLOCK": 34, "MIRROR": 11}
@@ -55,13 +53,13 @@ def zone_of_colour(rgb, exterior):
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("glb"); ap.add_argument("textures"); ap.add_argument("car")
-    ap.add_argument("--blender", default=os.environ.get("BLENDER", "blender")); ap.add_argument("--work", required=True); ap.add_argument("--fit")
-    ap.add_argument("--assets", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "assets"))
+    ap.add_argument("--blender", default=os.environ.get("BLENDER", "blender")); ap.add_argument("--work", required=True)
+    ap.add_argument("--assets", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "cars"))
     args = ap.parse_args(); os.makedirs(args.work, exist_ok=True)
     sc = load_scene(args.glb, args.work, args.blender)
     for o in sc["objects"]: o["name"] = o["chain"][1]          # (glTF meshes are called Object_n, their nodes have the names)
     to_model, to_model_n, wheels, radius, corner, s = car_frame(sc, WHEELBASE)
-    objs = sc["objects"]; names = [o["name"] for o in objs]
+    objs = sc["objects"]
     P3 = to_model(sc["P"].reshape(-1, 3)).reshape(-1, 3, 3); N3 = to_model_n(sc["N"].reshape(-1, 3)).reshape(-1, 3, 3)
     mats = np.array(sc["materials"])[sc["mat"]]; chains = [" ".join(o["chain"]) for o in objs]
     unknown = sorted(set(sc["materials"]) - set(MATS) - set(PALETTE) - DROP_MATS)
@@ -104,8 +102,8 @@ def main():
     # ---- dims and anchors
     text = open(args.car, encoding="utf-8").read()
     field = lambda key: json.loads(re.search(r"\n  " + key + r": (.*),\n", text).group(1))
-    A = field("anchors"); paint = P3[body & (zone == ZONE["PAINT"])].reshape(-1, 3); bp = P3[body].reshape(-1, 3)
-    mirrors = np.array(["MIRROR_" in n for n in chains])[sc["obj"]]; shell = P3[body & (zone == ZONE["PAINT"]) & ~np.array(["DOOR" in x for x in chains])[sc["obj"]]].reshape(-1, 3)
+    A = field("anchors"); paint = P3[body & (zone == ZONE["PAINT"])].reshape(-1, 3)
+    shell = P3[body & (zone == ZONE["PAINT"]) & ~np.array(["DOOR" in x for x in chains])[sc["obj"]]].reshape(-1, 3)
     dims = {"length": float(np.ptp(paint[:, 2])), "width": float(2 * np.abs(paint[:, 0]).max()), "height": float(paint[:, 1].max()), "wheelbase": WHEELBASE,
             "trackF": float(wheels["RF"][0] - wheels["LF"][0]), "trackR": float(wheels["RR"][0] - wheels["LR"][0]), "wheelRadius": float(radius["RF"]), "wheelRadiusR": float(radius["RR"]),
             "bodyworkWidth": float(2 * np.abs(shell[:, 0]).max())}
@@ -117,7 +115,7 @@ def main():
     led = P3[body & (zone == ZONE["SHIFTLED"])]; n = len(np.unique(pieces(led)[0])); x = np.sort(led.mean(1)[:, 0]); pitch = (x[-1] - x[0]) / (n - 1)
     A["shiftLights"] = [round(float(x[0] - pitch / 2), 5), round(float(x[-1] + pitch / 2), 5)]; A["shiftLamps"] = n
 
-    # ---- the meshes: body, wheels; the panes and lamp covers stay in the body as GLASS and LENS (carassets.js parts them)
+    # ---- the meshes: body, wheels; the panes and lamp covers stay in the body as GLASS and LENS (tools/bake/scanned.mjs parts them)
     flat = lambda A3, t: A3[t].reshape(-1, A3.shape[-1]); U3 = np.zeros((len(P3), 3, 2)); geo = b""
     g, nv, nt = encode(flat(P3, body), flat(N3, body), flat(U3, body), np.repeat(zone[body], 3), np.repeat(part[body], 3), False); geo += g; stats = [("body", nv, nt)]
     for label, c in (("wheel", "RF"), ("wheelRear", "RR")):
@@ -135,12 +133,5 @@ def main():
     for name, m in (("exhaust?", "Steel"), ("mirror", "AR3DMat_Procedural_Realistic_Mirror"), ("lamps", "Lamp")):
         for i in np.unique(sc["obj"][body & (mats == m)]):
             q = P3[(sc["obj"] == i)].reshape(-1, 3); print(name, chains[i].split()[1], r5(q.min(0)), r5(q.max(0)))
-
-    # ---- the original's paint as points in the car's frame: what carlivery.js is fitted to (tools/livery_fit.mjs)
-    if args.fit:
-        rng = np.random.default_rng(1); t = np.nonzero(body & (mats == "EXT_Carpaint_Inst"))[0]; tri, wt = sample_points(P3[t], 25000, rng); tri = t[tri]
-        im = np.asarray(Image.open(os.path.join(args.textures, "gltf_embedded_37.png")).convert("RGB")); h, w = im.shape[:2]
-        uv = interp(sc["UV"], tri, wt); uv -= np.floor(uv); px = im[np.clip((uv[:, 1] * h).astype(int), 0, h - 1), np.clip((uv[:, 0] * w).astype(int), 0, w - 1)]
-        np.concatenate([interp(P3, tri, wt), interp(N3, tri, wt), px / 255], 1).astype("<f4").tofile(args.fit)
 
 if __name__ == "__main__": main()

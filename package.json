@@ -6,8 +6,8 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "node tools/build.mjs",
-    "check": "node tools/build.mjs --check",
+    "build": "node tools/bake.mjs && node tools/build.mjs",
+    "check": "node tools/bake.mjs --check && node tools/build.mjs --check",
     "test": "node --test test/*.test.mjs",
     "serve": "node server/main.mjs"
   },

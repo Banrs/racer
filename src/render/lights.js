@@ -246,8 +246,8 @@ fn localLightsDiffuse(p: vec3f, N: vec3f, diffC: vec3f) -> vec3f {
   var sum = staticLightsDiffuse(p, N, diffC);
   var candidates = dynamicMask(p);
   while (candidates != 0u) {
-    let i = i32(countTrailingZeros(candidates));
-    candidates &= candidates - 1u;
+    let i = countTrailingZeros(candidates);
+    candidates ^= 1u << i;
     sum += evalLightDiffuse(lightU.dyn[i], p, N, diffC);
   }
   return sum;

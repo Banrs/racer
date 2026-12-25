@@ -1,10 +1,9 @@
-// Car parameter set: a track-only hybrid hypercar on its qualifying slick (a race's other sets of
+// Car parameter set: the RB17, a track-only hybrid hypercar on its qualifying slick (a race's other sets of
 // tyres scale it: compound.js).
 // 875 kg vehicle before driver and fuel (960 kg running), naturally aspirated 4.5 l V10 (756 kW, ~1,014 hp,
 // 15,000 rpm) plus a 151 kW (~203 hp) electric motor inside the gearbox, rear-wheel drive through a six-speed
 // sequential box, 907 kW (~1,217 hp) combined; ground-effect aero with active trim: 2,000 kg of downforce at 241 km/h
-// (real car: ~1,700 kg), held there above that speed by trimming the wings (see activeAero). The "stand-in" and the
-// user's car share it.
+// (real car: ~1,700 kg), held there above that speed by trimming the wings (see activeAero).
 // Frames: MODEL frame has its origin at the wheelbase midpoint on the ground at static ride height,
 // +X right, +Y up, -Z forward. The physics BODY frame has the same axes with its origin at the CG.
 
@@ -23,9 +22,10 @@ const TORQUE_CURVE = [
   [13000, 546], [14000, 515], [14500, 498], [15000, 472], [15500, 420], [16000, 300],
 ];
 
-// Car classes. Each class is a set of overrides on the base set below (the base IS the Le Mans/hypercar class).
+// Car classes. Each class is a set of overrides on the base set below (the base IS the track hypercar, the RB17).
 // classParams(cls) -> the class's overrides for makeCarParams(base, ...).
-//   lmh: the hybrid hypercar on its qualifying slick (Le Mans cars and the stand-in prototype)
+//   track: the track hypercar on its qualifying slick, the base set as it is
+//   lmh: the Ferrari 499P with no rulebook, as the 919 Hybrid Evo was. Values in LMH.
 //   f1:  2030 Formula 1 car — values in F1_2030. Dimensions come from the 3D model (the 2026 SF-26); the rest follows
 //        the FIA's 2030 framework (Nov 2026: 2.1 l turbo V8 on sustainable fuel, limited hybrid, a lighter car) with
 //        the 2026 active-aero principles. Simcade-optimistic: 850 hp ICE, a 200 kW MGU-K (100 kW always, +100 kW
@@ -35,7 +35,7 @@ const TORQUE_CURVE = [
 const F1_FLOW_KNEE_RPM = 10500;
 // Automatic deployment threshold (Car._autoDeploy): the lap time (s/MJ) a spot must buy to get energy with the store half
 // full. The charge settles where deployment matches harvesting whatever this is (the steady lap time barely changes);
-// 2 keeps both cars near half charge (F1 ~45-60 %, LMH ~40-55 % at Spa and Arvenne), with room for Overtake / boost
+// 2 keeps both cars near half charge (F1 ~45-60 %, RB17 ~40-55 % at Spa and Arvenne), with room for Overtake / boost
 // and for the next braking zone's harvest.
 const DEPLOY_VALUE = 2;
 const F1_FUEL_POWER = 4787 * 1e6 / 3600;  // 4,787 MJ/h in watts
@@ -79,7 +79,7 @@ const F1_2030 = {
     // Straight mode at 0.95 m²: terminal speed ~381 km/h solo in normal running (634 kW ICE + 100 kW nominal MGU-K;
     // ~363 on the engine alone), ~397 with push-to-pass (+100 kW); a tow adds to that.
     holdKg: null, ClALow: 2.0, CdALow: 0.95,
-    airBrake: false, airBrakeCdA: 0, airBrakeBalance: 0, rate: 5, tau: 0.045,
+    airBrakeCdA: 0, rate: 5, tau: 0.045,
   },
   // Brake torque at full line pressure: 300 -> 120 km/h in ~76 m in a straight line, a little shorter than the 2025
   // Spa poles' 77-84 m into the Bus Stop (OpenF1): ~110 kg lighter than a 2025 car with a little more load per
@@ -111,8 +111,8 @@ const F1_2030 = {
   boostPower: 200e3, autoBoostPower: 100e3, motorTorque: 330, motorReduction: 8, boostCapacity: 5.5e6,
   regenPower: 200e3,
   // Part-throttle harvesting: below full throttle the MGU-K (200 kW) charges from the ICE power the driver leaves
-  // unused (share of it taken; capped by the MGU-K rating and the store). The auto map deploys only near full throttle.
-  partThrottleHarvest: 1,
+  // unused (capped by the MGU-K rating and the store). The auto map deploys only near full throttle.
+  partThrottleHarvest: true,
   deploy: { value: DEPLOY_VALUE },
   liftRegen: 0.60, liftRegenTorque: 430, liftRegenMinSpeed: 10,
   coastFrictionCircle: true,          // engine braking and coast regen yield to the rear tyres' cornering load
@@ -155,11 +155,13 @@ const GT3 = {
   // ~940 kg of downforce at 250 km/h, about 290 km/h flat out on the level. The front's share is its share of the weight, so the balance
   // stays the same as the speed rises.
   aero: { ClA: 3.2, CdA: 1.2, balance: 0.425, rideSens: 6, pitchSens: 0.8, dragHeight: 0.10, sideHeight: 0.10 },
-  activeAero: { holdKg: null, ClALow: 3.2, CdALow: 1.2, lowDragTrim: 0, lowDragLatG: 0, airBrake: false, airBrakeCdA: 0, airBrakeBalance: 0 },
+  activeAero: { holdKg: null, ClALow: 3.2, CdALow: 1.2, lowDragTrim: 0, lowDragLatG: 0, airBrakeCdA: 0 },
   // Steel discs and ABS. The downforce is a smaller share of the grip than a prototype's, so less pressure comes off.
-  brakeTorqueF: 4300, brakeTorqueR: 2950, brakeLowPressure: 0.58, brakeFullSpeed: 280 / 3.6,
+  // 66 % in front, for the load there while it stops at 1.9 to 2.5 g (69 to 71 %): without ABS the fronts just lock first.
+  brakeTorqueF: 4750, brakeTorqueR: 2500, brakeLowPressure: 0.58, brakeFullSpeed: 280 / 3.6,
   handbrakeTorque: 2400,
-  aiLimit: { brake: 0.90, trafficLockTaper: 0.4, grip: 1.0 },
+  // (a little less than the prototype's: planned at 0.90 the rivals turn in on tyres past their peak, and are slower)
+  aiLimit: { brake: 0.85, trafficLockTaper: 0.4, grip: 1.0 },
   cylinders: 6,
   turbo: { timeConstant: 0.18, minTorqueFraction: 0.55 },
   // 710 N m at 5,500 rpm and 600 CV (441 kW) at 7,250 rpm; the points between are estimates.
@@ -179,7 +181,56 @@ const GT3 = {
   boostPower: 0, motorTorque: 0, regenPower: 0, liftRegen: 0, liftRegenTorque: 0, boostCapacity: 1,
   steerLock: 22 * DEG, crawlLock: 0.5,
 };
-const CLASS_PARAMS = { lmh: { carClass: 'lmh' }, f1: F1_2030, gt3: GT3 };
+// The Ferrari 499P with no rulebook: what Porsche did to its Le Mans car for the 919 Hybrid Evo, done to Ferrari's. Ferrari never
+// built one, so this is the race car's own figures changed by Porsche's published steps. Where each value comes from:
+//   Weight: the rules' minimum for the race car, 1,030 kg without driver and fuel (FIA/ACO Technical Regulations 2024, 4.1), less the
+//     39 kg Porsche took out.
+//   Engine: the same 2,992 cc twin-turbo V6 without its power cap, as Ferrari sells it in the F80: 900 cv (662 kW) at 8,750 rpm,
+//     850 N m at 5,500, revving to 9,000 with the limiter at 9,200. (The rules hold the race car to 500 kW at the wheels.)
+//   Motor: the race car's 200 kW on the front axle (rules, 5.3) with Porsche's 10 % more, and at any speed.
+//   Aero: 4.25 m2 of downforce area at a lift-to-drag ratio of about 4.1, the top of the rules' window (Racecar Engineering), with Porsche's
+//     53 % more downforce and 66 % more efficiency. Wings and diffuser trim flat on the straights, as the Evo's did.
+//   Tyre: mu, see there. The size is the race car's, 31/71-18 on all four wheels (rules, 12.3); Porsche kept its size too.
+//   Estimates: weight split, centre of gravity, inertias, springs, dampers, aero balance, low-drag trim, brakes, gear ratios, the store.
+const LMH = {
+  carClass: 'lmh',
+  vehicleMass: 991, driverMass: 75, fuelMass: 14,      // 1,080 kg running
+  inertia: [1380, 1510, 395], wheelInertia: 1.25,
+  frontWeight: 0.48, cgHeight: 0.31,
+  springF: 330e3, springR: 345e3, damperF: 23500, damperR: 24500, damperHigh: 0.34,
+  arbF: 85e3, arbR: 56e3, activeSuspension: null,
+  bumpF: 0.036, bumpR: 0.044, rideF: 0.050, rideR: 0.055, tyreRate: 500e3,
+  tire: {
+    treadF: 0.31, treadR: 0.31,
+    // Worked out from real laps. The race car in its trim for Spa 2025 (1,057 kg, 489 kW, 4.25 m2) laps Spa in 1:59.7 here on 1.91; the
+    // pole was 1:59.617. A 919 Evo of Porsche's figures (849 kg, 720 + 440 PS) with this car's aero laps it in 1:41.8 on 2.01, the
+    // record it set there being 1:41.770: Michelin's compounds for it, and this car's.
+    mu: 2.01, muLongRatio: 1.00, rearGrip: 1.00, loadExp: 0.13, slipLoadExp: 0.15, refLoad: 3200,
+    muDriveRatio: 0.895, driveLoad: [4200, 4800],
+    peakSlipRatio: 0.087, peakSlipAngle: 0.096, shapeC: 1.32, relaxLat: 0.37,
+  },
+  aero: { ClA: 6.50, CdA: 0.96, balance: 0.465, rideSens: 2, pitchSens: 0.6, dragHeight: 0.08 },
+  activeAero: { holdKg: null, ClALow: 4.3, CdALow: 0.78, lowDragTrim: 1, lowDragLatG: 1.5, airBrake: false, airBrakeCdA: 0, airBrakeBalance: 0 },
+  // Carbon discs, by wire on all four wheels beside the motor's harvest. The pressure follows the grip, mu (mg + q ClA).
+  brakeTorqueF: 6900, brakeTorqueR: 4400, brakeLowPressure: 0.33, brakeFullSpeed: 300 / 3.6,
+  aiLimit: { brake: 0.90, trafficLockTaper: 0.4, grip: 1.0 },
+  cylinders: 6,
+  turbo: { timeConstant: 0.16, minTorqueFraction: 0.55 },
+  torqueCurve: [
+    [0, 150], [2000, 350], [3500, 640], [4500, 780], [5500, 850], [6500, 838], [7500, 800], [8250, 760], [8750, 722], [9000, 690], [9200, 640],
+  ],
+  idleRpm: 2000, launchRpm: 5400, clutchLockRpm: 2800, redline: 9000, limiterRpm: 9200,
+  engineInertia: 0.10, engineBrake: [32, 0.010],
+  // First to ~125 km/h, seventh to ~390.
+  gears: [2.75, 2.03, 1.605, 1.325, 1.13, 0.99, 0.88], finalDrive: 3.5, efficiency: 0.93,
+  shiftUpTime: 0.04, shiftDownTime: 0.085, shiftCooldown: 0.10,
+  shiftUpRpm: 8850, shiftDownBrakeRpm: 8200, shiftDownCoastRpm: 6800, shiftDownPowerRpm: 6100, gearHoldRpm: 7900,
+  activeDiff: { preload: 80, brakeLock: 150, driveRamp: 0.30, slipLock: 0, responseTime: 0.02 }, diffViscous: 110,
+  motorAxle: 'front', boostPower: 220e3, regenPower: 220e3, motorTorque: 350, motorReduction: 8, boostCapacity: 4.0e6,
+  liftRegenTorque: 300,
+  steerLock: 19 * DEG,
+};
+const CLASS_PARAMS = { track: { carClass: 'track' }, lmh: LMH, f1: F1_2030, gt3: GT3 };
 const classParams = (cls) => CLASS_PARAMS[cls] || CLASS_PARAMS.lmh;
 
 function makeCarParams(...settings) {
@@ -232,6 +283,8 @@ function makeCarParams(...settings) {
       loadExp: 0.13,                    // degressive load sensitivity: mu ~ (Fz / refLoad)^-0.13
       slipLoadExp: 0.15,                // peak slip grows with load (cornering stiffness grows less than load)
       refLoad: 3200,
+      treadF: 0.31, treadR: 0.36,       // tread widths, and half the contact patch's length (m): the tyre envelopes over them
+      patchHalf: 0.09,
       peakSlipRatio: 0.085,
       peakSlipAngle: 0.095,
       shapeC: 1.32,                     // a sharper limit than a race slick
@@ -262,7 +315,7 @@ function makeCarParams(...settings) {
       lowDragSteer: 0.12,               //   steering input above which likewise
       airBrakeSpeed: 120 / 3.6,         // air brake (rear wing to its stall angle) under heavy braking above this speed
       airBrakePedal: 0.45,              //   brake input that starts it (full at 1.0)
-      airBrakeCdA: 0.55,                //   extra drag at full air brake
+      airBrakeCdA: 0.55,                //   extra drag at full air brake (0: the car has none)
       airBrakeBalance: -0.03,           //   front-share shift at full air brake (rearward: stable under braking)
       rate: 3.0,                        // actuator slew limit (full travel per second): no instant jumps
       tau: 0.05,                        // actuator smoothing time constant (s)
@@ -296,6 +349,7 @@ function makeCarParams(...settings) {
     diffViscous: 170,
     // Effective e-motor reduction to the rear axle models torque fill.
     // Reduction, torque envelope and store capacity are estimates. Motor speed follows the axle during shifts.
+    motorAxle: 'rear',                  // the axle the motor drives and harvests from: 'rear' (in the gearbox) or 'front'
     boostPower: 151.4e3,                // W (~203 hp): 756 kW + 151 kW = 907 kW (~1,217 hp) combined
     motorTorque: 400, motorReduction: 8, // N m on the motor shaft, motor speed / rear axle speed
     boostCapacity: 4.0e6,               // J usable (= 27 s of full deployment; derived, not published)
@@ -319,21 +373,12 @@ function makeCarParams(...settings) {
     absSplit: 1.2,                      // ABS on a split surface: front high-side brake torque at most this x the low side
   };
   for (const overrides of settings) {
-    if (!overrides) continue;
-    for (const k of Object.keys(overrides)) {
-      const v = overrides[k];
-      if (v && typeof v === 'object' && !Array.isArray(v)) {
-        p[k] = p[k] && typeof p[k] === 'object' && !Array.isArray(p[k]) ? Object.assign(p[k], v) : { ...v };
-      } else p[k] = v;
-    }
+    for (const [k, v] of Object.entries(overrides || {})) p[k] = v && typeof v === 'object' && !Array.isArray(v) ? { ...p[k], ...v } : v;
   }
-  // ---- unsprung masses and tyre carcass (defaults: wheel, tyre, upright, brakes and half the links per corner)
-  p.tire.muDriveRatio ??= p.tire.muLongRatio;     // traction peak (see the classes): the braking one unless set
-  p.tire.patchHalf ??= 0.09;                        // half the contact-patch length (m): the tyre envelopes over it
-  p.tire.treadF ??= 0.31; p.tire.treadR ??= 0.36;   // tread widths (m) for the envelope across the patch
   // ---- derived
-  p.mass ??= p.vehicleMass + p.driverMass + p.fuelMass;
-  p.unsprungF ??= 0.045 * p.mass; p.unsprungR ??= 0.05 * p.mass;   // kg per corner (~32-48 kg for these cars)
+  p.mass = p.vehicleMass + p.driverMass + p.fuelMass;
+  // (kg per corner, ~32-48 for these cars: wheel, tyre, upright, brakes and half the links)
+  p.unsprungF ??= 0.045 * p.mass; p.unsprungR ??= 0.05 * p.mass;
   p.a = p.wheelbase * (1 - p.frontWeight);          // CG to front axle
   p.b = p.wheelbase * p.frontWeight;                // CG to rear axle
   p.cgLocal = [0, p.cgHeight, p.a - p.wheelbase / 2];   // CG in the model frame
@@ -380,8 +425,14 @@ function brakePedalDemand(pedal) {
   return pedal * (1 + 0.6 * (1 - pedal));
 }
 
-// Best full-throttle drive force at the rear wheels for a road speed (N), over all gears, plus the electric motor at
-// motorPower (W). Used by speed profiles.
+// Drive force (N) of the electric motor at motorPower (W) at a road speed, at the tyres of its own axle.
+function motorForceAt(p, v, motorPower) {
+  const radius = p.motorAxle === 'front' ? p.wheelRadius : p.wheelRadiusR;
+  return motorPower ? motorAxleTorque(p, v / radius, motorPower) * p.efficiency / radius : 0;
+}
+
+// Best full-throttle drive force of the car for a road speed (N): the engine's over all gears, plus the electric motor's
+// at motorPower (W). Used by speed profiles.
 function driveForceAt(p, v, motorPower) {
   const radius = p.wheelRadiusR;
   let best = 0;
@@ -393,7 +444,7 @@ function driveForceAt(p, v, motorPower) {
     const f = T * p.ratios[g] * p.efficiency / radius;
     if (f > best) best = f;
   }
-  return best + (motorPower ? motorAxleTorque(p, v / radius, motorPower) * p.efficiency / radius : 0);
+  return best + motorForceAt(p, v, motorPower);
 }
 
 // Target cornering trim that caps downforce at activeAero.holdKg (rideK = downforce gain from ride height).
@@ -422,4 +473,4 @@ function gearForSpeed(p, v) {
   return p.ratios.length;
 }
 
-export { G, AIR_DENSITY, SIM_HZ, RAD_TO_RPM, classParams, makeCarParams, engineTorque, motorAxleTorque, brakePressureAt, brakePedalDemand, driveForceAt, aeroHoldTrim, aeroClA, aeroCdA, aeroDownforce, aeroDrag, gearForSpeed };
+export { G, AIR_DENSITY, SIM_HZ, RAD_TO_RPM, classParams, makeCarParams, engineTorque, motorAxleTorque, brakePressureAt, brakePedalDemand, driveForceAt, motorForceAt, aeroHoldTrim, aeroClA, aeroCdA, aeroDownforce, aeroDrag, gearForSpeed };

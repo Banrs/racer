@@ -11,16 +11,14 @@
 //   isF1, straightMode, overtake, energyName, tyres { temp, state }
 import { clamp } from '../core/math.js';
 import { DISPLAY_SIZE } from '../render/cars.js';
-import { DASH, gearText, fmtClock, fmtGap, fmtLap, fmtRun } from './settings.js';
+import { DASH, gearText, fmtClock, fmtGap, fmtLap, fmtRun, heldLamp, lapHeld } from './settings.js';
 
 const AERO_SHORT = { high: 'HIGH DF', low: 'LOW DRAG', brake: 'AIR BRAKE' };
-const INK = '#f3efe8', DIM = '#8d93a3', HOT = '#ffc39a', ICE = '#9fd8ff', GREEN = '#62e6a0', AMBER = '#ffc45c', PANEL = '#04060b';
+const INK = '#f5f2ec', DIM = '#8d93a3', HOT = '#ffc39a', ICE = '#9fd8ff', GREEN = '#62e6a0', AMBER = '#ffc45c', PANEL = '#04060b';
 const FACE = 'Archivo, "Helvetica Neue", Arial, sans-serif';
 // The grid: a narrow column on each side of the gear, over the battery's bar.
 const SIDE = 134, ROW = [96, 160, 236], BAR = [10, 246, 492, 48];
-const LAP_SHOWN = 4;      // s: how long the lap just finished stays up before the new one's clock
 const FIGURES = 200;      // ms: how often the gap and the delta change, slow enough to read their last digit
-const LAMP = 250;         // ms: how long an aid's lamp stays lit after it last cut in, so that it does not flicker
 
 // The steering wheel's screen, one page laid out as a racing car's is: the lap time over a big gear in the middle, speed,
 // lap and the left tyres down one side, the gap, the place and the right tyres down the other, and the battery along the
@@ -45,12 +43,12 @@ function drawDisplay(ctx, s, v, unit, h) {
   ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.textBaseline = 'alphabetic';
   ctx.fillStyle = PANEL; ctx.fillRect(0, 0, W, H);
   if (shift) { ctx.fillStyle = 'rgba(255,195,154,.18)'; ctx.fillRect(SIDE, ROW[0], W - 2 * SIDE, ROW[2] - ROW[0]); }
-  ctx.fillStyle = 'rgba(243,239,232,.24)';
+  ctx.fillStyle = 'rgba(245,242,236,.24)';
   ctx.fillRect(0, ROW[0], W, 2); ctx.fillRect(0, ROW[2], W, 2); ctx.fillRect(SIDE - 1, 0, 2, ROW[2]); ctx.fillRect(W - SIDE - 1, 0, 2, ROW[2]);
   ctx.fillRect(0, ROW[1], SIDE, 2); ctx.fillRect(W - SIDE, ROW[1], SIDE, 2);
 
   // the middle: the lap time, the difference to the best lap, the gear
-  const held = s.lastLap > 0 && (s.phase === 'finished' || (racing && s.lapTime < LAP_SHOWN)), clock = held ? fmtLap(s.lastLap) : fmtRun(racing ? s.lapTime : 0);
+  const held = lapHeld(s), clock = held ? fmtLap(s.lastLap) : fmtRun(racing ? s.lapTime : 0);
   num(held ? clock : clock.slice(0, -2), MID, 48, 48, held && s.lastLap <= s.bestLap ? GREEN : INK, 226);
   if (racing && Number.isFinite(h.delta)) num(fmtGap(h.delta, 2), MID, 84, 31, h.delta < 0 ? GREEN : AMBER, 200);
   else cap('LAP TIME', MID, 80);
@@ -95,18 +93,16 @@ function createOnboard(units) {
   const dctx = mctxs[0];
   const display = { size: DISPLAY_SIZE, levels, dirty: false };
   const held = { delta: null, gap: null, code: '', ahead: false, tc: false, abs: false };
-  let last = 0, figuresAt = -Infinity, tcAt = -Infinity, absAt = -Infinity, gear = null, shift = false;
+  const tcLamp = heldLamp(), absLamp = heldLamp();
+  let last = 0, figuresAt = -Infinity, gear = null, shift = false;
 
   function update(s, now) {
-    // (the aids are watched every frame: they cut in for less than a tick)
-    if (s.tc) tcAt = now;
-    if (s.abs) absAt = now;
+    held.tc = tcLamp(s.tc, now); held.abs = absLamp(s.abs, now);
     // quick in the cockpit (a new gear and the shift light do not wait for the tick), a slow tick otherwise (it is
     // still on the wheel, far away)
     const cockpit = s.view === 'cockpit', prompt = cockpit && (s.gear !== gear || (s.shift && !shift));
     if (!s.wheelDisplay || (!prompt && now - last < (cockpit ? 50 : 500))) return;
     last = now; gear = s.gear; shift = s.shift;
-    held.tc = now - tcAt < LAMP; held.abs = now - absAt < LAMP;
     if (now - figuresAt >= FIGURES) {
       const rival = s.gapAhead || s.gapBehind;
       figuresAt = now; held.delta = s.delta; held.gap = rival ? rival.gap : null; held.code = rival ? rival.code : ''; held.ahead = !!s.gapAhead;

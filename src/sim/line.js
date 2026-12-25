@@ -4,10 +4,14 @@
 // neighbours inside the usable track width. Speed profiles come from the car's real grip, aero,
 // power and brakes with a forward (traction) and backward (braking) pass.
 import { clamp, lerp, saturate, mod, boxSmooth } from '../core/math.js';
-import { G, AIR_DENSITY, RAD_TO_RPM, driveForceAt, aeroDownforce, aeroDrag, brakePressureAt, brakePedalDemand, gearForSpeed } from './params.js';
-import { makeTire, SURFACE, tireMu, driveRatio } from './tire.js';
+import { finish } from '../core/pieces.js';
+import { G, AIR_DENSITY, RAD_TO_RPM, driveForceAt, motorForceAt, aeroDownforce, aeroDrag, brakePressureAt, brakePedalDemand, gearForSpeed } from './params.js';
+import { makeTire, SURFACE, tireMu, driveRatio, MOTOR_GRIP } from './tire.js';
 
 const STEPS = [64, 32, 16, 8, 4, 2, 1];
+const PIECE = 256;               // samples worked out at a stretch (core/pieces.js)
+const WHOLE_SLIDE = 0.12;        // the slip at which a slick slides over its whole patch
+const RUBBERED = 550;            // J/m of a car's sliding on the line that fill the stone to 63 % over the season
 
 function curv(x0, z0, x1, z1, x2, z2) {
   const ax = x1 - x0, az = z1 - z0, bx = x2 - x1, bz = z2 - z1, ex = x2 - x0, ez = z2 - z0;
@@ -17,6 +21,9 @@ function curv(x0, z0, x1, z1, x2, z2) {
 
 // track -> the shapes of its lines by the car's width and wheelbase, for the next race there. (Nothing writes to them.)
 const shapes = new WeakMap();
+const dist = (x, z) => Math.sqrt(x * x + z * z);        // (Math.hypot is many times slower)
+// What an axle's two tyres hold, each at the load `half` with `transfer` moved from the inside to the outside.
+const axleGrip = (tire, half, transfer) => (half - transfer) * tireMu(tire, half - transfer) + (half + transfer) * tireMu(tire, half + transfer);
 
 class RacingLine {
   constructor(track, p, wet = 1) {
@@ -30,19 +37,24 @@ class RacingLine {
     this.length = track.length;
     this.m = Math.max(64, Math.round(this.length / 64) * 64);
     this.ds = this.length / this.m;
-    const key = p.width + ':' + p.wheelbase, kept = shapes.get(track) || new Map();
-    if (!kept.has(key)) shapes.set(track, kept.set(key, this._shape()));
-    Object.assign(this, kept.get(key));
-
     this.tire = makeTire(p.tire, wet);
-    this._vc = new Map();                        // corner speeds by grip and the tyres' share (makeProfile)
-    this.v = this.makeProfile();                 // reference profile (full skill)
+    this._vc = new Map();                        // corner speeds by grip and the tyres' share (profiling)
+  }
+  // Its shape and its speeds: a job (core/pieces.js), to be done before anything is asked of the line.
+  *building() {
+    const { track, p } = this, key = p.width + ':' + p.wheelbase;
+    if (!shapes.get(track)?.has(key)) {
+      const shape = yield* this._shape();
+      shapes.set(track, (shapes.get(track) ?? new Map()).set(key, shape));
+    }
+    Object.assign(this, shapes.get(track).get(key));
+    this.v = yield* this.profiling();            // reference profile (full skill)
     this.run = this._runLengths(this.v);         // m to the next braking point (Car._autoDeploy)
   }
 
   // The line at each sample: its offset d and limits dMin, dMax from the centreline, the length dl to the next, its
   // curvature k, grade and slope across, and vertical curvature vcurv.
-  _shape() {
+  *_shape() {
     const { track, p, m: M, ds } = this;
     // margin: m from the white line to the car's side; kerbUse: m of kerb the car may take; bareRoom: m more kept
     // where a surveyed circuit has no kerb to take
@@ -54,6 +66,7 @@ class RacingLine {
     const rawMax = new Float64Array(M), rawMin = new Float64Array(M);
     const fr = {};
     for (let i = 0; i < M; i++) {
+      if (i % PIECE === 0) yield;
       track.frame(i * ds, fr);
       cx[i] = fr.x; cz[i] = fr.z; lx[i] = fr.lx; lz[i] = fr.lz;
       const j = fr.i;
@@ -100,11 +113,12 @@ class RacingLine {
     for (const step of STEPS) {
       const passes = Math.round(iterations * Math.sqrt(step));
       for (let it = 0; it < passes; it++) {
+        yield;
         for (let i = 0; i < M; i += step) {
           const prev = (i - step + M) % M, pp = (i - 2 * step + M) % M, next = (i + step) % M, nn = (i + 2 * step) % M;
           const k0 = curv(px[pp], pz[pp], px[prev], pz[prev], px[i], pz[i]);
           const k1 = curv(px[i], pz[i], px[next], pz[next], px[nn], pz[nn]);
-          const lPrev = Math.hypot(px[i] - px[prev], pz[i] - pz[prev]), lNext = Math.hypot(px[next] - px[i], pz[next] - pz[i]);
+          const lPrev = dist(px[i] - px[prev], pz[i] - pz[prev]), lNext = dist(px[next] - px[i], pz[next] - pz[i]);
           adjust(prev, i, next, (lNext * k0 + lPrev * k1) / (lNext + lPrev), lPrev * lNext / (8 * securityR));
         }
       }
@@ -129,9 +143,9 @@ class RacingLine {
     const kRaw = new Float64Array(M);
     for (let i = 0; i < M; i++) {
       const a = (i - 2 + M) % M, b = (i + 2) % M, nx = (i + 1) % M;
-      const tx = px[b] - px[a], tz = pz[b] - pz[a], tl = Math.hypot(tx, tz) || 1;
+      const tx = px[b] - px[a], tz = pz[b] - pz[a], tl = dist(tx, tz) || 1;
       hx[i] = tx / tl; hz[i] = tz / tl;
-      dl[i] = Math.hypot(px[nx] - px[i], pz[nx] - pz[i]);
+      dl[i] = dist(px[nx] - px[i], pz[nx] - pz[i]);
       const a3 = (i - 3 + M) % M, b3 = (i + 3) % M;
       kRaw[i] = curv(px[a3], pz[a3], px[i], pz[i], px[b3], pz[b3]);
     }
@@ -139,6 +153,7 @@ class RacingLine {
     // ---- per-sample track data the profiles need
     const g = new Float64Array(M), slope = new Float32Array(M), vcurv = new Float32Array(M), contact = {};
     for (let i = 0; i < M; i++) {
+      if (i % PIECE === 0) yield;
       track.frame(i * ds, fr);
       g[i] = fr.grade; slope[i] = fr.slope;
       if (track.surveyRoad) {
@@ -204,6 +219,32 @@ class RacingLine {
   minAt(s) { return this._lerp(this.dMin, s); }
   maxAt(s) { return this._lerp(this.dMax, s); }
 
+  // The rubber the field has laid along the line: laid (0..1, how full the stone is of it) and braked (0..1, the share the
+  // braking left), per metre of the track. Rubber comes off a tyre as the friction works on it (Schallamach and Turner
+  // 1960; Grosch 1963), the force times the slip over each metre. The forces are those that hold the car to the line at
+  // its speeds; the slip under them is the brush model's (Pacejka), that of a tyre sliding whole at its friction's limit.
+  get rubber() {
+    if (this._rubber) return this._rubber;
+    const { p, v, k, dl, m: M, track, tire } = this, raw = new Float32Array(M), stop = new Float32Array(M);
+    for (let i = 0; i < M; i++) {
+      const u = v[i], ax = (v[(i + 1) % M] ** 2 - u * u) / (2 * dl[i]) + G * this.grade[i] + aeroDrag(p, u, 0) / p.mass;
+      const ay = u * u * k[i] + G * this.slope[i], load = aeroDownforce(p, u, 0), hold = this._normal(u, i, 1, load) * p.mass;
+      const front = clamp((hold - load) * p.frontWeight + load * p.aero.balance - p.mass * ax * p.cgHeight / p.wheelbase, 0.1 * hold, 0.9 * hold);
+      for (const [fz, share, drive] of [[front, p.frontWeight, 0], [hold - front, 1 - p.frontWeight, 1]]) {
+        const along = p.mass * ax * (ax < 0 ? fz / hold : drive), force = Math.hypot(along, p.mass * ay * share);
+        const work = force * WHOLE_SLIDE * (1 - Math.cbrt(1 - Math.min(0.98, force / axleGrip(tire, fz / 2, 0))));
+        raw[i] += work; if (ax < 0) stop[i] += work * (along / Math.max(force, 1)) ** 2;
+      }
+    }
+    // (a season's drivers turn in some metres apart, and brake up to 100 m before the fastest of them)
+    const trail = (a) => { for (let i = 2 * a.length - 2; i >= 0; i--) a[i % a.length] = Math.max(a[i % a.length], a[(i + 1) % a.length] * (1 - this.ds / 40)); return boxSmooth(a, 6, 2); };
+    const all = trail(raw), braking = trail(stop), at = (a, j) => this._lerp(a, j * track.ds);
+    return this._rubber = {
+      laid: Float32Array.from({ length: track.n }, (_, j) => 1 - Math.exp(-at(all, j) / RUBBERED)),
+      braked: Float32Array.from({ length: track.n }, (_, j) => 1 - Math.exp(-at(braking, j) / RUBBERED)),
+    };
+  }
+
   // Normal acceleration available to the tyres (m/s^2 per unit mass) at speed v on sample i.
   _normal(v, i, df = 1, load = aeroDownforce(this.p, v)) {
     const gz = G + v * v * this.vcurv[i];
@@ -226,12 +267,8 @@ class RacingLine {
     const moment = p.mass * lateral * p.cgHeight;
     const transferF = Math.min(fzF / 2, moment * this.frontRollShare / p.trackF);
     const transferR = Math.min(fzR / 2, moment * (1 - this.frontRollShare) / p.trackR);
-    const capacity = (total, transfer) => {
-      const inside = total / 2 - transfer, outside = total / 2 + transfer;
-      return inside * tireMu(this.tire, inside) + outside * tireMu(this.tire, outside);
-    };
-    const front = capacity(fzF, transferF) / p.frontWeight;
-    const rear = capacity(fzR, transferR) * p.tire.rearGrip / (1 - p.frontWeight);
+    const front = axleGrip(this.tire, fzF / 2, transferF) / p.frontWeight;
+    const rear = axleGrip(this.tire, fzR / 2, transferR) * p.tire.rearGrip / (1 - p.frontWeight);
     return (Math.min(front, rear) / p.mass + G * bank) * grip;
   }
 
@@ -260,7 +297,8 @@ class RacingLine {
   //  brake: braking utilisation scale
   // The acceleration pass assumes full boost (F1: the automatic deployment) and a tow, so the profile never asks a
   // car to lift on a straight.
-  makeProfile(o = {}) {
+  makeProfile(o) { return finish(this.profiling(o)); }
+  *profiling(o = {}) {
     const p = this.p, T = this.tire, M = this.m, k = this.k, dl = this.dl;
     const grip = o.grip ?? 1, brake = o.brake ?? 1;
     const lowGrip = T.wet < 0.95;
@@ -274,16 +312,17 @@ class RacingLine {
     let vc = this._vc.get(key);
     if (!vc) {
       vc = new Float32Array(M);
-      for (let i = 0; i < M; i++) vc[i] = this._solveCornerSpeed(k[i], i, grip);
+      for (let i = 0; i < M; i++) { if (i % PIECE === 0) yield; vc[i] = this._solveCornerSpeed(k[i], i, grip); }
       this._vc.set(key, vc);
     }
     // (drag in a tow, rolling resistance on the tyres' load)
     const drag = (v, trim, normal) => aeroDrag(p, v, trim) * (1 - p.aero.draftDrag) + SURFACE[0].rr * normal;
-    // Rear-wheel drive: the rear tyres' traction with the load moved onto them, through the rotating inertia
+    // The driven tyres' traction with the load moved onto the rear, through the rotating inertia: the engine drives the rear
+    // wheels, the motor whichever axle it is on
     const driveAccel = (v, i, trim, longitudinalShare) => {
       const df = aeroDownforce(p, v, trim), normal = this._normal(v, i, 1, df) * m;
       const resistance = drag(v, trim, normal);
-      const force = driveForceAt(p, v, motor);
+      const ahead = p.motorAxle === 'front' ? motorForceAt(p, v, motor) : 0, force = driveForceAt(p, v, motor) - ahead;
       const rearStatic = (normal - df) * (1 - p.frontWeight) + df * (1 - p.aero.balance);
       const ratio = p.ratios[gearForSpeed(p, v) - 1];
       const wheelInertiaAtRear = 2 * p.wheelInertia * (1 + (p.wheelRadiusR / p.wheelRadius) ** 2);
@@ -292,13 +331,15 @@ class RacingLine {
       for (let it = 0; it < 3; it++) {
         const rear = Math.min(normal, rearStatic + Math.max(0, push) * p.cgHeight / p.wheelbase);
         const cap = rear * tireMu(T, rear / 2) * driveRatio(T, rear / 2) * p.tire.rearGrip;
-        push = Math.min(force, cap * longitudinalShare) - resistance;
+        const front = normal - rear, capF = ahead && front * tireMu(T, front / 2) * driveRatio(T, front / 2) * MOTOR_GRIP;
+        push = Math.min(force, cap * longitudinalShare) + Math.min(ahead, capF * longitudinalShare) - resistance;
       }
       return push / effectiveMass;
     };
     const v = Float32Array.from(vc);
     // (each pass goes once round, then on past the line for as long as a speed still changes)
     for (let n = 0, moved = true; n < M || (moved && n < 2 * M); n++) {
+      if (n % PIECE === 0) yield;
       const i = n % M, j = (i + 1) % M, vi = v[i];
       // Full-throttle forward pass can use authorised zones. Corner and braking
       // passes use the closed-wing envelope because those speed limits may require a lift.
@@ -310,6 +351,7 @@ class RacingLine {
       if (moved) v[j] = nv;
     }
     for (let n = 0, moved = true; n < M || (moved && n < 2 * M); n++) {
+      if (n % PIECE === 0) yield;
       const i = M - 1 - n % M, j = (i + 1) % M, vj = v[j];
       const an = this._normal(vj, j);
       const lf = Math.min(1, vj * vj * Math.abs(k[j]) / Math.max(1, this._latAccel(vj, j, grip)));
@@ -331,10 +373,15 @@ class RacingLine {
     this.range = [[Math.min(...grips), Math.max(...grips)], [Math.min(...brakes), Math.max(...brakes)], wets];
     this.ends = [];
   }
-  _end(k) {
+  // The profiles at the ends its plans are blended from: a job. low: at the least grip as well.
+  *ending(low) {
+    const [grips, brakes] = this.range;
+    for (let k = 0; k < (low ? 8 : 4); k++) if (!(k & 1 && grips[0] === grips[1]) && !(k & 2 && brakes[0] === brakes[1])) this.ends[k] ||= yield* this._end(k);
+  }
+  *_end(k) {
     const [grips, brakes, wets] = this.range, { p, tire } = this, { mu, wet } = tire;
     tire.wet = wets[k >> 2]; tire.mu = p.tire.mu * tire.wet;
-    const v = this.makeProfile({ grip: grips[k & 1], brake: brakes[k >> 1 & 1] });
+    const v = yield* this.profiling({ grip: grips[k & 1], brake: brakes[k >> 1 & 1] });
     tire.wet = wet; tire.mu = mu;
     return v;
   }
@@ -345,7 +392,7 @@ class RacingLine {
     for (let k = 0; k < 8; k++) {
       const part = (k & 1 ? u : 1 - u) * (k & 2 ? w : 1 - w) * (k & 4 ? low : 1 - low);
       if (!part) continue;
-      const v = this.ends[k] ||= this._end(k);
+      const v = this.ends[k] ||= finish(this._end(k));
       for (let i = 0; i < out.length; i++) out[i] += part * v[i] * v[i];
     }
     for (let i = 0; i < out.length; i++) out[i] = Math.sqrt(out[i]);
@@ -391,7 +438,7 @@ class RacingLine {
 
   _brakeDrag(speed, pedal) {
     const p = this.p, wing = p.activeAero;
-    const angle = wing.airBrake === false ? 0 : saturate((pedal - wing.airBrakePedal) / (1 - wing.airBrakePedal)) * saturate((speed - wing.airBrakeSpeed) / 8);
+    const angle = saturate((pedal - wing.airBrakePedal) / (1 - wing.airBrakePedal)) * saturate((speed - wing.airBrakeSpeed) / 8);
     const rolling = SURFACE[0].rr * (p.mass * G + aeroDownforce(p, speed));
     return aeroDrag(p, speed) + 0.5 * AIR_DENSITY * speed * speed * wing.airBrakeCdA * angle + rolling;
   }

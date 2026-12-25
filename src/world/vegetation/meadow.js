@@ -10,27 +10,30 @@ import { gpu, shader, buffer, uniformBuffer, dataTexture, sampler } from '../../
 import { aabbInFrustum, clamp } from '../../core/math.js';
 import { WGSL_COMMON, WGSL_SWARD } from '../../render/common.js';
 import { TERRAIN } from '../terrain/terraingen.js';
+import { MAX_CLOSE, bladesAt } from './grass.js';
 
 const STEP = 0.38, TILE = 16, LEVELS = 3;          // lattice step (m); tufts along a tile's side; rings
 const MAX_TILES = 1536, MAX_FULL = 28000, MAX_SIMPLE = 90000;
-const RANGE = { medium: [20, 52, 120], high: [30, 78, 180], ultra: [40, 100, 230] };
+const RANGE = { low: [10, 24, 50], medium: [20, 52, 120], high: [30, 78, 180], ultra: [40, 100, 230] };
 const GROW = 0.72;                                  // a ring's odd tufts start to shrink at this share of its range
 
 // country: fields begin where the meadow behind the barriers ends (terrain.js: plot)
 const CODE = (country) => /* wgsl */`
 ${WGSL_COMMON}
-struct MU { near: vec4f, range: vec4f, planes: array<vec4f, 6>, cam: vec4f }   // near: origin xz, size, texels; cam: position, water level
+// near: origin xz, size, texels; cam: position, water level; close: the two rings of fuller tufts end here (grass.js)
+struct MU { near: vec4f, range: vec4f, planes: array<vec4f, 6>, cam: vec4f, close: vec4f }
 @group(0) @binding(1) var<uniform> mu: MU;
 @group(0) @binding(2) var<storage, read> tiles: array<vec4f>;                 // lattice index xz of the corner, level, -
 @group(0) @binding(3) var<storage, read_write> full: array<vec4u>;
 @group(0) @binding(4) var<storage, read_write> simple: array<vec4u>;
-@group(0) @binding(5) var<storage, read_write> count: array<atomic<u32>, 10>; // two sets of indexed draw arguments
+@group(0) @binding(5) var<storage, read_write> count: array<atomic<u32>, 20>; // four sets of indexed draw arguments
 @group(0) @binding(6) var heightNear: texture_2d<f32>;
 @group(0) @binding(7) var nearInfo: texture_2d<f32>;
 @group(0) @binding(8) var forestTex: texture_2d<f32>;
 @group(0) @binding(9) var noiseTex: texture_2d<f32>;
 @group(0) @binding(10) var lin: sampler;
 @group(0) @binding(11) var paving: texture_2d<f32>;
+@group(0) @binding(12) var<storage, read_write> close: array<vec4u>;          // the inner ring's, then the outer one's
 ${WGSL_SWARD}
 fn ihash2(p: vec2i) -> vec4f {
   var h = (bitcast<u32>(p.x) * 0x27d4eb2du) ^ (bitcast<u32>(p.y) * 0x165667b1u + 0x9e3779b9u);
@@ -71,7 +74,7 @@ fn height(xz: vec2f) -> f32 {
   let nm = nn.xz; let ny = nn.y;
   let woods = textureSampleLevel(forestTex, lin, uv, 0.0).r;
   // not under a closed canopy, on crags or by the water${country ? '; nor in the crops of the fields' : ''}
-  if (r.w < woods * 1.5 - 0.35 || ny < 0.5 || p.y < mu.cam.w + 0.6${country ? ' || r.w < sat((beyond - 72.0) / 60.0) * (1.0 - woods)' : ''}) { return; }
+  if (r.w < woods * 1.2 - 0.30 || ny < 0.5 || p.y < mu.cam.w + 0.6${country ? ' || r.w < sat((beyond - 72.0) / 60.0) * (1.0 - woods)' : ''}) { return; }
   let sw = swardAt(noiseAt(xz / 233.0 + vec2f(0.37, 0.11)), noiseAt(xz / 31.0 + vec2f(0.71, 0.53)), noiseAt(xz / 9.1 + vec2f(0.13, 0.87)), 0.0, 0.0);
   // rough grass: knee-high clumps, shorter where it is walked and mown behind the barrier
   let rough = smoothstep(10.0, 26.0, beyond + (r.x - 0.5) * 6.0);
@@ -83,7 +86,10 @@ fn height(xz: vec2f) -> f32 {
   let ring = u32(clamp(round((f32(level) + spread) * 8.0), 0.0, 63.0));
   let word = u32(round(grow * 255.0)) | (hc << 8u) | (ring << 14u) | (nq.x << 21u) | (nq.y << 26u);
   let root = vec4u(bitcast<vec3u>(p - vec3f(0.0, 0.02 + 0.03 * f32(level), 0.0)), word);
-  if (level == 0u && d < R * 0.8) {
+  if (level == 0u && d < mu.close.y) {
+    let ring = select(0u, 1u, d >= mu.close.x); let i = atomicAdd(&count[11u + 5u * ring], 1u);
+    if (i < ${MAX_CLOSE}u) { close[ring * ${MAX_CLOSE}u + i] = root; } else { atomicSub(&count[11u + 5u * ring], 1u); }
+  } else if (level == 0u && d < R * 0.8) {
     let i = atomicAdd(&count[1], 1u);
     if (i < ${MAX_FULL}u) { full[i] = root; } else { atomicSub(&count[1], 1u); }
   } else {
@@ -98,7 +104,7 @@ class Meadow {
   constructor(tex, track, grass, noise) {
     this.tex = tex; this.track = track; this.env = track.def.env; this.grass = grass; this.noise = noise;
     this.skipMirror = true; this.tier = 'high'; this.tiles = 0;
-    this.list = new Float32Array(MAX_TILES * 4); this.u = new Float32Array(36);
+    this.list = new Float32Array(MAX_TILES * 4); this.u = new Float32Array(40);
   }
 
   async init() {
@@ -108,10 +114,11 @@ class Meadow {
     this.tileBuf = buffer('meadow-tiles', this.list.byteLength, S.STORAGE | S.COPY_DST);
     this.full = buffer('meadow-full', MAX_FULL * 16, S.STORAGE | S.VERTEX);
     this.simple = buffer('meadow-simple', MAX_SIMPLE * 16, S.STORAGE | S.VERTEX);
-    this.args = buffer('meadow-args', 40, S.STORAGE | S.INDIRECT | S.COPY_DST);
+    this.close = buffer('meadow-close', 2 * MAX_CLOSE * 16, S.STORAGE | S.VERTEX);
+    this.args = buffer('meadow-args', 80, S.STORAGE | S.INDIRECT | S.COPY_DST);
     this.unit = this.grass.unitGroup('meadow');
     const t = this.tex, ground = this._ground(), buf = (b) => ({ buffer: b });
-    const res = [buf(this.ubo), buf(this.tileBuf), buf(this.full), buf(this.simple), buf(this.args), ground.createView(), t.nearInfo.createView(), t.forest.createView(), this.noise, sampler('linear'), t.paving.createView()];
+    const res = [buf(this.ubo), buf(this.tileBuf), buf(this.full), buf(this.simple), buf(this.args), ground.createView(), t.nearInfo.createView(), t.forest.createView(), this.noise, sampler('linear'), t.paving.createView(), buf(this.close)];
     this.group = d.createBindGroup({ label: 'meadow', layout: this.pipeline.getBindGroupLayout(0), entries: res.map((resource, i) => ({ binding: i + 1, resource })) });
   }
 
@@ -165,11 +172,12 @@ class Meadow {
     const u = this.u;
     u.set([T.nearOrigin[0], T.nearOrigin[1], T.nearSize, T.nearRes, ...range, 0]);
     for (let i = 0; i < 6; i++) for (let j = 0; j < 4; j++) u[8 + i * 4 + j] = i < view.planeCount ? view.planes[i * 4 + j] : j === 3 ? 1 : 0;
-    u.set([view.pos[0], view.pos[1], view.pos[2], T.lakeLevel], 32);
+    const { blades, close } = this.grass, [full, simple] = [Math.round(blades * 0.8), Math.round(blades * 0.6)];
+    u.set([view.pos[0], view.pos[1], view.pos[2], T.lakeLevel, close.mid, close.far], 32);
     d.queue.writeBuffer(this.ubo, 0, u);
-    const blades = this.grass.blades, [full, simple] = [Math.round(blades * 0.8), Math.round(blades * 0.6)];
-    d.queue.writeBuffer(this.args, 0, new Uint32Array([full * 9, 0, 0, 0, 0, simple * 3, 0, this.grass.simpleIndex, 0, 0]));
-    d.queue.writeBuffer(this.unit.u, 0, new Float32Array([0, 0, 0, blades]));
+    d.queue.writeBuffer(this.args, 0, new Uint32Array([full * 9, 0, 0, 0, 0, simple * 3, 0, this.grass.simpleIndex, 0, 0,
+      close.meadow * 9, 0, 0, 0, 0, bladesAt(close, close.mid, full, close.meadow) * 9, 0, 0, 0, 0]));
+    d.queue.writeBuffer(this.unit.u, 0, new Float32Array([0, 0, 0, blades, close.near, close.far, close.meadow, full]));
   }
 
   cull(pass) {
@@ -183,6 +191,8 @@ class Meadow {
     this.grass.begin(pass, this.unit);
     pass.setVertexBuffer(0, this.full); pass.drawIndexedIndirect(this.args, 0);
     pass.setVertexBuffer(0, this.simple); pass.drawIndexedIndirect(this.args, 20);
+    pass.setVertexBuffer(0, this.close); pass.drawIndexedIndirect(this.args, 40);
+    pass.setVertexBuffer(0, this.close, MAX_CLOSE * 16); pass.drawIndexedIndirect(this.args, 60);
   }
 }
 

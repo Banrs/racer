@@ -6,9 +6,9 @@ import { breathe, finish, inPieces } from '../../core/pieces.js';
 import { groundPages, GROUND_SHADER } from './ground.js';
 import { LANES, WGSL_DRAINAGE_AT } from './drainage.js';
 import { gpu, storageBuffer, shader, renderPipeline, uniformBuffer, sampler, dataTexture, halfArray, MAX_TEXTURE_2D } from '../../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, WGSL_RAIN_EXPOSURE, WGSL_RAIN_RINGS, WGSL_RAIN_HITS, MeshBuilder, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, VERTEX_LAYOUT, MODEL } from '../../render/common.js';
+import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, RELIEF_SHADE, WGSL_RAIN_EXPOSURE, WGSL_RAIN_RINGS, WGSL_RAIN_HITS, MeshBuilder, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, VERTEX_LAYOUT, MODEL } from '../../render/common.js';
 import { WGSL_DRAINAGE } from '../../render/rainPhysics.js';
-import { MAT, MAT_M, layAt, wildAt } from '../../render/textures.js';
+import { MAT, MAT_M, layAt, wildAt, deepAt } from '../../render/textures.js';
 import { RUT_MAX } from '../../render/tracks.js';
 import { SURF, KERB_W, GRAVEL_INSET, GRAVEL_OUTSET, SHELF, kerbProfile, kerbTooth, kerbStations } from './track.js';
 import { aabbInFrustum, clamp, boxSmooth } from '../../core/math.js';
@@ -526,11 +526,11 @@ fn asphalt(uv: vec2f, gx: vec2f, gy: vec2f) -> Lay {
                + textureSampleLevel(matAlbedo, sampAniso, uv + delta, ${MAT.ASPHALT}, lod));
   let b = 0.5 * (textureSampleLevel(matNormal, sampAniso, uv - delta, ${MAT.ASPHALT}, lod)
                + textureSampleLevel(matNormal, sampAniso, uv + delta, ${MAT.ASPHALT}, lod));
-  return Lay(a.rgb, a.a, b.xy * 2.0 - 1.0, b.b, b.a);
+  return Lay(a.rgb, a.a, b.xy * 2.0 - 1.0, b.b, b.a, 0.0);
 }
 fn asphalt2(p: vec2f, gx: vec2f, gy: vec2f) -> Lay {
   let rq = mat2x2f(0.8, 0.6, -0.6, 0.8);
-  var a2 = asphalt(rq * p / 2.3 + vec2f(0.37, 0.61), rq * gx / 2.3, rq * gy / 2.3);
+  var a2 = asphalt(rq * p / ${(MAT_M.ASPHALT * 1.15).toFixed(2)} + vec2f(0.37, 0.61), rq * gx / ${(MAT_M.ASPHALT * 1.15).toFixed(2)}, rq * gy / ${(MAT_M.ASPHALT * 1.15).toFixed(2)});
   a2.n = transpose(rq) * a2.n;
   return a2;
 }
@@ -952,7 +952,8 @@ fn rutH(t: vec4f) -> f32 {
     let beyond = e - run;
     let mac = macroNoise(p.xz, gx, gy);
     let fine = nz2(p.xz / 2.7, gx / 2.7, gy / 2.7);
-    var L = meadow(p.xz, gx, gy, dist, abs(view.camPos.y - p.y) / max(dist, 0.1), 0.0, beyond, mac);
+    let slant = slantAt(p, N0, px); let lie = uneven(p.xz, gx, gy) * (1.0 - smoothstep(0.1, 0.5, px));
+    var L = meadow(p.xz, gx, gy, dist, abs(view.camPos.y - p.y) / max(dist, 0.1), 0.0, beyond, mac, slant);
     // a kept verge is mown in passes along the track, each laying the blades the other way: bands about 2.4 m wide,
     // alternately a shade lighter and darker (the blades lean toward or away from the eye), out to where the mower
     // stops. Their edges are filtered by the pixel's size, so far bands settle to the mean.
@@ -963,7 +964,7 @@ fn rutH(t: vec4f) -> f32 {
     // (plain soil: the stones of open ground, repeating along the whole lap, do not belong on a kept verge)
     let dirtW = (1.0 - smoothstep(0.03, 0.2, e + (fine.r - 0.5) * 0.14)) * 0.75;
     if (dirtW > 0.0) {
-      var dirt = ${wildAt('DIRT')};
+      var dirt = ${deepAt('DIRT')};
       dirt.c = mix(dirt.c, vec3f(0.1, 0.082, 0.058), 0.8); dirt.h = mix(dirt.h, 0.4, 0.8);
       L = hblend(L, dirt, dirtW);
     }
@@ -984,10 +985,10 @@ fn rutH(t: vec4f) -> f32 {
     let wt0 = wheelTracks(p.xz);
     let rutH0 = rutH(wt0);
     let rutSunk = sat(-rutH0 / 0.05);
-    var grav = Lay(vec3f(0.0), 0.0, vec2f(0.0), 0.0, 0.0);
+    var grav = Lay(vec3f(0.0), 0.0, vec2f(0.0), 0.0, 0.0, 0.0);
     var gMask = gIn;
     if (gIn > 0.0) {
-      grav = ${wildAt('GRAVEL')};
+      grav = ${deepAt('GRAVEL')};
       ${planar ? `if (loose >= 0.) {
         // The contact patch sees the mean. Resolve clumps of turf
         // and individual pebbles only in the mapped mixed margins.
@@ -995,8 +996,8 @@ fn rutH(t: vec4f) -> f32 {
         gMask = inside * sat(loose + 3.3*loose*(1.-loose)*grain*(1.-smoothstep(.025,.36,px)));
       }` : `gMask = sat((gEdge - ${GRAVEL_EDGING.toFixed(2)} + (grav.h - 0.5) * 0.05) / gw + 0.5);
       edging = gIn * (1.0 - gMask);`}
-      // The bed is level and plain: no pattern is drawn into it (a regular one flickers in the corner of the eye at
-      // speed). What shapes it is what has driven over it: each wheel's rut and the stones heaped beside it, from the
+      // The bed is raked level, but no more than that: soft humps a stride or so apart, no regular pattern (one flickers in
+      // the corner of the eye at speed). What shapes it besides is what has driven over it: each wheel's rut and the stones heaped beside it, from the
       // track map, as the slope of that surface in the normal and the darker, packed stones of the rut's floor.
       grav.c *= vec3f(1.12, 1.08, 1.0) * (0.85 + 0.3 * mac.m9.r) * (1.0 - 0.24 * rutSunk + 0.05 * sat(rutH0 / 0.03));
     }
@@ -1065,9 +1066,14 @@ fn rutH(t: vec4f) -> f32 {
     }
     // the turf in the rain: wet blades a little darker, with a sheen (as the meadows, common.js wettenPooled)
     let turfW = view.misc.w * open * sat(1.0 - gIn - rMask);
-    su.albedo *= mix(1.0, 0.8, turfW); su.roughness = mix(su.roughness, min(su.roughness, 0.6), turfW);
+    su.albedo *= mix(1.0, 0.8, turfW); su.roughness = mix(su.roughness, min(su.roughness, 0.8), turfW);
     nDetail = L.n * mix(0.9, 1.5, gMask) * mix(1.0, bed.relief, film.y);
     nDetail -= rutN;
+    // (paving is laid even, turf over earth less so, and stones that cars have been through least)
+    let humps = (1.0 - rMask)${planar ? '' : ' * (1.0 - edging)'};
+    nDetail -= lie.xy * mix(0.05, 0.058, gMask) * humps;
+    su.ao *= 1.0 - sat(-lie.z) * mix(0.10, 0.12, gMask) * humps;
+    if (su.model == 0.0) { su.param = ${RELIEF_SHADE} * L.s * (1.0 - film.y); }
     su.ao *= 1.0 - 0.3 * rutSunk * gMask;
   }
   if (surveyed) {

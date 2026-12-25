@@ -75,7 +75,7 @@ main loop, run the game.
 | `render/` light | `lighting.js`, `lights.js`, `headlights.js`, `shadows.js`, `carProfile.js`, `carshade.js`, `reflectance.js`, `ssao.js`, `gi.js`, `ddgi.js`, `ssr.js`, `surroundings.js`, `rtscene.js` with `bvh.js` |
 | `render/` sky, air | `atmosphere.js`, `clouds.js`, `farfield.js`, `volumetrics.js`, `airflow.js`, `lightning.js` |
 | `render/` water, particles | `world/track/drainage.js`, `rain.js`, `rainPhysics.js`, `windscreen.js`, `particles.js`, `tracks.js` |
-| `render/` objects | `cars.js`, `carsurface.js`, `carlivery.js`, `heattint.js`, `tyremarks.js`, `tyreshape.js` (a loaded tyre), `carlod.js`, `coverage.js`, `cabinMotion.js`, `people.js`, `static.js`, `crowdatlas.js`, `mirrors.js`, `textures.js`, `fardepth.js`, `studioroom.js` |
+| `render/` objects | `cars.js`, `carsurface.js`, `carlivery.js`, `heattint.js`, `tyremarks.js`, `tyreshape.js` (a loaded tyre), `carlod.js`, `coverage.js`, `cabinMotion.js`, `people.js`, `static.js`, `crowdatlas.js`, `mirrors.js`, `textures.js`, `materials.js`, `fardepth.js`, `studioroom.js` |
 | `render/` display | `post.js`, `fsr3.js`, `heat.js`, `localexposure.js`, `cameraResponse.js`, `paused.js` |
 
 ## 3. One frame

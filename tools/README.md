@@ -13,7 +13,6 @@ Every tool says at the top of its file what it does and which flags it takes. `n
 | `smoke.mjs`, `screens.mjs` | A network race, and pictures of the surveyed circuits, on software WebGPU (CI, by hand) |
 | `menucheck.mjs`, `lenscheck.mjs`, `glasscheck.mjs`, `spraycheck.mjs`, `graphicsbench.mjs` | Checks and timings on a GPU, in Chrome |
 | `outlines.mjs` | The circuits' outlines for the track selector, after a change to a circuit's track |
-| `materials.py` | The scanned ground materials: downloads, grades and packs them into `materials.bin` |
 | `reconstruction/` | The surveyed circuits ([README](reconstruction/README.md)) |
 | `rb17/`, `arete/` | The cars made in code ([RB17](../docs/RB17.md), [Arête](../docs/ARETE.md)) |
 | `import_car.py`, `import_gt3.py`, `import_fbx.py` | The Ferraris' models, to `cars/`; then `bake.mjs` |

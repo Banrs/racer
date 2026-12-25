@@ -1,7 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { gpu } from '../src/gpu/device.js';
-import { Grass } from '../src/world/vegetation/grass.js';
+import { Grass, MAX_CLOSE, bladesAt } from '../src/world/vegetation/grass.js';
+
+// (a Grass without its track; near: with the rings of fuller tufts round the camera)
+const bare = (fields, near = false) => Object.assign(Object.create(Grass.prototype), {
+  u: new Float32Array(8), limit2: new Float32Array(256), closeRoots: new Uint32Array(MAX_CLOSE * 8), closeCount: [0, 0], closeBuf: { size: MAX_CLOSE * 32 },
+  setQuality(q) { Grass.prototype.setQuality.call(this, q); if (!near) this.close = { ...this.close, mid: 0, far: 0 }; }, ...fields,
+});
 
 test('grass streams visible roots in rank order through buffer growth, tier changes and partial fades', () => {
   const device = gpu.device, usage = globalThis.GPUBufferUsage;
@@ -32,8 +38,8 @@ test('grass streams visible roots in rank order through buffer growth, tier chan
     // lean into view. Rank 200 at 70 m has fully disappeared.
     const a = roots([[1, 12, 0], [-1, 15, 128]]);
     const b = roots([[-10, 7, 0], [2, 78, 80], [3, 10, 160], [4, 70, 200]]);
-    const grass = Object.assign(Object.create(Grass.prototype), {
-      chunks: 1, count: [2, 4], ready: [1, 1], roots: [a, b], u: new Float32Array(4), limit2: new Float32Array(256),
+    const grass = bare({
+      chunks: 1, count: [2, 4], ready: [1, 1], roots: [a, b],
       box: [-2, -1, 10, 2, 1, 16, -11, -1, 5, 5, 1, 80],
     });
     function frame(tier, density) {
@@ -61,9 +67,8 @@ test('grass streams visible roots in rank order through buffer growth, tier chan
     };
     const s0 = short(2, 56, 18), s1 = short(2, 57, 8);
     view.pos[2] = 0;
-    const split = Object.assign(Object.create(Grass.prototype), {
+    const split = bare({
       chunks: 2, count: [1, 2, 1, 0], ready: [1, 1, 1, 0], roots: [s0, a, s1],
-      u: new Float32Array(4), limit2: new Float32Array(256),
       box: [0, 0, 50, 3, 1, 58, -2, 0, 10, 2, 1, 17, 0, 0, 50, 3, 1, 58],
       density: 1,
     });
@@ -72,7 +77,7 @@ test('grass streams visible roots in rank order through buffer growth, tier chan
     assert.equal(split.visible, 4);
     assert.equal(split.simple, 2);
     assert.deepEqual(uploads.slice(2), [[...a.words], [...s1.words, ...s0.words]]);
-    assert.deepEqual(draws.slice(2), [[20 * 9, 2], [20 * 3, 2, 26 * 9, 0, 2]]);
+    assert.deepEqual(draws.slice(2), [[20 * 9, 2], [20 * 3, 2, split.simpleIndex, 0, 2]]);
     view.pos[2] = 52;
     split.prepare(renderer, view);
     assert.equal(split.visible, 4);
@@ -88,6 +93,16 @@ test('grass streams visible roots in rank order through buffer growth, tier chan
     grass.prepare(renderer, view);
     assert.equal(grass.simple, 1);
     assert.equal(grass.visible, 4);
+
+    // Round the camera the tufts carry more blades, in two rings; the rest is drawn as before.
+    renderer.shutterTravel = null; uploads.length = draws.length = 0;
+    const c = roots([[1, 3, 0], [2, 12, 0], [1, 5, 60], [1, 30, 0]]), close = bare({ chunks: 1, count: [4, 0], ready: [1, 1], roots: [c], box: [0, 0, 0, 3, 1, 31, 0, 0, 0, 0, 0, 0] }, true);
+    close.setQuality('high'); close.prepare(renderer, view); close.draw(pass, 'gbuffer');
+    assert.deepEqual([close.closeCount, close.visible], [[2, 1], 1]);
+    assert.deepEqual(uploads, [[...c.words.slice(0, 4), ...c.words.slice(8, 12)], [...c.words.slice(4, 8)], [...c.words.slice(12)]]);
+    const ring = bladesAt(close.close, close.close.mid, close.blades, close.close.verge);
+    assert.ok(close.close.verge > ring && ring > close.blades);
+    assert.deepEqual(draws, [[close.close.verge * 9, 2], [ring * 9, 1, 0, 0, MAX_CLOSE], [close.blades * 9, 1]]);
   } finally {
     gpu.device = device;
     if (usage === undefined) delete globalThis.GPUBufferUsage;
@@ -98,8 +113,8 @@ test('grass streams visible roots in rank order through buffer growth, tier chan
 test('the grass nearest the camera is planted first, and a wide verge has its frame to itself', () => {
   // six bare chunks in a row down the road, the camera beside the fourth
   const C2 = 6, planted = [], at = (c) => c * 20;
-  const grass = Object.assign(Object.create(Grass.prototype), {
-    chunks: C2 / 2, count: [900, 900, 900, 900, 9000, 900], ready: new Uint8Array(C2), roots: [], u: new Float32Array(4), limit2: new Float32Array(256),
+  const grass = bare({
+    chunks: C2 / 2, count: [900, 900, 900, 900, 9000, 900], ready: new Uint8Array(C2), roots: [],
     box: Array.from({ length: C2 }, (_, c) => [-2, 0, at(c), 2, 1, at(c) + 10]).flat(),
     _generate(c) { planted.push(c); this.ready[c] = 1; this.count[c] = 0; },
   });

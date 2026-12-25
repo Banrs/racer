@@ -2,9 +2,9 @@
 // bedded rock with runnels, scree, alpine and valley meadow, forest canopy and snow, placed by slope, altitude,
 // aspect, curvature and the erosion's drainage and talus maps.
 import { gpu, shader, renderPipeline, vertexBuffer, indexBuffer, uniformBuffer, buffer } from '../../gpu/device.js';
-import { WGSL_WET, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, WGSL_PUDDLES, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN } from '../../render/common.js';
+import { WGSL_WET, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, RELIEF_SHADE, WGSL_PUDDLES, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN } from '../../render/common.js';
 import { TERRAIN, WGSL_FIELDS, WGSL_TEX_BIL } from './terraingen.js';
-import { MAT, wildAt, MAT_LOD_SHIFT } from '../../render/textures.js';
+import { MAT, MAT_M, wildAt, deepAt, MAT_LOD_SHIFT } from '../../render/textures.js';
 import { inPieces } from '../../core/pieces.js';
 import { aabbInFrustum, clamp, smoothstep } from '../../core/math.js';
 
@@ -130,7 +130,7 @@ fn bumpH(N: vec3f, sx: vec3f, sy: vec3f, hx: f32, hy: f32) -> vec3f {
 fn layAvg(layer: i32) -> Lay {
   let a = textureSampleLevel(matAlbedo, sampAniso, vec2f(0.5), layer, ${(9 + MAT_LOD_SHIFT).toFixed(1)});
   let b = textureSampleLevel(matNormal, sampAniso, vec2f(0.5), layer, ${(9 + MAT_LOD_SHIFT).toFixed(1)});
-  var l: Lay; l.c = a.rgb; l.h = a.a; l.n = vec2f(0.0); l.r = b.b; l.ao = b.a;
+  var l: Lay; l.c = a.rgb; l.h = a.a; l.n = vec2f(0.0); l.r = b.b; l.ao = b.a; l.s = 0.0;
   return l;
 }
 
@@ -286,21 +286,23 @@ ${country ? `  let canopyN = fD * smoothstep(${(env.trees.reach - 25).toFixed(1)
   let shore = smoothstep(shoreW, 0.2, alt - ${(env.lake.level || 0).toFixed(2)});` : 'let shore = 0.0;'}
 
   // ---- layers (tiling detail near the camera; its average, shaped by the structure above, in the distance)
-  var ground = meadow(p.xz, gx, gy, dist, abs(dot(N, view.camPos.xyz - p)) / max(dist, 0.1), cav, beyond, mac);
+  let slant = slantAt(p, N, max(length(gx), length(gy)));
+  var ground = meadow(p.xz, gx, gy, dist, abs(dot(N, view.camPos.xyz - p)) / max(dist, 0.1), cav, beyond, mac, slant);
   // alpine turf, short sedge and grass swards (Carex curvula, Sesleria) full of last year's dead leaves, is
   // olive-brown and darker than the hay meadows below: visible albedo about 0.06-0.08 against 0.09 or so
   ground.c = mix(ground.c, ground.c * vec3f(1.0, 0.78, 0.92), alpine);
   let wild = smoothstep(7.0, 24.0, beyond);
   // forest floor
   if (nearK > 0.0 && fD * wN > 0.004) {
-    var floorL = ${wildAt('FOREST_FLOOR')};
-    // last year's leaves have weathered to a grey brown, darkest where they lie damp, and moss, ivy and wood rush have
-    // grown through them in patches a few metres across
+    var floorL = ${deepAt('FOREST_FLOOR')};
+    // last year's leaves have weathered to a grey brown, darkest where they lie damp; in patches a few metres across
+    // the wood's own thin grass has grown over them
     let herbs = smoothstep(0.4, 0.6, m9.g * 0.5 + m60.r * 0.3 + (1.0 - floorL.h) * 0.2);
-    floorL.c = mix(floorL.c, vec3f(luma(floorL.c)) * vec3f(1.12, 0.98, 0.82), 0.55) * (0.5 + 0.5 * m9.r);
-    floorL.c = mix(floorL.c, ground.c * vec3f(0.62, 0.74, 0.6), 0.72 * herbs);
+    floorL.c = mix(floorL.c, vec3f(luma(floorL.c)) * vec3f(1.12, 0.98, 0.76), 0.45) * (0.38 + 0.5 * m9.r);
+    let wood = smoothstep(0.3, 0.7, fD * wN);
+    ground.c *= mix(vec3f(1.0), vec3f(0.70, 0.74, 0.66), wood);
     // (litter only under a closed canopy: toward the edge, in the light, herbs and grass take the floor over)
-    ground = hblend(ground, floorL, smoothstep(0.3, 0.7, fD * wN) * nearK);
+    ground = hblend(ground, floorL, wood * nearK * (1.0 - herbs));
   }
   // canopy: dark between the crowns, lighter on their tops
   let canopy = mix(${CANOPY_DARK}, ${CANOPY_LIT}, crown) * (0.54 + 0.66 * m60.r + 0.47 * m400.g)
@@ -318,10 +320,10 @@ ${country ? `  let canopyN = fD * smoothstep(${(env.trees.reach - 25).toFixed(1)
   // bare alpine soil
   let wDirt = sat((1.0 - turf) + smoothstep(${country ? '0.36, 0.5' : '0.2, 0.34'}, slope) * 0.6) * (1.0 - farForest);
   ${country ? '  let plot = sat((beyond - 72.0) / 76.0) * (1.0 - sat(fD * wN * 2.2)) * (1.0 - farForest);' : ''}
-  var dirt = Lay(vec3f(0.0), 0.0, vec2f(0.0), 0.0, 0.0);
+  var dirt = Lay(vec3f(0.0), 0.0, vec2f(0.0), 0.0, 0.0, 0.0);
   if (wDirt > 0.0 ${country ? '|| plot > 0.0' : ''}) {
     dirt = layAvg(${MAT.DIRT});
-    if (nearK > 0.0) { dirt = layMix(dirt, ${wildAt('DIRT')}, nearK); }
+    if (nearK > 0.0) { dirt = layMix(dirt, ${deepAt('DIRT')}, nearK); }
   }
   if (wDirt > 0.0) { ground = hblend(ground, dirt, wDirt); }
 ${country ? `  var tended = 0.0; var inField = 0.0; var rowRelief = 0.0;
@@ -380,14 +382,14 @@ ${country ? `  var tended = 0.0; var inField = 0.0; var rowRelief = 0.0;
   ground.c = mix(ground.c, canopy * 1.25, lowBank * smoothstep(0.16, 0.3, slope) * 0.85);
 
   // rock: triplanar on the two side projections plus the top
-  var rock = Lay(vec3f(0.0), 0.0, vec2f(0.0), 0.0, 0.0);
+  var rock = Lay(vec3f(0.0), 0.0, vec2f(0.0), 0.0, 0.0, 0.0);
   var rockN = N;
   if (wRock > 0.0) {
     rock = layAvg(${MAT.ROCK});
     if (nearK > 0.0 && wRock > 0.002) {
       let aN = abs(N);
       let tw = aN / (aN.x + aN.y + aN.z);
-      let rs = 4.0;
+      let rs = ${MAT_M.ROCK.toFixed(1)};
       let rx = layWild(${MAT.ROCK}, p.zy / rs, sx.zy / rs, sy.zy / rs);
       let rz = layWild(${MAT.ROCK}, p.xy / rs, sx.xy / rs, sy.xy / rs);
       let ry = layWild(${MAT.ROCK}, p.xz / rs, gx / rs, gy / rs);
@@ -414,7 +416,7 @@ ${country ? `  var tended = 0.0; var inField = 0.0; var rowRelief = 0.0;
 
   // shoreline pebbles
   ${env.lake ? `if (shore > 0.0) {
-    let peb = ${wildAt('GRAVEL')};
+    let peb = ${deepAt('GRAVEL')};
     L = hblend(L, peb, shore * 0.95);
     // (wet up to the run-up of the lake's small waves and the water drawn up the gravel: a hand's breadth or two)
     let wet = smoothstep(0.25, 0.02, alt - ${(env.lake.level || 0).toFixed(2)});
@@ -431,7 +433,7 @@ ${country ? `  var tended = 0.0; var inField = 0.0; var rowRelief = 0.0;
   // snow last
   if (wSnow > 0.0) {
     var snow = layAvg(${MAT.SNOW});
-    if (nearK > 0.0 && wSnow > 0.002) { snow = layMix(snow, ${wildAt('SNOW')}, nearK); }
+    if (nearK > 0.0 && wSnow > 0.002) { snow = layMix(snow, ${deepAt('SNOW')}, nearK); }
     L = hblend(L, snow, wSnow);
   }
   // paving: the pit apron of a surveyed circuit with its lines, and the paddocks, roads and promenades (grounds.js)
@@ -476,13 +478,17 @@ ${country ? `  var tended = 0.0; var inField = 0.0; var rowRelief = 0.0;
   let fine4 = 1.0 - smoothstep(0.6, 1.5, fp);
   let crownK = 1.0 - smoothstep(1.5, 4.0, fp);
   let jointK = 1.0 - smoothstep(3.0, 7.0, fp);
+  // (hummocks and tussocks are read from the noise's coarse mips: its fine grain, let alone the blades' and leaves' own
+  // height, taken for decimetres of relief, turned every one of them into a cliff and the ground into crumbs)
+  let hummock = textureSampleLevel(noiseTex, sampAniso, p.xz / 31.0 + vec2f(0.71, 0.53), max(3.0, log2(max(fp, 1e-3) * 33.0))).r - 0.5;
+  let tussock = textureSampleLevel(noiseTex, sampAniso, p.xz / 9.1 + vec2f(0.13, 0.87), max(3.5, log2(max(fp, 1e-3) * 112.0))).r - 0.5;
   let relief = rockK * ((hard - 0.5) * 4.8 + (gu.r - 0.5) * 24.0 * (0.46 + 1.33 * m60.g) - runnel * 6.0 - joint * 3.4 * jointK + (m9.a - 0.5) * 3.0 * fine4
       - seam * 0.9 * partRes * jointK)
     + wScree * (1.0 - wSnow) * (gu.r - 0.5) * 6.0
     + farForest * crown * ${CROWN_H} * crownK
     + inField * rowRelief * (1.0 - apronW)
     + wild * (1.0 - apronW) * (1.0 - farForest) * (1.0 - wRock) * (1.0 - tended)
-      * ((m9.r - 0.5) * 0.5 * fine4 + (sat(ground.h) - 0.5) * 0.34 * (1.0 - smoothstep(0.1, 0.4, fp)));
+      * (hummock * 0.5 * fine4 + tussock * 0.4 * (1.0 - smoothstep(0.1, 0.4, fp)));
   let Nr = bumpH(N, sx, sy, dpdx(relief), dpdy(relief));
   let dn = normalize(Nr + vec3f(L.n.x, 0.0, L.n.y) * 0.9);
   let rn = normalize(rockN + (Nr - N));
@@ -491,7 +497,7 @@ ${country ? `  var tended = 0.0; var inField = 0.0; var rowRelief = 0.0;
   s.roughness = L.r;
   let reliefAo = 1.0 - rockK * (runnel * 0.4 + joint * 0.3 + (1.0 - hard) * 0.12 + parting * 0.25) - farForest * (1.0 - crown) * ${CROWN_AO};
   s.ao = L.ao * sat(1.0 - cav * 1.2) * mix(1.0, 0.8, farForest) * smoothstep(0.35, 0.98, skyVis) * reliefAo;
-  s.metallic = 0.0;
+  s.metallic = 0.0; s.param = ${RELIEF_SHADE} * L.s;
   ${surveyed ? '// Distant terrain LOD triangles can bridge across a kerb. Only the procedural corridor owns its interior.\n  if (wN > .99 && nI.z > .98) { discard; }' : ''}
   // rain water stands in the hollows of level ground (a few in ten of them hold a puddle after a downpour), on bare
   // soil, gravel and rock more than among grass (the blades stand through a shallow sheet), not on snow or the forest

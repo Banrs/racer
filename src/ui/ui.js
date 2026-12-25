@@ -88,9 +88,8 @@ function creditsCard() {
   box.append(el('h3', '', 'Circuits'));
   const sources = Map.groupBy(CIRCUITS.filter((c) => c.credits?.length), (c) => c.credits.join('\n'));
   for (const list of sources.values()) entry(el('strong', '', list.map((c) => c.name).join(' · ')), ...list[0].credits.map((line) => el('span', '', line)));
-  box.append(el('h3', '', 'Cars, drivers & surfaces'));
-  const surfaces = { name: 'Ground, stone, bark and metal', source: 'https://polyhaven.com', author: 'Poly Haven, ambientCG', licence: 'CC0 1.0', licenceUrl: DRIVER_BODY.licenceUrl, changes: 'Scans, graded for the game.' };
-  for (const item of [...MENU_CARS, DRIVER_BODY, surfaces]) {
+  box.append(el('h3', '', 'Cars & drivers'));
+  for (const item of [...MENU_CARS, DRIVER_BODY]) {
     if (!item.source) continue;                                  // (the game's own cars)
     const by = el('span', '', item.author + ' · ');
     by.append(link(item.licence, item.licenceUrl));

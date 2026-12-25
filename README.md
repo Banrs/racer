@@ -59,5 +59,5 @@ Imported models were rigged, re-shaded, and stripped of third-party marks (also 
 - **Red Bull RB17:** procedural (`src/world/cars/rb17/`; see [docs/RB17.md](docs/RB17.md)).
 - **Drivers:** the body under the overall is [MakeHuman](https://github.com/makehumancommunity/makehuman)'s base, rig and morphs ([CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)); overall, gloves' cuffs, boots, helmet, head restraint and harness are procedural (`src/world/people/`).
 - **GT3 aerodynamics:** downforce and drag from M. Uderzo and E. Ugolini, [Ferrari 296 GT3 aerodynamic characterization through 3D scanning and CFD simulations](https://hdl.handle.net/10589/234326), Politecnico di Milano, 2025.
-- **Surfaces:** asphalt, concrete, rock, turf, gravel, bark, leaf litter, snow, soil, steel and wood are scans from [Poly Haven](https://polyhaven.com) and [ambientCG](https://ambientcg.com) ([CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)), graded and packed by `tools/materials.py` -> `src/assets/materials.bin`.
+- **Surfaces:** asphalt, concrete, rock, turf, gravel, bark, leaf litter, snow, soil, steel and wood are procedural, painted by the GPU at load (`src/render/materials.js`).
 - **Fonts:** Archivo, bundled under OFL (`src/ui/fonts/OFL.txt`).

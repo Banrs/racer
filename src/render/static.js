@@ -2,7 +2,7 @@
 // (colour.a = material id, colour.rgb = tint, uv = material coordinates, mostly metres).
 import { gpu, shader, renderPipeline } from '../gpu/device.js';
 import { WGSL_WET, WGSL_PUDDLES, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, frameBindGroupLayout, gbufferTargets, transparentTargets, DEPTH_MAIN, DEPTH_READ, depthShadow, shadowPrimitive, VERTEX_LAYOUT, MODEL } from './common.js';
-import { MAT } from './textures.js';
+import { MAT, MAT_M } from './textures.js';
 import { crowdAtlas, CROWD } from './crowdatlas.js';
 import { aabbInFrustum } from '../core/math.js';
 
@@ -519,7 +519,7 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
     let seam = smoothstep(0.42, 0.5, abs(fract(uv.x / 0.6) - 0.5));
     s.albedo = tint * (1.0 - 0.25 * seam); s.metallic = 0.1; s.roughness = 0.55;
   } else if (m == ${SM.ASPHALT}) {
-    s = textured(${MAT.ASPHALT}, uv / 2.1, gx / 2.1, gy / 2.1, tbn, 0.6);
+    s = textured(${MAT.ASPHALT}, uv / ${MAT_M.ASPHALT}, gx / ${MAT_M.ASPHALT}, gy / ${MAT_M.ASPHALT}, tbn, 0.6);
     s.albedo *= tint;
   } else if (m == ${SM.CURTAIN}) {
     // curtain wall with rooms behind it (interior mapping): uv metres; tint.g * 10 = storey height

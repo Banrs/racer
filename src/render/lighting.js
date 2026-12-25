@@ -2,7 +2,7 @@
 // (the valley loses the sun while the peaks still glow), local lights for dusk, the lake surface, and the sky itself.
 // Output is HDR radiance in nits.
 import { fullscreenPipeline, sampler, entryBindGroup, storageBuffer } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_BRDF, WGSL_VIEW_RAY, WGSL_BLUE_NOISE, blueNoiseView, HDR_FORMAT, MODEL } from './common.js';
+import { WGSL_VIEW, WGSL_COMMON, WGSL_BRDF, WGSL_VIEW_RAY, WGSL_BLUE_NOISE, blueNoiseView, HDR_FORMAT, MODEL, RELIEF_SHADE } from './common.js';
 import { WGSL_SHADOWS } from './shadows.js';
 import { WGSL_ATMO, WGSL_DOME_UV, WGSL_SUN_AT, WGSL_SKY_RAD, PROBE_MIPS } from './atmosphere.js';
 import { WGSL_CLOUD_U, WGSL_CLOUD_SHADOW, HAZE2_K, HAZE2_H } from './clouds.js';
@@ -1038,6 +1038,8 @@ fn shadeLit(in: FsOut) -> vec4f {
     }
   }
   if (shadow > 0.01 && ndl > 0.02 && model != ${MODEL.GRASS}) { shadow *= contactShadow(p + N * (0.012 + dist * 0.0005 + 0.015 * (1.0 - sat(ndl))), L, dist, ndl, noiseY); }
+  // (stones, leaves and crumbs in each other's shade: common.js layDeep)
+  if (model == ${MODEL.LIT} && param < 0.45 && mat.a < 0.002) { shadow *= 1.0 - param / ${RELIEF_SHADE}; }
 
   // ---- direct sun (no direct light under a closed deck: sunE is zero there, skip the BRDF)
   let directOn = luma(sunE) > 0.0;
@@ -1099,7 +1101,10 @@ fn shadeLit(in: FsOut) -> vec4f {
   let specVisOne = textureDimensions(specVisTex).x <= 1u;
   if (probes && envNeeded && !specVisOne) { envVis = min(envVis, specVisAt(in.pos.xy, viewZ)); }
   if (rtgi && envNeeded) { envVis *= carVis.x; }
-  let aoSpec = select(select(ao, aoP, probes && !foliage), aoS.w, rtgi);
+  var aoSpec = select(select(ao, aoP, probes && !foliage), aoS.w, rtgi);
+  // (what the screen cannot see, the shade a matt material has in itself, hides the sky too: wet turf and litter would
+  // otherwise wear one even grey sheen from the tips of the blades down to the ground)
+  if (model == ${MODEL.LIT}) { aoSpec = min(aoSpec, mat.b); }
   var env = vec3f(0.0);
   if (!fullGI) {
     env = textureSampleLevel(envCube, lin, Rr, rough * ${(PROBE_MIPS - 1).toFixed(1)}).rgb;

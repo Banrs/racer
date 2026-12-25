@@ -561,7 +561,7 @@ fn wetCar(s0: Surface, wp: vec3f, flow: vec4f, lp: vec3f, lfw: vec3f, ry: vec3f,
   s.albedo *= 1.0 - 0.12 * edge;
   // Wet clearcoat is sleek and ultra-glossy; micro-beads soften gloss slightly without turning matte
   let wetFilm = wet * smoothstep(-0.15, 0.2, lN.y);
-  s.param = mix(s.param, 1.0, max(wetFilm * 0.85, dropMask));
+  if (s.model > 0.5) { s.param = mix(s.param, 1.0, max(wetFilm * 0.85, dropMask)); }
   let unres = min(unr, 1.0) * smoothstep(-0.1, 0.2, lN.y);
   s.roughness = mix(s.roughness, mix(0.08, 0.22, unres), wetFilm * 0.65);
   return s;

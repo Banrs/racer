@@ -31,7 +31,7 @@ function menuCheck({ which, paths }) {
     if (host.scrollWidth > host.clientWidth + 1) problem('Horizontal overflow');
     if (host.querySelector('.ag-model-credits') && !path.includes('Credits')) problem('Credits visible');
     if (path.includes('Credits')) {
-      for (const expected of ['OpenStreetMap', 'IGN', 'GeoBasis', 'Cars, drivers & surfaces']) {
+      for (const expected of ['OpenStreetMap', 'IGN', 'GeoBasis', 'Cars & drivers']) {
         if (!host.textContent.includes(expected)) problem('Missing ' + expected);
       }
     }

@@ -7,6 +7,7 @@
 //            RT3 rg16float        screen-space velocity (uv units, current - previous)
 //            depth32float, reversed Z with an infinite far plane (clear 0, compare greater)
 import { gpu, unscoped, sampler, dataTexture, vertexBuffer, indexBuffer } from '../gpu/device.js';
+import { SURFACES } from './materials.js';
 
 const GBUFFER_FORMATS = ['rgba8unorm-srgb', 'rgba16float', 'rgba8unorm', 'rg16float'];
 const DEPTH_FORMAT = 'depth32float';
@@ -15,6 +16,8 @@ const SHADOW_FORMAT = 'depth32float';
 
 // GRASS shades as foliage but takes little screen-space occlusion. ROAD: asphalt, a two-scale surface (param = the
 // share of it that is the tyre-polished tops of the stones, a second, smoother specular lobe over the rough binder).
+// LIT ground: its param is the share of the sun its own relief keeps from it, times this (above: bark, lighting.js)
+const RELIEF_SHADE = 0.44;
 const MODEL = { LIT: 0, FOLIAGE: 1, CLEARCOAT: 2, GRASS: 3, ROAD: 4, SOFFIT: 5, REFLECTOR: 6 };
 
 // View uniform: mat4s then vec4s only, so the JS side writes plain float offsets.
@@ -434,7 +437,7 @@ fn wettenPooled(s0: Surface, p: vec3f, h: f32, pool: f32, Ng: vec3f, turf: f32, 
   let wet = wetAmount(s0, p, true);
   var s = wetSurface(s0, wet);
   s.albedo = mix(s.albedo, s0.albedo * mix(1.0, 0.8, wet), turf);
-  s.roughness = mix(s.roughness, mix(s0.roughness, min(s0.roughness, 0.6), wet), turf);
+  s.roughness = mix(s.roughness, mix(s0.roughness, min(s0.roughness, 0.8), wet), turf);
   let lvl = wet * pool * smoothstep(0.94, 0.985, Ng.y) * 1.15;
   let sheet = smoothstep(h - 0.02, h + 0.06, lvl);
   if (lvl > 0.001) {
@@ -478,20 +481,22 @@ fn swardAt(n60: vec4f, n9: vec4f, n2: vec4f, cav: f32, mown: f32) -> Sward {
 }`;
 
 // Material-layer helpers shared by terrain and road shaders (need the frame bindings).
+const GRASS = SURFACES.findIndex((s) => s.key === 'GRASS'), GRASS_M = SURFACES[GRASS].metres, BLADES = SURFACES.findIndex((s) => s.key === 'BLADES');
 const WGSL_LAYERS = /* wgsl */`
 ${WGSL_SWARD}
-struct Lay { c: vec3f, h: f32, n: vec2f, r: f32, ao: f32 }
+// s: the share of the sun that the material's own relief keeps from the point
+struct Lay { c: vec3f, h: f32, n: vec2f, r: f32, ao: f32, s: f32 }
 fn gradK() -> f32 { return select(1.0, view.misc2.x, view.misc2.x > 0.0); }
 fn lay(layer: i32, uv: vec2f, gx0: vec2f, gy0: vec2f) -> Lay {
   // (gradients shrink with the render scale: TAA rebuilds display-resolution detail from jittered frames)
   let gx = gx0 * gradK(); let gy = gy0 * gradK();
   let a = textureSampleGrad(matAlbedo, sampAniso, uv, layer, gx, gy);
   let b = textureSampleGrad(matNormal, sampAniso, uv, layer, gx, gy);
-  var l: Lay; l.c = a.rgb; l.h = a.a; l.n = b.xy * 2.0 - 1.0; l.r = b.b; l.ao = b.a;
+  var l: Lay; l.c = a.rgb; l.h = a.a; l.n = b.xy * 2.0 - 1.0; l.r = b.b; l.ao = b.a; l.s = 0.0;
   return l;
 }
 fn layMix(a: Lay, b: Lay, t: f32) -> Lay {
-  var l: Lay; l.c = mix(a.c, b.c, t); l.h = mix(a.h, b.h, t); l.n = mix(a.n, b.n, t); l.r = mix(a.r, b.r, t); l.ao = mix(a.ao, b.ao, t);
+  var l: Lay; l.c = mix(a.c, b.c, t); l.h = mix(a.h, b.h, t); l.n = mix(a.n, b.n, t); l.r = mix(a.r, b.r, t); l.ao = mix(a.ao, b.ao, t); l.s = mix(a.s, b.s, t);
   return l;
 }
 // height-aware blend: the taller texture wins near the transition, so one material appears to sit in the other
@@ -518,13 +523,107 @@ fn layPatch(layer: i32, uv: vec2f, gx: vec2f, gy: vec2f, id: f32) -> Lay {
   l.n *= q.zw;
   return l;
 }
-fn layWild(layer: i32, uv: vec2f, gx: vec2f, gy: vec2f) -> Lay {
+fn layWild(layer: i32, uv: vec2f, gx: vec2f, gy: vec2f) -> Lay { return layDeep(layer, uv, gx, gy, Slant(vec2f(0.0), vec2f(0.0), 0.0, 0.0, 0.0, vec2f(0.0))); }
+
+// Loose and growing ground has depth. Near the eye the line of sight is followed down into the height map, so that stones
+// and leaves shift against one another and hide what lies behind them; from the point it meets, the sun's ray is followed
+// back up, and what stands in its way casts its shadow. eye, sun: metres over the ground to each metre down the one and up
+// the other. near, lit: how much of each is still to be seen in a pixel px metres long.
+struct Slant { eye: vec2f, sun: vec2f, near: f32, lit: f32, sunny: f32, ray: vec2f }
+const DEPTH = array<f32, ${SURFACES.length}>(${SURFACES.map((s) => (s.depth / s.metres).toFixed(6)).join(', ')});  // in tiles
+fn slantAt(p: vec3f, N: vec3f, px: f32) -> Slant {
+  let V = normalize(view.camPos.xyz - p); let L = view.sunDir.xyz; let rise = dot(L, N);
+  var z: Slant;
+  z.ray = N.xz - V.xz / max(dot(V, N), 0.05); z.eye = N.xz - V.xz / max(dot(V, N), 0.2); z.near = 1.0 - smoothstep(0.014, 0.045, px);
+  z.sun = L.xz / max(rise, 0.2) - N.xz; z.sunny = select(0.0, smoothstep(0.0, 0.08, rise), hasSun(view.sunColor.rgb, view.pad.y));
+  z.lit = (1.0 - smoothstep(0.03, 0.16, px)) * z.sunny;
+  return z;
+}
+fn heightOf(layer: i32, uv: vec2f, lod: f32) -> f32 { return textureSampleLevel(matAlbedo, sampAniso, uv, layer, lod).a; }
+fn patchDeep(layer: i32, uv: vec2f, gx: vec2f, gy: vec2f, id: f32, z: Slant) -> Lay {
+  if (max(z.near, z.lit) <= 0.0) { return layPatch(layer, uv, gx, gy, id); }
+  let q = patchUV(uv, id); let dx = gx * q.zw; let dy = gy * q.zw; var at = q.xy;
+  let size = f32(textureDimensions(matAlbedo).x) * gradK();
+  let lod = max(0.0, 0.5 * log2(max(min(dot(dx, dx), dot(dy, dy)), 1e-12) * size * size));
+  if (z.near > 0.0) {
+    // (the mesh lies halfway up the relief)
+    let run = z.eye * q.zw * (DEPTH[layer] * z.near);
+    var ray = 1.0; var was = 1.0 - heightOf(layer, at - 0.5 * run, lod);
+    for (var i = 1; i <= 10; i++) {
+      ray = 1.0 - 0.1 * f32(i); let gap = ray - heightOf(layer, at + (0.5 - ray) * run, lod);
+      if (gap <= 0.0) { ray -= 0.1 * gap / max(was - gap, 1e-4); break; }
+      was = gap;
+    }
+    at += (0.5 - ray) * run;
+  }
+  var l = lay(layer, at, dx, dy); l.n *= q.zw;
+  if (z.lit > 0.0) {
+    let up = z.sun * q.zw * DEPTH[layer]; var over = 0.0;
+    for (var i = 1; i <= 5; i++) { let t = f32(i * i) * 0.04 * (1.0 - l.h); over = max(over, heightOf(layer, at + up * t, lod) - l.h - t); }
+    // (the lit sides around it throw a part of the light back in: the more, the paler the ground)
+    l.s = smoothstep(0.01, 0.16, over) * z.lit * (0.66 - 0.55 * sqrt(luma(l.c)));
+    l.c *= mix(vec3f(1.0), vec3f(1.16, 1.02, 0.84), l.s);   // (that light has the ground's own colour, not the sky's)
+  }
+  return l;
+}
+fn layDeep(layer: i32, uv: vec2f, gx: vec2f, gy: vec2f, z: Slant) -> Lay {
   // a tile only a few pixels across has already melted into its average
   if (max(dot(gx, gx), dot(gy, gy)) > 0.03) { return lay(layer, uv, gx, gy); }
   let k = patchOf(textureSampleGrad(noiseTex, sampAniso, patchNoise(uv), gx * 0.045, gy * 0.045).r);
-  let a = layPatch(layer, uv, gx, gy, k.id);
+  let a = patchDeep(layer, uv, gx, gy, k.id, z);
   if (k.t <= 0.0) { return a; }
-  return hblend(a, layPatch(layer, uv, gx, gy, k.id + 1.0), k.t);
+  return hblend(a, patchDeep(layer, uv, gx, gy, k.id + 1.0, z), k.t);
+}
+// Turf is no surface but a layer of blades some centimetres tall, looked into at a slant (after Habel, Wimmer and Jeschke
+// 2007, Instant Animated Grass): rows of upright blades cross it both ways, ROWS apart, each a strip of the BLADES painting.
+// The line of sight is followed down through them, from the nearest to the ground. ray: ground metres along it per metre of
+// descent; px: the pixel's size (m); tall: the layer's height (m). c: the colour as a share of the blades' mean, with the
+// shade that deepens toward the foot; h: how high in the layer the eye comes to rest (0 .. 1)
+struct Stand { c: vec3f, h: f32 }
+const ROWS = 0.034;
+fn rowHash(k: i32, way: u32) -> vec4f {
+  var h = (bitcast<u32>(k) * 0x27d4eb2du) ^ (way * 0x165667b1u + 0x9e3779b9u);
+  h ^= h >> 15u; h *= 0x2c1b3c6du; h ^= h >> 12u; h *= 0x297a2d39u; h ^= h >> 15u;
+  return vec4f(vec4u(h & 255u, (h >> 8u) & 255u, (h >> 16u) & 255u, h >> 24u)) / 255.0;
+}
+fn depthShade(h: f32) -> f32 { return 0.22 + 1.08 * h * (1.55 - 0.55 * h); }
+fn standing(xz: vec2f, ray: vec2f, px: f32, tall: f32) -> Stand {
+  let a = vec2f(0.829, 0.559); let b = vec2f(-a.y, a.x);
+  let dir = vec2f(dot(ray, a), dot(ray, b)); let foot = vec2f(dot(xz, a), dot(xz, b)); let top = foot - dir * tall;
+  let on = dir >= vec2f(0.0); let slow = max(abs(dir), vec2f(1e-4)); let pace = ROWS / slow;
+  var k = select(floor(top / ROWS), ceil(top / ROWS), on); var fall = abs(k * ROWS - top) / slow;
+  let lod = max(0.0, log2(max(px * f32(textureDimensions(matAlbedo).x) * gradK(), 1e-3)) - 0.6); let pad = min(0.3, exp2(lod) * 8.0 / f32(textureDimensions(matAlbedo).x));
+  var o = Stand(vec3f(0.0), 0.0); var rest = 1.0; var h = 1.0;
+  for (var i = 0; i < 10; i++) {
+    let one = fall.x < fall.y; let row = rowHash(i32(select(k.y, k.x, one)), u32(one));
+    // (no row runs straight: each winds about its line, or they would show as the lines of a comb)
+    let at = select(fall.y, fall.x, one); let line = select(top.x + dir.x * at, top.y + dir.y * at, one);
+    let wind = 0.30 * sin(line * 31.0 + row.w * 40.0) + 0.26 * sin(line * 73.0 + row.x * 50.0) + 0.5 * (row.w - 0.5);
+    let d = max(0.0, at + wind * min(select(pace.y, pace.x, one), 0.5 * tall));
+    h = 1.0 - d / tall;
+    if (h <= 0.0) { h = 0.0; break; }
+    let own = h / (0.62 + 0.38 * row.z);
+    if (own < 1.0) {
+      let along = select(foot.x - dir.x * h * tall, foot.y - dir.y * h * tall, one);
+      let t = textureSampleLevel(matAlbedo, sampAniso, vec2f(along + row.y, (floor(row.x * 7.99) + clamp(1.0 - own, pad, 1.0 - pad)) / 8.0), ${BLADES}, lod);
+      let w = rest * t.a; o.c += w * t.rgb / GRASS_MEAN * depthShade(h); o.h += w * h; rest -= w;
+      if (rest < 0.04) { break; }
+    }
+    if (one) { fall.x += pace.x; k.x += select(-1.0, 1.0, on.x); } else { fall.y += pace.y; k.y += select(-1.0, 1.0, on.y); }
+  }
+  // (what is still open: thatch at the ground, or the average of the rows farther down the line)
+  o.c += rest * mix(vec3f(1.20, 1.05, 0.95), vec3f(1.0), h) * depthShade(0.10 + 0.65 * h); o.h += rest * 0.75 * h;
+  return o;
+}
+// No ground is a plane: humps and hollows from a hand's breadth to a few strides across. xy: its slope, z: its height (-1 .. 1)
+fn uneven(xz: vec2f, gx: vec2f, gy: vec2f) -> vec3f {
+  let o = vec2f(0.05, 0.0); let a = lump(xz, gx, gy);
+  return vec3f((lump(xz + o.xy, gx, gy) - a) / o.x, (lump(xz + o.yx, gx, gy) - a) / o.x, a);
+}
+// (the noise's finest waves are left out: they are the stones' and blades' own)
+fn lump(xz: vec2f, gx: vec2f, gy: vec2f) -> f32 {
+  let lod = max(3.0, 0.5 * log2(max(max(dot(gx, gx), dot(gy, gy)), 1e-9) * 16384.0) + 1.0);
+  return 2.6 * (textureSampleLevel(noiseTex, sampAniso, xz / 8.0, lod).r - 0.5) + 1.2 * (textureSampleLevel(noiseTex, sampAniso, xz.yx / 19.0 + 0.31, lod).r - 0.5);
 }
 struct Macro { m400: vec4f, m60: vec4f, m9: vec4f }
 fn macroNoise(xz: vec2f, gx: vec2f, gy: vec2f) -> Macro {
@@ -536,11 +635,15 @@ fn macroNoise(xz: vec2f, gx: vec2f, gy: vec2f) -> Macro {
 }
 // Meadow grass. Terrain and verges call this with the same inputs so they meet without a seam. look: the sine of the
 // view's elevation over the ground; beyond: metres outside the barrier line (negative inside the circuit corridor).
-// Layer 3 is MAT.GRASS and 1.6 its MAT_M (textures.js imports this module, so they are written out).
-fn meadow(xz: vec2f, gx: vec2f, gy: vec2f, dist: f32, look: f32, cav: f32, beyond: f32, m: Macro) -> Lay {
-  var grass = layWild(3, xz / 1.6, gx / 1.6, gy / 1.6);
-  let grassFar = textureSampleGrad(matAlbedo, sampAniso, xz / 17.0, 3, gx * (gradK() / 17.0), gy * (gradK() / 17.0));
-  grass.c = mix(grass.c, grassFar.rgb, 0.4 * smoothstep(6.0, 60.0, dist));
+fn meadow(xz: vec2f, gx: vec2f, gy: vec2f, dist: f32, look: f32, cav: f32, beyond: f32, m: Macro, z: Slant) -> Lay {
+  // (by the pixel's shorter side: the blades' depth is gone when they are only two or three pixels tall)
+  let px = sqrt(min(dot(gx, gx), dot(gy, gy))); let near = 1.0 - smoothstep(0.018, 0.050, px);
+  var grass = Lay(GRASS_MEAN, 0.5, vec2f(0.0), 0.86, 1.0, 0.0);
+  if (near < 1.0) {
+    grass = layWild(${GRASS}, xz / ${GRASS_M}, gx / ${GRASS_M}, gy / ${GRASS_M});
+    let grassFar = textureSampleGrad(matAlbedo, sampAniso, xz / 17.0, ${GRASS}, gx * (gradK() / 17.0), gy * (gradK() / 17.0));
+    grass.c = mix(grass.c, grassFar.rgb, 0.4 * smoothstep(6.0, 60.0, dist));
+  }
   let mown = 1.0 - smoothstep(4.0, 10.0, beyond + (m.m9.r - 0.5) * 8.0);
   let n2 = textureSampleGrad(noiseTex, sampAniso, xz / 9.1 + vec2f(0.13, 0.87), gx / 9.1, gy / 9.1);
   let sw = swardAt(m.m60, m.m9, n2, cav, mown);
@@ -549,12 +652,19 @@ fn meadow(xz: vec2f, gx: vec2f, gy: vec2f, dist: f32, look: f32, cav: f32, beyon
   // seen from above one looks down between the blades into their shade; along the ground only the lit tips show
   grass.c *= mix(1.1, 0.72, smoothstep(0.03, 0.55, look));
   // Close to the camera the blades stand up from it (grass.js, meadow.js) and carry the relief: what is left to see
-  // between them is thatch in their shade, matt and nearly flat. With the texture's full relief it looked embossed.
+  // between them are lower tufts, lit at the head like the blades and dark at the foot, with thatch in the gaps.
   // Rough grass is deeper and drawn further out than the mown verge, so its thatch stays in shade further too.
   let stands = 1.0 - smoothstep(mix(45.0, 14.0, mown), mix(170.0, 45.0, mown), dist);
-  grass.n *= mix(0.6, 0.22, stands);
+  grass.n *= mix(0.8, 0.32, stands);
   grass.c *= 1.0 - mix(0.36, 0.28, mown) * stands;
   grass.r = mix(grass.r, 0.94, 0.7);
+  if (near > 0.0) {
+    let sunlit = z.sunny * (1.0 - view.misc.w); let s = standing(xz, z.ray, px, mix(0.10, 0.05, mown) * (0.65 + 0.7 * sw.h));
+    // (the sun shines through the standing blades, which the ground's matt shading does not know: they are a little paler and yellower)
+    grass.c = mix(grass.c, sw.c * mix(vec3f(luma(s.c)), s.c, 0.85) * mix(vec3f(0.98, 0.93, 0.84), vec3f(1.44, 1.28, 1.12), sunlit), near); grass.n *= 1.0 - near;
+    grass.s = 0.5 * (1.0 - s.h) * z.sunny * near; grass.ao = mix(grass.ao, mix(0.25, 0.45, sunlit) + 0.55 * s.h, near);
+    grass.h = mix(grass.h, 0.8, near);      // (water stands under the blades, not over them)
+  }
   grass.h = mix(grass.h, sw.h, 0.5);
   return grass;
 }`;
@@ -826,4 +936,4 @@ function uploadIndices(label, indices, vertexCount) {
 // ---- shared pass helpers ----
 function halton(i, b) { let f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b); } return r; }
 
-export { RAIN_HIT_BYTES, WGSL_RAIN_HITS, RAIN_TOP, RAIN_RANGE, WGSL_RAIN_EXPOSURE, WGSL_WET, WGSL_RAIN_RINGS, WGSL_PUDDLES, GBUFFER_FORMATS, DEPTH_FORMAT, HDR_FORMAT, SHADOW_FORMAT, MODEL, VIEW_FLOATS, V, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, frameBindGroup, WGSL_LAYERS, WGSL_SWARD, VERTEX_LAYOUT, gbufferTargets, transparentTargets, DEPTH_MAIN, DEPTH_READ, depthShadow, shadowPrimitive, WGSL_BRDF, WGSL_VIEW_RAY, wgslCatmull5, WGSL_TEMPORAL, WGSL_EXPO_STATE, WGSL_SHOWN_EXPO, WGSL_BLUE_NOISE, blueNoiseView, MeshBuilder, uploadIndices, halton };
+export { RAIN_HIT_BYTES, WGSL_RAIN_HITS, RAIN_TOP, RAIN_RANGE, WGSL_RAIN_EXPOSURE, WGSL_WET, WGSL_RAIN_RINGS, WGSL_PUDDLES, GBUFFER_FORMATS, DEPTH_FORMAT, HDR_FORMAT, SHADOW_FORMAT, MODEL, RELIEF_SHADE, VIEW_FLOATS, V, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, frameBindGroup, WGSL_LAYERS, WGSL_SWARD, VERTEX_LAYOUT, gbufferTargets, transparentTargets, DEPTH_MAIN, DEPTH_READ, depthShadow, shadowPrimitive, WGSL_BRDF, WGSL_VIEW_RAY, wgslCatmull5, WGSL_TEMPORAL, WGSL_EXPO_STATE, WGSL_SHOWN_EXPO, WGSL_BLUE_NOISE, blueNoiseView, MeshBuilder, uploadIndices, halton };

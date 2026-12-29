@@ -5,7 +5,7 @@ Every tool says at the top of its file what it does and which flags it takes. `n
 | Tool | Use |
 | --- | --- |
 | `build.mjs` | `src/` to `Alpenglow.html` |
-| `bake.mjs` | The cars and the driver to `src/assets/`: runs their generators, reads the scans in `cars/` and the body in `driver/`; `npm run build` starts it |
+| `bake.mjs` | The cars and the driver to `src/assets/`: reads the models in `cars/` and the body in `driver/`, runs the Arête's generator; `npm run build` starts it |
 | `devserver.mjs` | Serves the repository to a browser and saves captures to `shots/` |
 | `headless.mjs` | A race without a browser: speed, repeatability, the rivals' lap times (`--lap`) |
 | `aidbench.mjs` | What the driving aids do on a flat pad (`skidpad.mjs`), per class and level |
@@ -14,7 +14,8 @@ Every tool says at the top of its file what it does and which flags it takes. `n
 | `menucheck.mjs`, `lenscheck.mjs`, `glasscheck.mjs`, `spraycheck.mjs`, `graphicsbench.mjs` | Checks and timings on a GPU, in Chrome |
 | `outlines.mjs` | The circuits' outlines for the track selector, after a change to a circuit's track |
 | `reconstruction/` | The surveyed circuits ([README](reconstruction/README.md)) |
-| `rb17/`, `arete/` | The cars made in code ([RB17](../docs/RB17.md), [Arête](../docs/ARETE.md)) |
+| `rb17/` | The RB17's model to Blender and back (`glb.mjs`), its audit and preview ([RB17](../docs/RB17.md)) |
+| `arete/` | The Arête, made in code: its wind tunnel ([Arête](../docs/ARETE.md)) |
 | `import_car.py`, `import_gt3.py`, `import_fbx.py` | The Ferraris' models, to `cars/`; then `bake.mjs` |
 | `tailor_driver.mjs` | The drivers' overall, to `driver/`; then `bake.mjs` |
 

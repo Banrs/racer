@@ -8,17 +8,17 @@ import { BONE, BONE_COUNT, DriverRig, makeDriverPose } from '../src/world/people
 import { PROFILES } from '../src/world/people/profiles.js';
 import { doorOpenAt, doorPoint, steerWheelInfo, strideLength } from '../src/world/people/rigmath.js';
 import { cabinTravel, wheelOffset } from '../src/world/people/cabin.js';
-import { buildRB17Car } from '../src/world/cars/rb17.js';
 import { cabinMotionWgsl } from '../src/render/cabinMotion.js';
 import { fitCabin } from '../tools/bake/cabin.mjs';
 import { readDriverBody } from '../tools/bake/driverbody.mjs';
+import { readRB17 } from '../tools/rb17/model.mjs';
 import { Cars } from '../src/render/cars.js';
 import { RoadControls } from '../src/game/roadControls.js';
 import { posedVertex } from './helpers.mjs';
 
 const body = readDriverBody(), figure = buildFigure(body);
 const rig = new DriverRig(body), pose = makeDriverPose();
-const model = buildRB17Car({ sections: ['greenhouse', 'cockpit'] });
+const model = readRB17();
 const wheel = steerWheelInfo(model), { pedals, belt } = model.driverRig;
 const car = { model, pos: [0, 0, 0], quat: [0, 0, 0, 1], wheelSteer: 0, throttle: 0, brake: 0 };
 

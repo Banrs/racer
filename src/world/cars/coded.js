@@ -1,16 +1,5 @@
-// What the menus and the race need to know of the cars drawn in code. Their generators (rb17.js, arete.js) are
-// not part of the game: tools/bake.mjs runs them and keeps what they make.
-const RB17_META = {
-  id: 'redbull_rb17',
-  name: 'Red Bull RB17',
-  shortName: 'RB17',
-  class: 'track',
-  primary: '#c4cad4',
-  accent: '#0c1c3d',
-  pattern: 5,
-  asset: 'redbull_rb17.bin',
-};
-
+// What the menus and the race need to know of the car drawn in code. Its generator (arete.js) is not part of the game:
+// tools/bake.mjs runs it and keeps what it makes.
 const ARETE_META = {
   id: 'alpenglow_arete_gt3',
   name: 'Alpenglow Arête GT3',
@@ -24,4 +13,4 @@ const ARETE_META = {
   asset: 'alpenglow_arete_gt3.bin',
 };
 
-export { RB17_META, ARETE_META };
+export { ARETE_META };

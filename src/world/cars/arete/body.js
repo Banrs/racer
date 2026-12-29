@@ -1,7 +1,7 @@
 // The painted skins of the Arête: front clip, bonnet, doors, rear quarters and canopy, cut from the sheets of form.js.
 // Every cut line is drawn in one view: from above [s, w], from the side [s, h] or from the front [w, h], all in metres.
 import { ZONE } from '../../carslot.js';
-import { BicubicSurface, chordLengths, linspace, lerp, clamp, sstep } from '../rb17/cad.js';
+import { BicubicSurface, chordLengths, linspace, lerp, clamp, sstep } from './cad.js';
 import { CANOPY, DOORS, FASCIA, NOSE, TAIL } from './form.js';
 import { bend } from './aero.js';
 import { curve, drawn, drawPanels, panel, place, rounded, straight } from './cuts.js';
@@ -205,7 +205,7 @@ const roof = [[
   drawn('shut', 'side', FRAME_TOP.toReversed()),
 ], rounded('glass', 'side', WEDGE)];
 
-// How each named edge is rolled (rb17/edges.js explains the fields). Lengths in metres, angles in radians.
+// How each named edge is rolled (edges.js explains the fields). Lengths in metres, angles in radians.
 const STYLES = {
   shut: { seam: true, r: .0013, turn: 1.28, depth: .010, inner: TRIM },
   hair: { seam: true, r: .0006, depth: .005, inner: TRIM },

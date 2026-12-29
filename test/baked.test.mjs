@@ -8,14 +8,16 @@ import { FIELD } from '../src/render/carshade.js';
 import { AERO_CHANNELS, RIG_CHANNELS, ZONE } from '../src/world/carslot.js';
 import { CAR_CATALOG, decodeCarGeometry } from '../src/world/carassets.js';
 import { buildAreteCar } from '../src/world/cars/arete.js';
-import { ARETE_META, RB17_META } from '../src/world/cars/coded.js';
-import { buildRB17Car } from '../src/world/cars/rb17.js';
+import { ARETE_META } from '../src/world/cars/coded.js';
+import { CAR_REDBULL_RB17 } from '../src/world/cars/redbull_rb17.js';
 import { BUILD_RANGE, PATTERN_RANGE, PZONE, SEAT_RANGE, STRIDE, loadFigure } from '../src/world/people/assets.js';
 import { buildFigure } from '../src/world/people/figure.js';
 import { distantFigure } from '../tools/bake/driver.mjs';
 import { readDriverBody } from '../tools/bake/driverbody.mjs';
 import { writeLevel, writeMesh } from '../tools/bake/meshcode.mjs';
 import { staleModels } from '../tools/bake.mjs';
+import { readRB17 } from '../tools/rb17/model.mjs';
+import { look } from './rb17-mesh.mjs';
 
 test('every baked model is up to date with its sources', () => {
   assert.deepEqual(staleModels(), [], 'run node tools/bake.mjs');
@@ -53,6 +55,19 @@ test('a mesh comes back from its asset with the same triangles, first corners an
   assert.deepEqual(set(readLevel(level.head, reader(level)), back.zones, (v) => was[v]), set(some, mesh.zones, (v) => v));
 });
 
+test('a piece that only touches a mirrored one is written too', () => {
+  // two triangles that share a corner, and their mirror images the other way round
+  const right = [[1, 0, 0], [2, 0, 0], [2, 1, 0], [2, 0, 1], [2, 1, 1]], places = [...right, ...right.map(([x, y, z]) => [-x, y, z])];
+  const mesh = { positions: Float32Array.from(places.flat()), normals: Float32Array.from(places.flatMap(() => [0, 1, 0])), zones: new Uint8Array(10), indices: Uint32Array.of(0, 1, 2, 0, 3, 4, 5, 9, 8, 5, 7, 6) };
+  const { head, streams } = writeMesh(mesh, { base: [0, 0, 0], step: [1, 1, 1], octants: 1023, fold: true }), all = new Uint8Array(Buffer.concat(streams));
+  let at = 0;
+  const back = readMesh(head, (k) => all.subarray(at, at += k)), list = ({ positions, indices }) => Array.from({ length: indices.length / 3 }, (_, t) => {
+    const c = [0, 1, 2].map((k) => positions.subarray(indices[t * 3 + k] * 3, indices[t * 3 + k] * 3 + 3).join()), k = c.indexOf([...c].sort()[0]);
+    return [c[k], c[(k + 1) % 3], c[(k + 2) % 3]].join(' ');
+  }).sort();
+  assert.deepEqual(list(back), list(mesh));
+});
+
 // What a mesh is, whatever the order of its vertices and triangles: its size, its surface, and its triangles by zone.
 function measure({ positions: P, zones, ao }, indices) {
   const kinds = {}, box = Array(3).fill(Infinity).concat(Array(3).fill(-Infinity));
@@ -70,8 +85,8 @@ const near = (a, b, path) => {
   else if (a && typeof a === 'object') { assert.equal(Object.keys(b ?? {}).length, Object.keys(a).length, path); for (const k of Object.keys(a)) near(a[k], b[k], `${path}.${k}`); }
   else assert.equal(b, a, path);
 };
-for (const [meta, generate] of [[RB17_META, buildRB17Car], [ARETE_META, buildAreteCar]]) test(`the baked ${meta.id} is what its generator draws`, async () => {
-  const drawn = generate(), car = await decodeCarGeometry(meta);
+for (const [meta, source] of [[CAR_REDBULL_RB17, readRB17], [ARETE_META, buildAreteCar]]) test(`the baked ${meta.id} is the model it is made from`, async () => {
+  const drawn = source(), car = await decodeCarGeometry(meta);
   for (const name of ['body', 'wheel', 'wheelRear', 'glazing', 'lampCovers']) {
     if (!drawn[name]?.indices.length) { assert.equal(car[name], undefined, name); continue; }
     const a = measure(drawn[name], drawn[name].indices), b = measure(car[name], car[name].indices);
@@ -109,6 +124,18 @@ test('every car has its levels, a plan for its hierarchy and its shade', async (
     assert.ok(Buffer.from(a.nodes.buffer, 0, a.nodes.byteLength).equals(Buffer.from(b.nodes.buffer, 0, b.nodes.byteLength)), meta.id);
     assert.equal(shade.length, FIELD * 2);
     assert.ok(shade.every((v) => v >= 0 && v <= 1) && shade[((52 * 30) + 2) * 2] < 0.2, 'dark beneath its middle');
+  }
+});
+
+test('the RB17 seen from afar shows no carbon through its paint', async () => {
+  const { body } = await decodeCarGeometry(CAR_REDBULL_RB17), paint = (indices, direction) => {
+    let n = 0;
+    look([{ ...body, indices }], direction, 0.006, (_, i) => { if (body.zones[i] === ZONE.PAINT) n++; });
+    return n;
+  };
+  for (const direction of [[1, 0.1, 0], [0, 0.2, -1], [1, 0.5, 1]]) {
+    const all = paint(body.indices, direction);
+    [0.01, 0.08].forEach((least, l) => { const left = paint(body.levels[l], direction) / all; assert.ok(left > 1 - least, `level ${l + 1} keeps ${left} of its paint from ${direction}`); });
   }
 });
 

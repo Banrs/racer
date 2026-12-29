@@ -3,7 +3,7 @@
 //
 // A line is a table of [t, s, w, h]: where the line is at station t. Along the body t is about s; round the nose the stations fan out.
 // The tables are stiffened before use (`fair`): a line passes close to its points, and bends as evenly as it can between them.
-import { BicubicSurface, clamp, lerp, linspace } from '../rb17/cad.js';
+import { BicubicSurface, clamp, lerp, linspace } from './cad.js';
 
 const PKG = {
   wheelbase: 2.70, sFront: -1.35, sRear: 1.35,

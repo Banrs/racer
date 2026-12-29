@@ -1,5 +1,5 @@
 // Pose tagged runs in place so wireframe, cut planes, picking and the lit mesh
-// all see the same positions. Always start from the generator's bind pose.
+// all see the same positions. Always start from the model as it is stored.
 function bindMotion(THREE, rig, mesh, object, tags) {
   const { position, normal } = mesh.geometry.attributes;
   const V = THREE.Vector3, M = THREE.Matrix4;

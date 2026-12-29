@@ -1,26 +1,26 @@
 {
   "ferrari_sf26": {
-    "sources": "ddf79a89d57652a8ac8c",
+    "sources": "613870474c555142545f",
     "asset": "67d911bb6b8ed588286b"
   },
   "ferrari_499p": {
-    "sources": "0d0848e79e61aad2e0f1",
+    "sources": "7bd00f941fe00c4e599b",
     "asset": "03556bcbc32cf962f29d"
   },
   "ferrari_296gt3": {
-    "sources": "d010804c6d7330319819",
+    "sources": "10284ee758b314e46757",
     "asset": "c6e2ade9aa8ffc295d6e"
   },
   "redbull_rb17": {
-    "sources": "494251d7c0103cafdbfb",
-    "asset": "fec9b0e218b660d1c5ac"
+    "sources": "dcbb664357ffca7dec5b",
+    "asset": "1a776504f6d1f4c3ee66"
   },
   "alpenglow_arete_gt3": {
-    "sources": "dd60bc313ed6e09f5a0c",
+    "sources": "7f02afbe5dd1186fa869",
     "asset": "dc37075e3c3dbddaf402"
   },
   "driver": {
-    "sources": "27db2ae8ed5204b092c4",
+    "sources": "5b7ffb8aa757bf097a96",
     "asset": "cdb1991e6be035256c8b"
   }
 }

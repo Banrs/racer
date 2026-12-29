@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Bakes the models: runs the generators of the cars drawn in code, reads the scanned ones (tools/cars/), works out all that is
+// Bakes the models: runs the generator of the car drawn in code, reads the others (tools/cars/), works out all that is
 // the same at every start, and writes one asset per car to src/assets/, which src/world/carassets.js loads. In it are the meshes
 // with their coarser levels (render/carlod.js), the plan of the hierarchy that rays walk (render/bvh.js), the sky the car hides
 // from the road (render/carshade.js), the cabin and wiper read off its glass, and whatever the generator says of the car.
@@ -8,37 +8,37 @@
 //   node tools/bake.mjs [--check]
 //
 // Only models whose sources have changed are baked: tools/bake/stamps.json holds a hash of each one's sources (the generator or
-// the scan, and every module that it and this tool import) and one of its asset. --check bakes nothing and exits 1 if one is
+// the model's file, and every module that it and this tool import) and one of its asset. --check bakes nothing and exits 1 if one is
 // stale. npm run build and npm run check do both.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
-import { deflateRawSync } from 'node:zlib';
 import { readLevel, readMesh } from '../src/core/mesh.js';
 import { packCarBlas } from '../src/render/bvh.js';
 import { fitCabin } from './bake/cabin.mjs';
 import { bakeDriver } from './bake/driver.mjs';
 import { BODY } from './bake/driverbody.mjs';
-import { buildCarLods, packLevel } from './bake/lods.mjs';
-import { writeLevel, writeMesh, writeSlid } from './bake/meshcode.mjs';
+import { buildCarLods, packLevel, simplifiedLods } from './bake/lods.mjs';
+import { packed, writeLevel, writeMesh, writeSlid } from './bake/meshcode.mjs';
+import { readModelled } from './bake/modelled.mjs';
 import { readScanned } from './bake/scanned.mjs';
 import { bakeCarShade } from './bake/shade.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const TOOL = 'tools/bake.mjs', STAMPS = 'tools/bake/stamps.json', CODED = 'src/world/cars/coded.js';
+const TOOL = 'tools/bake.mjs', STAMPS = 'tools/bake/stamps.json';
 const file = (name) => path.join(ROOT, name), read = (name) => new Uint8Array(fs.readFileSync(file(name)));
 
-// Where each car's definition is and, of a car drawn in code, its generator.
+// Where each car's definition is and, of the car drawn in code, its generator. The meshes of the others are in tools/cars/.
 const CARS = {
   ferrari_sf26: ['src/world/cars/ferrari_sf26.js', 'CAR_FERRARI_SF26'],
   ferrari_499p: ['src/world/cars/ferrari_499p.js', 'CAR_FERRARI_499P'],
   ferrari_296gt3: ['src/world/cars/ferrari_296gt3.js', 'CAR_FERRARI_296GT3'],
-  redbull_rb17: [CODED, 'RB17_META', 'src/world/cars/rb17.js', 'buildRB17Car'],
-  alpenglow_arete_gt3: [CODED, 'ARETE_META', 'src/world/cars/arete.js', 'buildAreteCar'],
+  redbull_rb17: ['src/world/cars/redbull_rb17.js', 'CAR_REDBULL_RB17'],
+  alpenglow_arete_gt3: ['src/world/cars/coded.js', 'ARETE_META', 'src/world/cars/arete.js', 'buildAreteCar'],
 };
 const MODELS = [...Object.keys(CARS), 'driver'];
-const assetOf = (id) => `src/assets/${id}.bin`, scanOf = (id) => `tools/cars/${id}.bin`;
+const assetOf = (id) => `src/assets/${id}.bin`, sourceOf = (id) => `tools/cars/${id}.bin`;
 const load = async (name, what) => (await import(pathToFileURL(file(name))))[what];
 
 // ---- What is out of date --------------------------------------------------------------------------------------------------
@@ -54,7 +54,7 @@ function closure(name, found = new Set()) {
 const stampOf = (id) => {
   const [definition, , generator] = CARS[id] ?? [], sources = closure(TOOL);
   for (const name of [definition, generator]) if (name) closure(name, sources);
-  sources.add(definition ? generator ?? scanOf(id) : BODY);
+  sources.add(definition ? generator ?? sourceOf(id) : BODY);
   return { sources: hash([...sources].sort().map(read)), asset: fs.existsSync(file(assetOf(id))) ? hash([read(assetOf(id))]) : null };
 };
 function staleModels() {
@@ -65,24 +65,23 @@ function staleModels() {
 // ---- One car --------------------------------------------------------------------------------------------------------------
 
 const MESHES = ['body', 'wheel', 'wheelRear', 'glazing', 'lampCovers'];
-// A car drawn in code lies on a grid of 1/16 mm (its wheels, seen closer: 1/64), a scanned one on the grid it came with.
+// A car lies on a grid of 1/16 mm (its wheels, seen closer: 1/64), a scanned one on the grid it came with.
 const GRID = { base: [0, 0, 0], octants: 1023, fold: true }, FINE = { body: 14, wheel: 16, wheelRear: 16, glazing: 14, lampCovers: 14 };
 const gridOf = (name) => ({ ...GRID, step: Array(3).fill(2 ** -FINE[name]) });
 // (a tenth of a micrometre, or of a microradian: the tables of the RB17's wiper have a thousand numbers)
 const rounded = (value) => JSON.parse(JSON.stringify(value, (_, v) => (typeof v === 'number' ? +v.toFixed(7) : v)));
 
-// An asset's bytes: the length of its description, that, and the streams.
-const packed = (head, streams) => {
-  const json = Buffer.from(JSON.stringify(head));
-  return deflateRawSync(Buffer.concat([length(json.length), json, ...streams]), { level: 9, memLevel: 9 });
-};
-const length = (n) => Buffer.from(Uint32Array.of(n).buffer);
+// A car's model, the pictures that come with a scan, and what makes its levels.
+async function modelOf(id, car) {
+  const [, , generator, build] = CARS[id];
+  if (generator) return { model: (await load(generator, build))() };
+  return id === 'redbull_rb17' ? { model: readModelled(car, read(sourceOf(id))), levelsOf: simplifiedLods } : readScanned(car, read(sourceOf(id)));
+}
 
 async function bakeCar(id) {
-  const [definition, name, generator, build] = CARS[id], car = await load(definition, name);
-  const { model, pictures } = generator ? { model: (await load(generator, build))(), pictures: [] } : readScanned(car, read(scanOf(id)));
+  const [definition, name] = CARS[id], car = await load(definition, name), { model, pictures = [], levelsOf = buildCarLods } = await modelOf(id, car);
   // (the levels come before the numbers of the cabin's own parts, which would hold their edges)
-  const lods = { body: buildCarLods(model.body), wheel: buildCarLods(model.wheel, 6500, 2400), wheelRear: model.wheelRear && buildCarLods(model.wheelRear, 6500, 2400) };
+  const lods = { body: await levelsOf(model.body), wheel: await levelsOf(model.wheel, 6500, 2400), wheelRear: model.wheelRear && await levelsOf(model.wheelRear, 6500, 2400) };
   const pack = model.body.indices.length > 1500000 && packLevel(model.body);
   const { cabin, parts } = fitCabin(model);
   model.body.parts = parts;
@@ -110,7 +109,7 @@ async function bakeCar(id) {
   const own = Object.fromEntries(Object.entries(model).filter(([key]) => !(key in car) && !MESHES.includes(key)));
   if (own.driverRig) { const { belt, pedals, ...rig } = own.driverRig; own.driverRig = { ...rig, pedals: pedals.map(({ first, count, ...pedal }) => pedal) }; }
   const bytes = packed({ model: rounded({ ...own, cabin }), meshes, tree: tree.length, shade: shade.length }, streams);
-  return Buffer.concat([length(bytes.length), length(pictures[0]?.length ?? 0), bytes, ...pictures]);
+  return Buffer.concat([new Uint8Array(Uint32Array.of(bytes.length, pictures[0]?.length ?? 0).buffer), bytes, ...pictures]);
 }
 
 // ---- Command line ---------------------------------------------------------------------------------------------------------

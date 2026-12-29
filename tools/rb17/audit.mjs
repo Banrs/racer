@@ -1,27 +1,22 @@
 #!/usr/bin/env node
-// Mesh audit for the procedural RB17 (src/world/cars/rb17.js).
+// Mesh audit of the RB17's model (tools/cars/redbull_rb17.bin).
 //
 //   node tools/rb17/audit.mjs [--sections a,b] [--verbose] [--strict]
 //
 // Per section: triangle count, degenerate triangles, bad normals, triangles wound against their vertex normals,
 // and a clipping check: vertices of inner parts (carbon, glass, lamps, metal) that sit just outside the painted skin
 // when seen from above, from the side or from the front. --strict exits 1 on any defect.
-// CarMesh.build() drops zero-area triangles and winds each triangle to its vertex normals, so 'degen' and 'flipped'
-// only catch what happens after the build. 'opposed' sees through that: it counts vertices whose normal points against
-// the face of an incident triangle (folded geometry). It is listed, not counted as a defect.
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+// 'opposed' counts vertices whose normal points against the face of an incident triangle (folded geometry). It is listed, not
+// counted as a defect.
+import { ZONE } from '../../src/world/carslot.js';
+import { SECTIONS, joined, readRB17, readSections } from './model.mjs';
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const { buildRB17Car } = await import(pathToFileURL(join(ROOT, 'src', 'world', 'cars', 'rb17.js')).href);
-const { ZONE } = await import(pathToFileURL(join(ROOT, 'src', 'world', 'carslot.js')).href);
 const ZONE_NAME = Object.fromEntries(Object.entries(ZONE).map(([k, v]) => [v, k]));
 
 const argv = process.argv.slice(2);
 const flag = (name) => argv.includes(name);
 const value = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : null; };
-const ALL = ['body', 'forebody', 'greenhouse', 'wheels', 'suspension', 'cockpit', 'sidepod', 'rear'];
-const sections = value('--sections')?.split(',') ?? ALL;
+const sections = value('--sections')?.split(',') ?? SECTIONS;
 const verbose = flag('--verbose');
 
 // Parts that stand outside the painted skin on purpose: [s0, s1, |w|0, |w|1, h0, h1].
@@ -158,8 +153,8 @@ function clusters(list) {
 }
 
 const t0 = Date.now();
-const fullCar = await buildRB17Car({ sections });
-const full = carFrame(fullCar.body);
+const fullCar = readRB17(), parts = readSections();
+const full = carFrame(joined(sections.flatMap((name) => parts[name])));
 const skins = [
   ['above', paintMap(full, 2, 1)],
   ['right', paintMap(full, 1, 1)],
@@ -171,10 +166,7 @@ let defects = 0, bodyTris = 0;
 const row = (name, b, extra) => `${name.padEnd(11)} ${String(b.tris).padStart(6)} ${String(b.verts).padStart(8)} ${String(b.degen.length).padStart(7)} ${String(b.badN.length).padStart(5)} ${String(b.flipped.length).padStart(8)} ${String(b.opposed.length).padStart(8)}  ${extra}`;
 console.log('section      tris    verts   degen  badN  flipped  opposed  pokes(above/right/left/front)');
 for (const name of sections) {
-  let car;
-  try { car = await buildRB17Car({ sections: [name] }); } catch (err) { console.log(`${name.padEnd(11)} FAILED: ${err.message}`); defects++; continue; }
-  if (!car.body.indices.length) continue;
-  const mesh = carFrame(car.body), b = { ...basic(mesh), opposed: opposed(mesh) };
+  const mesh = carFrame(joined(parts[name])), b = { ...basic(mesh), opposed: opposed(mesh) };
   const pk = skins.map(([, pm]) => pokes(mesh, pm).filter((p) => !EXPECTED.some((e) => e.in(p))));
   bodyTris += b.tris;
   // From above is the check that counts: nothing but paint may show over the painted skin. From the sides and the
@@ -200,7 +192,6 @@ for (const name of sections) {
 const tri = (m) => m.indices.length / 3;
 const wheelTris = 2 * tri(fullCar.wheel) + 2 * tri(fullCar.wheelRear);
 for (const [name, mesh] of [['wheel front', fullCar.wheel], ['wheel rear', fullCar.wheelRear]]) {
-  if (!mesh.indices.length) continue;
   const b = { ...basic(mesh), opposed: opposed(mesh) };
   defects += b.degen.length + b.badN.length + b.flipped.length;
   console.log(row(name, b, '(x2)'));

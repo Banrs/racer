@@ -1,7 +1,7 @@
 // The cabin: tub, cage, dash with the driver's screen, switch panel, electronics and the inside of the doors. Millimetres, [aft, right, up].
 import { ZONE as Z } from '../../carslot.js';
-import { lerp, linspace, vNorm, vScale, vSub } from '../rb17/cad.js';
-import { circle, filleted, loft, metres, pad, plate, radians, rounded, screw, sheet, stations, tube, turned } from '../rb17/cabinForms.js';
+import { lerp, linspace, vNorm, vScale, vSub } from './cad.js';
+import { circle, filleted, loft, metres, pad, plate, radians, rounded, screw, sheet, stations, tube, turned } from './cabinForms.js';
 import { CANOPY, DOORS } from './form.js';
 import { PART } from './parts.js';
 import { SEAT_W, STEERING, addDriverSeat, addPedals, addWheel, here } from './seat.js';
@@ -98,7 +98,7 @@ function addScreen(mesh) {
   plate(mesh, pod, Z.CARBON, shell, -44, 4, 4, .9, true);
   plate(mesh, pod, Z.TRIM, filleted([[-76, -44, 6], [76, -44, 6], [78, 48, 8], [66, 61, 10], [-66, 61, 10], [-78, 48, 8]]), 3.5, 4.8, .4, .9);
   pad(mesh, pod, Z.METAL, 0, 0, 5.2, 2 * halfW + 5, 2 * halfH + 5, .8, 3, .2, .95, 2);
-  const corner = (x, y) => mesh.v(metres(pod(x * halfW, y * halfH, 6)), [COS, 0, SIN], Z.DISPLAY, 1, (1 + x) / 2, (1 - y) / 2);
+  const corner = (x, y) => mesh.v(metres(pod(x * halfW, y * halfH, 6)), [COS, 0, SIN], Z.DISPLAY);
   mesh.quad(corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1));
   for (let i = 0; i < 15; i++) { const x = 60 * ((2 * i + 1) / 15 - 1); turned(mesh, pod, Z.METAL, x, 52, [[4.6, 3], [5.6, 2.9], [5.6, 2.3]], 12, false); turned(mesh, pod, Z.SHIFTLED, x, 52, [[4.8, 2.4], [5.8, 2.2], [6.3, 1.2]], 12); }
   for (const x of [-46, 46]) pad(mesh, (u, v, z) => [-650 + v, SEAT_W + x + u, 720 + z], Z.ALLOY, 0, 0, 0, 14, 40, 60, 4, 1.5, .7);

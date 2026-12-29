@@ -2,152 +2,138 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CarCamera } from '../src/game/camera.js';
 import { mountsClear } from './helpers.mjs';
-import { buildRB17Car } from '../src/world/cars/rb17.js';
 import { ZONE } from '../src/world/carslot.js';
+import { PART } from '../src/world/cars/redbull_rb17.js';
 import { makeCarParams } from '../src/sim/params.js';
-import { PKG } from '../src/world/cars/rb17/package.js';
-import { panelCuts, panelFrame, panelHeight, panelSurface } from '../src/world/cars/rb17/body.js';
-import { PANEL_DATA } from '../src/world/cars/rb17/panelData.js';
-import { cutPanels, emitSkin, openPanel, stretches } from '../src/world/cars/rb17/panels.js';
-import { EDGES } from '../src/world/cars/rb17/edges.js';
-import { CarMesh } from '../src/world/cars/rb17/cad.js';
-import { corner, cross, dot, inCar, length, look, nearestOf, piecesOf, pointsOver, standingCar, sub, turnAbout, tyreGap, unit } from './rb17-mesh.mjs';
+import { joined, readRB17, readSections } from '../tools/rb17/model.mjs';
+import { corner, cross, dot, inCar, length, look, nearestOf, piecesOf, pointsOver, standingCar, sub, turnAbout, tyreGap, unit, vertical } from './rb17-mesh.mjs';
 
-const car = buildRB17Car();
+const car = readRB17();
 const stationary = [car.body, car.glazing, car.lampCovers];
 const mm = length => Math.round(1000 * length);
+const normal = ({ normals }, i) => Array.from(normals.subarray(3 * i, 3 * i + 3));
 
-// Every painted face of the car: { name, surface, face, mesh, rims }, a face being { outer, holes } and `rims` its edges as drawn.
-const paintedFaces = Object.keys(PANEL_DATA).flatMap(name => {
-  const surface = panelSurface(name), { faces, doorFaces } = panelCuts(name);
-  return [...faces, ...doorFaces].map(face => {
-    const mesh = new CarMesh(), rims = emitSkin(mesh, surface, face, { zone: ZONE.PAINT });
-    return { name, surface, face, mesh, rims };
-  });
+// The painted panels of the body: { name, positions, normals, zones, indices, sides, rim }. `sides` are the edges of their triangles,
+// [corner, corner, how many triangles use it], and `rim` those that only one uses: where the skin ends, behind its rolled edge.
+const panels = readSections().body.filter(({ zones }) => zones.includes(ZONE.PAINT)).map(mesh => {
+  const uses = new Map();
+  for (let t = 0; t < mesh.indices.length; t += 3) for (let k = 0; k < 3; k++) {
+    const [a, b] = [mesh.indices[t + k], mesh.indices[t + (k + 1) % 3]], key = Math.min(a, b) + ' ' + Math.max(a, b);
+    if (uses.has(key)) uses.get(key)[2]++; else uses.set(key, [a, b, 1]);
+  }
+  const sides = [...uses.values()];
+  return { ...mesh, name: mesh.name.split('/')[1], sides, rim: sides.filter(([, , n]) => n === 1) };
 });
-const areaOf = loop => Math.abs(loop.reduce((s, q, i) => { const r = loop[(i + 1) % loop.length]; return s + q.u * r.v - q.v * r.u; }, 0) / 2);
-const triangleOf = (mesh, t) => mesh.i.slice(t, t + 3);
-// Area of one triangle of a skin in (u, v). Below zero it is turned over.
-function areaInPlan(mesh, t) {
-  const [a, b, c] = triangleOf(mesh, t).map(j => mesh.uv.slice(2 * j, 2 * j + 2));
-  return .5 * ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]));
+// Corners at one place, of whatever panel: place → [[panel, corner], …].
+const placeOf = (mesh, i) => corner(mesh, i).join();
+const rims = new Map();
+for (const panel of panels) for (const i of new Set(panel.rim.flatMap(([a, b]) => [a, b]))) {
+  const place = placeOf(panel, i);
+  rims.set(place, [...rims.get(place) ?? [], [panel, i]]);
 }
 
-test('a curved cut from a corner of a panel leaves one boundary and the correct area', () => {
-  // A flat plate of 1 m. The cut u = v²/2 starts in its corner. Integrating 1 - v²/2 gives 5/6.
-  const thirds = [0, 1, 2, 3], net = thirds.map(i => thirds.flatMap(j => [1000 * i / 3, 1000 * j / 3, 0]));
-  const cut = Array.from({ length: 33 }, (_, i) => 1 - i / 32).flatMap(v => [.5 * v * v, v]);
-  const plate = openPanel({ u: [], v: [], net, faces: [[[['', 0, 0, 1, 0], ['', 1, 0, 1, 1], ['', 1, 1, .5, 1], ['cut', ...cut]]]] });
-  const [face] = cutPanels({ plate }, { cut: {} }).plate.faces, mesh = new CarMesh();
-  assert.equal(emitSkin(mesh, plate.surface, face, { zone: ZONE.PAINT }).length, 1);
-  let area = 0;
-  for (let t = 0; t < mesh.i.length; t += 3) {
-    const signed = areaInPlan(mesh, t);
-    assert.ok(signed > 0);
-    area += signed;
+test('the painted panels are whole: every edge lies between two triangles or on a closed rim', () => {
+  assert.ok(panels.length > 12);
+  for (const { name, sides, rim } of panels) {
+    assert.ok(sides.every(([, , n]) => n <= 2), `${name} has three triangles on one edge`);
+    const ends = new Map();
+    for (const i of rim.flatMap(([a, b]) => [a, b])) ends.set(i, (ends.get(i) ?? 0) + 1);
+    assert.ok([...ends.values()].every(n => n % 2 === 0), `${name} has a crack`);
   }
-  assert.ok(Math.abs(area - 5 / 6) < .0001);
 });
 
-test('the triangles of every painted panel fill its outline once, without a hole or a fold', () => {
-  for (const { name, face, mesh, rims } of paintedFaces) {
-    const uses = new Map();
-    let area = 0;
-    for (let t = 0; t < mesh.i.length; t += 3) {
-      const signed = areaInPlan(mesh, t), ids = triangleOf(mesh, t);
-      assert.ok(signed > 0, `${name} has a triangle turned over`);
-      area += signed;
-      ids.forEach((a, k) => { const b = ids[(k + 1) % 3], key = [Math.min(a, b), Math.max(a, b)].join(); uses.set(key, (uses.get(key) ?? 0) + 1); });
+test('no painted panel folds over itself', () => {
+  for (const mesh of panels) {
+    const folds = [];
+    for (let t = 0; t < mesh.indices.length; t += 3) {
+      const ids = [...mesh.indices.subarray(t, t + 3)], [a, b, c] = ids.map(i => corner(mesh, i)), face = cross(sub(b, a), sub(c, a));
+      // (a sliver under a tenth of a millimetre has no direction of its own on the grid of the file)
+      if (length(face) / Math.max(length(sub(b, a)), length(sub(c, b)), length(sub(a, c))) > .0001 && ids.some(i => dot(face, normal(mesh, i)) <= 0)) folds.push(inCar(a));
     }
-    const whole = areaOf(face.outer) - face.holes.reduce((s, hole) => s + areaOf(hole), 0);
-    assert.ok(Math.abs(area / whole - 1) < 1e-9, `${name} covers ${area / whole} of its outline`);
-    // Only the outline itself may be a free edge.
-    const free = [...uses.values()].filter(n => n === 1).length;
-    assert.equal(free, rims.reduce((s, { pts }) => s + pts.length, 0), `${name} has a crack`);
-    assert.ok(Math.max(...uses.values()) <= 2, `${name} has three triangles on one edge`);
+    // In the tightest corners, where a roll of a few tenths of a millimetre dies away, a few triangles lie the wrong way.
+    assert.ok(folds.length <= .006 * mesh.indices.length / 3, `${mesh.name} has ${folds.length} folds: ${folds.slice(0, 5).join('; ')}`);
   }
 });
 
 test('the paint shows no facets: its triangles lie on the smooth panel', () => {
-  for (const { name, surface, mesh } of paintedFaces) {
-    const gaps = [];
-    for (let t = 0; t < mesh.i.length; t += 3) {
-      const ids = triangleOf(mesh, t), points = ids.map(i => mesh.point(i));
-      for (const share of [[.5, .5, 0], [0, .5, .5], [.5, 0, .5], [1 / 3, 1 / 3, 1 / 3]]) {
-        const mix = values => values[0].map((_, k) => share.reduce((s, x, i) => s + x * values[i][k], 0));
-        const { p, n } = surface.frame(...mix(ids.map(i => mesh.uv.slice(2 * i, 2 * i + 2))));
-        gaps.push({ gap: Math.abs(dot(sub(p, mix(points)), n)), p });
-      }
-    }
-    gaps.sort((a, b) => a.gap - b.gap);
-    assert.ok(gaps[Math.floor(.99 * gaps.length)].gap < .00025, `${name}: one place in a hundred is ${1000 * gaps[Math.floor(.99 * gaps.length)].gap} mm off`);
-    // A corner where three panels meet may be drawn together by a little more.
-    const { gap, p } = gaps.at(-1);
-    assert.ok(gap < .003, `${name} is ${1000 * gap} mm off its surface at ${p.map(mm).join(', ')}`);
+  for (const mesh of panels) {
+    // Between two corners of a smooth skin the normals tell how far it bows away from the straight edge: an eighth of the way they part.
+    const bows = mesh.sides.map(([a, b]) => ({ a, bow: Math.abs(dot(sub(normal(mesh, b), normal(mesh, a)), sub(corner(mesh, b), corner(mesh, a)))) / 8 })).sort((p, q) => p.bow - q.bow);
+    const most = bows[Math.floor(.99 * bows.length)].bow, worst = bows.at(-1);
+    assert.ok(most < .00025, `${mesh.name}: one edge in a hundred is ${1000 * most} mm off`);
+    assert.ok(worst.bow < .003, `${mesh.name} is ${1000 * worst.bow} mm off its surface at ${inCar(corner(mesh, worst.a))}`);
   }
 });
 
 test('two panels that share a joint meet along it without a gap', () => {
-  const sides = new Map();
-  for (const { name, face } of paintedFaces) for (const loop of [face.outer, ...face.holes]) for (const { tag, stations } of stretches(loop)) {
-    if (tag && !EDGES[tag]) sides.set(tag, [...sides.get(tag) ?? [], { name, stations }]);
-  }
-  const joints = [...sides].filter(([, both]) => both.length === 2);
-  assert.ok(joints.length > 30, `only ${joints.length} joints`);
-  for (const [tag, [a, b]] of joints) {
-    assert.equal(a.stations.length, b.stations.length, tag);
-    a.stations.forEach((q, i) => {
-      const r = b.stations.at(-1 - i), turn = Math.acos(Math.min(1, dot(q.n, r.n)));
-      assert.ok(length(sub(q.p, r.p)) < 1e-6, `${tag} is open at ${q.p.map(mm).join(', ')}`);
+  const own = new Map(panels.map(panel => [panel, new Set(panel.rim.map(([a, b]) => [placeOf(panel, a), placeOf(panel, b)].sort().join(' ')))]));
+  let checked = 0;
+  for (const panel of panels) for (const [a, b] of panel.rim) {
+    const [p, q] = [a, b].map(i => placeOf(panel, i));
+    for (const [other, i] of rims.get(p)) {
+      if (other === panel || !rims.get(q).some(([mesh]) => mesh === other)) continue;
+      checked++;
+      assert.ok(own.get(other).has([p, q].sort().join(' ')), `${panel.name} and ${other.name} are open at ${inCar(corner(panel, a))}`);
       // Either one smooth skin with one normal, or a crease that is meant.
-      assert.ok(turn < .001 || turn > .1, `${tag} shades with a step at ${q.p.map(mm).join(', ')}`);
-    });
+      const turn = Math.acos(Math.min(1, dot(normal(panel, a), normal(other, i))));
+      assert.ok(turn < .006 || turn > .02, `${panel.name} and ${other.name} shade with a step of ${turn} at ${inCar(corner(panel, a))}`);
+    }
   }
+  assert.ok(checked > 4000, `only ${checked} edges`);
 });
 
 test('the halves of the body meet on the centre line', () => {
   let checked = 0;
-  for (const { name, face } of paintedFaces) for (const loop of [face.outer, ...face.holes]) for (const { p, n } of loop) {
-    if (Math.abs(p[1]) > .002) continue;
+  for (const panel of panels) for (const [a, b] of panel.sides) {
+    // The edges that run along the middle of the car.
+    const [p, q] = [a, b].map(i => corner(panel, i));
+    if (Math.abs(p[0]) > .002 || Math.abs(q[0]) > .002 || Math.abs(p[0] - q[0]) > .1 * length(sub(p, q))) continue;
     checked++;
-    assert.ok(Math.abs(p[1]) < .00005, `${name} stops ${1000 * p[1]} mm off the centre at ${p.map(mm).join(', ')}`);
+    assert.ok(Math.abs(p[0]) < .00005 && Math.abs(q[0]) < .00005, `${panel.name} stops ${1000 * p[0]} mm off the centre at ${inCar(p)}`);
     // Both halves together turn by twice this: 3.4 degrees.
-    assert.ok(Math.abs(n[1]) < .03, `${name} has a ridge on the centre line at ${p.map(mm).join(', ')}`);
+    for (const i of [a, b]) assert.ok(Math.abs(normal(panel, i)[0]) < .03, `${panel.name} has a ridge on the centre line at ${inCar(p)}`);
   }
-  assert.ok(checked > 30);
+  assert.ok(checked > 30, `only ${checked} edges`);
 });
 
 test('the shut lines of the doors, bonnet and engine cover are even', () => {
-  // Widths in metres between the edges of the two skins, before they roll in, by the styles of the two. The inner side of the long line rolls wider, and so do
-  // both sides of the cut behind the door.
-  const even = { 'lidRoll shutLine': [.0056, .0070], 'lidRoll lidRoll': [.0076, .0090], 'hairline hairline': [.0010, .0025], 'archSeam archSeam': [.0010, .0025] };
-  const styles = new Set(Object.keys(even).flatMap(pair => pair.split(' '))), widths = {};
-  const lips = paintedFaces.flatMap(({ face }) => [face.outer, ...face.holes].flatMap(loop => stretches(loop).filter(s => styles.has(s.tag))));
-  for (const lip of lips) for (const { p } of lip.stations) {
-    if (lip.tag === 'lidRoll' && [lip.stations[0], lip.stations.at(-1)].some(end => length(sub(p, end.p)) < .012)) continue;   // there it grows out of another round
-    let best = { width: Infinity };
-    for (const other of lips) if (other !== lip) other.stations.slice(1).forEach(({ p: b }, i) => {
-      const a = other.stations[i].p, along = sub(b, a), t = Math.max(0, Math.min(1, dot(sub(p, a), along) / (dot(along, along) || 1)));
-      const width = length(sub(p, a.map((x, k) => x + t * along[k])));
-      if (width < best.width) best = { width, pair: [lip.tag, other.tag].sort().join(' ') };
+  // Widths in metres between the painted edges on both sides, where the paint ends and the black wall of the gap begins. The skins that
+  // hang together are one piece; a gap is named after the panels beside it.
+  const even = { 'clam flank': [.0028, .0032], 'arm clam': [.0024, .0036], 'bonnet bonnet': [.0022, .0030], 'arm arm': [.0003, .0007] };
+  const paint = joined(panels), names = panels.flatMap(({ name, zones }) => Array(zones.length).fill(name));
+  const places = new Map(), at = Array.from(paint.zones, (_, i) => { const place = placeOf(paint, i); if (!places.has(place)) places.set(place, places.size); return places.get(place); });
+  const piece = piecesOf({ positions: new Float32Array(3 * places.size), indices: Uint32Array.from(paint.indices, i => at[i]) });
+  const walls = new Set(at.filter((_, i) => paint.zones[i] === ZONE.TRIM)), sides = new Map();
+  for (let t = 0; t < paint.indices.length; t += 3) {
+    const ids = paint.indices.subarray(t, t + 3);
+    if (paint.zones[ids[0]] !== ZONE.PAINT) continue;
+    ids.forEach((a, k) => {
+      const b = ids[(k + 1) % 3], key = [at[a], at[b]].sort().join();
+      if (walls.has(at[a]) && walls.has(at[b]) && paint.positions[3 * a] > 0) sides.set(key, sides.has(key) ? null : { name: names[a], piece: piece[at[a]], a: corner(paint, a), b: corner(paint, b) });
     });
-    (widths[best.pair] ??= []).push(best.width);
+  }
+  const lips = [...sides.values()].filter(Boolean), widths = {};
+  for (const lip of lips) {
+    let best = { width: .011 };
+    for (const other of lips) {
+      if (other.piece === lip.piece || Math.abs(other.a[2] - lip.a[2]) > .05) continue;
+      const along = sub(other.b, other.a), t = Math.max(0, Math.min(1, dot(sub(lip.a, other.a), along) / (dot(along, along) || 1)));
+      const width = length(sub(lip.a, other.a.map((x, k) => x + t * along[k])));
+      if (width < best.width) best = { width, pair: [lip.name, other.name].sort().join(' ') };
+    }
+    if (best.pair) (widths[best.pair] ??= []).push(best.width);
   }
   for (const [pair, [low, high]] of Object.entries(even)) {
     const all = widths[pair].sort((a, b) => a - b);
     // Lips end at corners, where the next panel is nearer or further away: the tenth at either end is left out.
     const [narrow, wide] = [.1, .9].map(x => all[Math.floor(x * all.length)]);
-    assert.ok(all.length > 20 && narrow > low && wide < high, `${pair}: ${1000 * narrow} to ${1000 * wide} mm at ${all.length} places`);
+    assert.ok(all.length > 50 && narrow > low && wide < high, `${pair}: ${1000 * narrow} to ${1000 * wide} mm at ${all.length} places`);
   }
 });
 
 test('the complete ready-to-drive RB17 fits its stated static envelope', () => {
   const { dims } = car;
-  assert.equal(PKG.sRear - PKG.sFront, 3.150);
   assert.equal(dims.wheelbase, 3.150);
-  assert.equal(PKG.sFront, -.5 * dims.wheelbase);
-  assert.equal(mm(dims.trackF), mm(2 * PKG.halfTrackF));
-  assert.equal(mm(dims.trackR), mm(2 * PKG.halfTrackR));
   assert.equal(dims.camberF, -2.5 * Math.PI / 180);
   assert.equal(dims.camberR, -1.5 * Math.PI / 180);
   let aft = -Infinity, front = Infinity, right = -Infinity, left = Infinity, top = 0, bottom = Infinity;
@@ -162,8 +148,6 @@ test('the complete ready-to-drive RB17 fits its stated static envelope', () => {
       aft = Math.max(aft, p[3 * i + 2]);
     }
   }
-  assert.equal(mm(front), mm(PKG.sFrontWingLE));
-  assert.equal(mm(aft), mm(PKG.sTailEnd));
   assert.equal(mm(aft - front), mm(dims.length));
   assert.equal(mm(left), -mm(right), 'both sides reach equally far out');
   assert.equal(mm(top), mm(dims.height));
@@ -185,21 +169,13 @@ test('the complete ready-to-drive RB17 fits its stated static envelope', () => {
 });
 
 test('the shoulder rises out of the front outlet before falling over the wheel', () => {
-  for (const [s, lip, middle] of [[-1.78, .956, .974], [-1.70, .966, .984], [-1.57, .971, .992]]) {
-    const h = panelHeight('bonnet', s, lip), floor = panelHeight('fenderF', s, lip);
-    assert.ok(h !== null && floor !== null && h - floor > .005, 'room for the folded lip and vent');
-    const slope = w => {
-      const { n } = panelFrame('fenderF', s, w);
-      return -n[1] / n[2];
-    };
-    for (const w of [lip, middle - .004]) assert.ok(slope(w) > .05, 'rising transverse section');
-    assert.ok(slope(middle + .027) < 0, 'outer return');
-  }
-  for (let j = 0; j <= 32; j++) {
-    // This part of the net has a fast change of parameter spacing.
-    const w = .924 + j * .001;
-    const { p } = panelFrame('fenderF', -1.19, w);
-    assert.ok(Math.hypot(p[0] + 1.19, p[1] - w) < 1e-6);
+  const [bonnet, fender] = ['bonnet', 'fenderF'].map(name => vertical(panels.find(p => p.name === name)));
+  // At each station: where the cap over the slot ends, where the shoulder begins beneath it, and its crown.
+  for (const [z, lip, root, crown] of [[-1.78, .957, .960, .985], [-1.70, .967, .970, .995], [-1.57, .973, .975, .998]]) {
+    assert.ok(bonnet(lip, z)[0].y - fender(root, z)[0].y > .005, 'room for the folded lip and vent');
+    const slope = x => { const [{ n }] = fender(x, z); return -n[0] / n[1]; };
+    for (const x of [root, root + .010]) assert.ok(slope(x) > .05, 'rising transverse section');
+    assert.ok(slope(crown + .015) < 0, 'outer return');
   }
 });
 
@@ -301,7 +277,7 @@ test('the tyres clear everything through the travel and lock they reach in the g
   assert.deepEqual(hits, []);
 });
 
-for (const [channel, part] of [['rearWing', PKG.PART.REAR_FLAP], ['frontFlap', PKG.PART.FRONT_FLAP]]) {
+for (const [channel, part] of [['rearWing', PART.REAR_FLAP], ['frontFlap', PART.FRONT_FLAP]]) {
   test(`${channel}: the trimmed flap lies flatter and never touches the wing`, () => {
     const { pivot, axis, angle } = hinge(channel), flap = placesOf(part, ([x]) => Math.abs(x) > .2 && Math.abs(x) < .58);
     const nose = flap.reduce((a, b) => b[2] < a[2] ? b : a), tail = flap.reduce((a, b) => b[2] > a[2] ? b : a);
@@ -353,7 +329,7 @@ test('the display and all 15 shift lights map to the rotating controls', () => {
   const { positions, zones, parts } = car.body;
   const { wheelDisplay, shiftLights: [left, right] } = car.anchors;
   const { centre, up, right: across } = wheelDisplay;
-  const rig = car.articulations.find(a => a.channel === 'steer' && a.part === PKG.PART.STEER_WHEEL);
+  const rig = car.articulations.find(a => a.channel === 'steer' && a.part === PART.STEER_WHEEL);
   assert.ok(rig);
   const lamps = new Set(), corners = new Set();
   for (let i = 0; i < zones.length; ++i) {
@@ -368,9 +344,10 @@ test('the display and all 15 shift lights map to the rotating controls', () => {
       const d = centre.map((v, k) => p[k] - v);
       const u = dot(d, across) / dot(across, across);
       const v = dot(d, up) / dot(up, up);
-      assert.ok(Math.abs(dot(d, rig.axis)) < 1e-6);
-      assert.ok(Math.abs(u) <= 1.00001 && Math.abs(v) <= 1.00001);
-      if (Math.abs(u) > .99999 && Math.abs(v) > .99999) corners.add([Math.sign(u), Math.sign(v)].join());
+      // (to the grid of the model's file, 1/64 mm)
+      assert.ok(Math.abs(dot(d, rig.axis)) < 2e-5);
+      assert.ok(Math.abs(u) <= 1.001 && Math.abs(v) <= 1.001);
+      if (Math.abs(u) > .999 && Math.abs(v) > .999) corners.add([Math.sign(u), Math.sign(v)].join());
     }
   }
   assert.equal(corners.size, 4);

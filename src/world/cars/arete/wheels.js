@@ -1,9 +1,9 @@
 // Wheels of the Arête (18 inch, one central nut, steel discs), and the calipers, uprights and wheel houses that stay with the car.
-// Turned parts are in millimetres from the hub: r from the axle, a along it, outboard positive (rb17/wheelLathe.js).
+// Turned parts are in millimetres from the hub: r from the axle, a along it, outboard positive (wheelLathe.js).
 import { ZONE } from '../../carslot.js';
-import { CarMesh, clamp, lerp, linspace, sstep, vAdd, vCross, vNorm, vScale, vSub } from '../rb17/cad.js';
-import { circle, loft, tube } from '../rb17/cabinForms.js';
-import { MM, evenly, onBothSides, polar, section, turn, welder } from '../rb17/wheelLathe.js';
+import { CarMesh, clamp, lerp, linspace, sstep, vAdd, vCross, vNorm, vScale, vSub } from './cad.js';
+import { circle, loft, tube } from './cabinForms.js';
+import { MM, evenly, onBothSides, polar, section, turn, welder } from './wheelLathe.js';
 import { PKG } from './form.js';
 import { PART } from './parts.js';
 

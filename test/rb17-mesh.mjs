@@ -92,6 +92,24 @@ function look(meshes, direction, pitch, hit) {
   for (const id of seen) if (id >= 0) { const [m, i, behind] = faces[id]; hit(m, i, behind, corner(meshes[m], i)); }
 }
 
+// What of a mesh lies on the vertical through a place (x, z): every triangle there whose first corner passes keep(vertex number), from the
+// top down, as { y, n }, its height and its normal between those of its corners.
+function vertical(mesh, keep = () => true) {
+  const CELL = .02, cells = new Map(), key = (i, k) => (i + 500) * 1000 + k + 500, at = x => Math.floor(x / CELL);
+  for (let t = 0; t < mesh.indices.length; t += 3) {
+    const ids = [0, 1, 2].map(k => mesh.indices[t + k]);
+    if (!keep(ids[0])) continue;
+    const [x0, x1, z0, z1] = [0, 2].flatMap(k => [Math.min, Math.max].map(f => at(f(...ids.map(i => mesh.positions[3 * i + k])))));
+    for (let i = x0; i <= x1; i++) for (let k = z0; k <= z1; k++) { const c = key(i, k); if (cells.has(c)) cells.get(c).push(ids); else cells.set(c, [ids]); }
+  }
+  return (x, z) => (cells.get(key(at(x), at(z))) ?? []).flatMap(ids => {
+    const [a, b, c] = ids.map(i => corner(mesh, i)), bx = b[0] - a[0], bz = b[2] - a[2], cx = c[0] - a[0], cz = c[2] - a[2], area = bx * cz - cx * bz;
+    const v = ((x - a[0]) * cz - cx * (z - a[2])) / area, w = (bx * (z - a[2]) - (x - a[0]) * bz) / area, share = [1 - v - w, v, w];
+    if (!area || share.some(q => q < -1e-9)) return [];
+    return [{ y: share[0] * a[1] + v * b[1] + w * c[1], n: unit([0, 1, 2].map(k => share.reduce((s, q, i) => s + q * mesh.normals[3 * ids[i] + k], 0))) }];
+  }).sort((p, q) => q.y - p.y);
+}
+
 // The rotation by `angle` about an axis through `pivot`, as a function of a point.
 function turnAbout(pivot, axis, angle) {
   const k = unit(axis), c = Math.cos(angle), s = Math.sin(angle);
@@ -143,4 +161,4 @@ function tyreGap({ wheel, wheelRear, dims: d }, rear, near, steer, travel) {
   return { gap, at };
 }
 
-export { sub, dot, cross, length, unit, corner, inCar, pointsOver, nearestOf, standingCar, turnAbout, tyreGap, piecesOf, look };
+export { sub, dot, cross, length, unit, corner, inCar, pointsOver, nearestOf, standingCar, turnAbout, tyreGap, piecesOf, look, vertical };

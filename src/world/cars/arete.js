@@ -1,7 +1,7 @@
 // The Arête GT3, the house car of Alpenglow Works: a mid-engined V8 for the GT3 class, drawn and shaped in its own wind tunnel for
 // this game (docs/ARETE.md). Its meshes, moving parts, dimensions and viewpoints, as a CarModel (carslot.js).
 import { ARETE_META } from './coded.js';
-import { CarMesh, vAdd } from './rb17/cad.js';
+import { CarMesh, vAdd } from './arete/cad.js';
 import { STANCE, addDiffuser, addDivePlanes, addFloor, addWing } from './arete/aero.js';
 import { addBody, bodyHeight, skinWidth } from './arete/body.js';
 import { addCabin } from './arete/cabin.js';

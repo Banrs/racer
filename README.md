@@ -23,7 +23,7 @@ Open **Settings → Graphics**. Auto aims for 60 fps by default. Set **Auto targ
 
 ## Working on it
 
-Plain ES modules in `src/` bundled by `tools/build.mjs` into committed `Alpenglow.html` (Node.js 22+, zero runtime dependencies, Playwright for browser checks). Binary assets (car and driver meshes, LiDAR terrain, survey data, RB17 control nets) live in `src/assets/` and are read with `assetBytes(name)` (`src/core/assets.js`); the build embeds each one once as printable base-85 text and deflates only the code. The cars and the driver are baked: `tools/bake.mjs` runs the generators of the cars drawn in code, reads the scans in `tools/cars/`, and writes an asset per model with its LODs and all that would be the same at every start. The build runs it when a source has changed.
+Plain ES modules in `src/` bundled by `tools/build.mjs` into committed `Alpenglow.html` (Node.js 22+, zero runtime dependencies, Playwright for browser checks). Binary assets (car and driver meshes, LiDAR terrain, survey data) live in `src/assets/` and are read with `assetBytes(name)` (`src/core/assets.js`); the build embeds each one once as printable base-85 text and deflates only the code. The cars and the driver are baked: `tools/bake.mjs` runs the generator of the car drawn in code, reads the other cars' models in `tools/cars/`, and writes an asset per model with its LODs and all that would be the same at every start. The build runs it when a source has changed.
 
 ```sh
 npm run build    # stale models -> src/assets/, src/ -> Alpenglow.html
@@ -56,7 +56,7 @@ Imported models were rigged, re-shaded, and stripped of third-party marks (also 
 - **Ferrari 499P:** [MattDoesBlender](https://sketchfab.com/MattDoesBlender), [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) ([source](https://sketchfab.com/3d-models/499p-e0fc76e9baa444768f0b2bd10ca30baf)) -> `src/world/cars/ferrari_499p.js` (same licence).
 - **Ferrari 296 GT3:** [MattDoesBlender](https://sketchfab.com/MattDoesBlender), [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/), non-commercial ([source](https://sketchfab.com/3d-models/ferrari-296-gt3-20-lives-nd-verstappencom-1fe4983aa1e648f39436d09e6af9ec23)) -> `src/world/cars/ferrari_296gt3.js` and `tools/cars/ferrari_296gt3.bin`, baked into `src/assets/ferrari_296gt3.bin` (same licence). Only the shape is the model's: its textures, logos and sponsors are left out, and the materials and paint are drawn in code (`src/render/carlivery.js`).
 - **Alpenglow Arête GT3:** an original design, procedural (`src/world/cars/arete/`; see [docs/ARETE.md](docs/ARETE.md)).
-- **Red Bull RB17:** procedural (`src/world/cars/rb17/`; see [docs/RB17.md](docs/RB17.md)).
+- **Red Bull RB17:** modelled for this game after photographs (`tools/cars/redbull_rb17.bin`; see [docs/RB17.md](docs/RB17.md)).
 - **Drivers:** the body under the overall is [MakeHuman](https://github.com/makehumancommunity/makehuman)'s base, rig and morphs ([CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)); overall, gloves' cuffs, boots, helmet, head restraint and harness are procedural (`src/world/people/`).
 - **GT3 aerodynamics:** downforce and drag from M. Uderzo and E. Ugolini, [Ferrari 296 GT3 aerodynamic characterization through 3D scanning and CFD simulations](https://hdl.handle.net/10589/234326), Politecnico di Milano, 2025.
 - **Surfaces:** asphalt, concrete, rock, turf, gravel, bark, leaf litter, snow, soil, steel and wood are procedural, painted by the GPU at load (`src/render/materials.js`).

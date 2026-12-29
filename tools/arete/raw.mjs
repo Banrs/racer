@@ -2,7 +2,7 @@
 // The bare sheets of the form, uncut, with plain wheels: a quick look at proportions and reflections.   raw.mjs OUT.bin
 import { writeMesh, meshOf } from './mesh.mjs';
 import { NOSE, DOORS, TAIL, CANOPY, FASCIA, PKG } from '../../src/world/cars/arete/form.js';
-import { linspace } from '../../src/world/cars/rb17/cad.js';
+import { linspace } from '../../src/world/cars/arete/cad.js';
 const m = meshOf();
 // Roughly what the cuts will take away: the arches, the fender behind the front wheel, the front of the rear quarter, sheets under others.
 const arch = (p, s0, h0, r) => Math.hypot(p[0] - s0, p[2] - h0) < r && Math.abs(p[1]) > .905;

@@ -1,7 +1,7 @@
 // What lies behind the openings of the Arête's skin: ducts, meshes, radiators, louvres and the lamps.
 import { ZONE } from '../../carslot.js';
-import { clamp, lerp, linspace, sstep, vAdd, vCross, vDot, vNorm, vScale, vSub } from '../rb17/cad.js';
-import { circle, loft, tube } from '../rb17/cabinForms.js';
+import { clamp, lerp, linspace, sstep, vAdd, vCross, vDot, vNorm, vScale, vSub } from './cad.js';
+import { circle, loft, tube } from './cabinForms.js';
 import { CANOPY, DOORS, FASCIA, NOSE, TAIL } from './form.js';
 import { INLET, INTAKE, LAMP, OUTLET, SCALES, VENTS, inletEdge, scaleAcross, scaleLip } from './body.js';
 import { curve, place, rounded } from './cuts.js';

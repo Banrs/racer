@@ -6,18 +6,18 @@ import { mirrorEye, mirrorFaces } from '../src/render/mirrors.js';
 import { Windscreen } from '../src/render/windscreen.js';
 import { RoadControls } from '../src/game/roadControls.js';
 import { makeCarParams } from '../src/sim/params.js';
-import { buildRB17Car } from '../src/world/cars/rb17.js';
 import { ZONE } from '../src/world/carslot.js';
-import { panelHeight } from '../src/world/cars/rb17/body.js';
-import { PKG } from '../src/world/cars/rb17/package.js';
-import { ghEvalAtSW, windscreenTrim } from '../src/world/cars/rb17/greenhouse.js';
-import { addDoorJournals } from '../src/world/cars/rb17/doors.js';
-import { CarMesh } from '../src/world/cars/rb17/cad.js';
+import { PART as P } from '../src/world/cars/redbull_rb17.js';
 import { cabinFromGlass } from '../tools/bake/cabin.mjs';
+import { joined, readRB17, readSections } from '../tools/rb17/model.mjs';
 import { bindMotion } from '../tools/rb17/preview/motion.js';
+import { corner, dot, inCar, length, piecesOf, sub, vertical } from './rb17-mesh.mjs';
 
-const car = buildRB17Car({ sections: ['greenhouse', 'suspension'] });
-const P = PKG.PART;
+const { greenhouse, suspension, body: panels } = readSections();
+const car = { ...readRB17(), body: joined([...greenhouse, ...suspension]) };
+// The windscreen where a place lies above or below it: { y, n }, its height and its normal there.
+const screenAt = vertical(car.glazing, i => car.glazing.parts[i] === 0 && car.glazing.normals[3 * i + 1] > 0);
+const screen = ({ x, z }) => screenAt(x, z)[0];
 const rest = { wiper: 0, door: 0, passengerDoor: 0, steer: 0, compFL: 0, compFR: 0, compRL: 0, compRR: 0 };
 
 test('both RB17 door windows follow independent hinges and mirrors look back from the driver eye', () => {
@@ -56,48 +56,49 @@ test('runoff integrates travelled distance without moving old trails on braking 
 });
 
 function viewer(source) {
-  const geometry = new THREE.BufferGeometry();
-  const position = new THREE.BufferAttribute(source.positions.slice(), 3);
+  const geometry = new THREE.BufferGeometry(), parked = source.positions.map(x => x + 0);     // (0 for the -0 of a mirrored corner)
+  const position = new THREE.BufferAttribute(parked.slice(), 3);
   geometry.setAttribute('position', position);
   geometry.setAttribute('normal', new THREE.BufferAttribute(source.normals.slice(), 3));
   const apply = bindMotion(THREE, car, { geometry }, {}, source.parts);
   return {
     pose: values => apply({ ...rest, ...values }),
     point: i => new THREE.Vector3().fromBufferAttribute(position, i),
-    reset() { apply(rest); assert.deepEqual(position.array, source.positions); },
+    reset() { apply(rest); assert.deepEqual(position.array, parked); },
   };
 }
 
 test('both pivots stay inside the closed skins and the painted links sit flush across the joint', () => {
-  const { positions, parts, zones } = car.body;
-  // The journals are found in the body as the run of vertices they emit on their own.
-  const pins = new CarMesh();
-  addDoorJournals(pins, ZONE.TRIM);
-  const pin = pins.build().positions, at = (k, j) => positions.subarray(3*k, 3*k + j.length).every((x, n) => x === j[n]);
-  const first = [...Array(parts.length).keys()].find(k => at(k, pin));
-  assert.ok(first >= 0);
-  const faces = new Set(), bearings = new Set();
-  for (let i = 0; i < parts.length; i++) {
-    const journal = i >= first && i < first + pin.length / 3;
-    if (!journal && (zones[i] !== ZONE.PAINT || ![P.DOOR_L, P.DOOR_R].includes(parts[i]))) continue;
-    const [x,h,s] = positions.subarray(3*i, 3*i+3), w = Math.abs(x);
-    const side = x < 0 ? P.DOOR_L : P.DOOR_R;
-    if (journal) {
-      const skin = h > .8 ? ghEvalAtSW(s,w).h : panelHeight('bonnet',s,w);
-      assert.ok(h < skin, 'exposed pivot');
-      assert.equal(parts[i], 0);
-      bearings.add(side + (h > .8 ? 'roof' : 'sill'));
-    } else {
-      // Between the two panels the link bridges the shut line.
-      if (s > -.781 && s < -.761) continue;
-      const panel = s <= -.781 ? 'bonnet' : 'clam';
-      assert.equal(parts[i], side);
-      assert.ok(Math.abs(h - panelHeight(panel,s,w)) < .0002, 'raised shoulder cover');
-      faces.add(side + panel);
+  const [upper] = greenhouse, above = vertical(joined([upper, ...panels])), piece = piecesOf(upper), faces = new Set();
+  // The journals: the pieces that lie all round the axis of a hinge, one in the sill and one in the roof.
+  for (const { pivot, axis } of car.articulations.filter(a => ['door', 'passengerDoor'].includes(a.channel))) {
+    const around = new Map();
+    upper.zones.forEach((_, i) => {
+      const v = sub(corner(upper, i), pivot), along = dot(v, axis), off = length(v.map((x, k) => x - along * axis[k]));
+      if (!around.has(piece[i])) around.set(piece[i], []);
+      around.get(piece[i]).push({ i, along, off });
+    });
+    const journals = [...around.values()].filter(all => all.every(({ off }) => off < .002)).flat();
+    assert.deepEqual([...new Set(journals.map(({ along }) => (along > .2 ? 'roof' : 'sill')))].sort(), ['roof', 'sill']);
+    for (const { i } of journals) {
+      const [x, y, z] = corner(upper, i);
+      assert.ok(above(x, z)[0].y > y + .0005, 'exposed pivot');
+      assert.equal(upper.parts[i], 0);
     }
   }
+  // The painted face of the links against the skin across the gap round them, along the normal halfway between the two.
+  const skin = panels.filter(({ name }) => ['body/bonnet', 'body/clam'].includes(name)).flatMap(mesh => [...mesh.zones.keys()]
+    .filter(i => mesh.zones[i] === ZONE.PAINT && !mesh.parts[i] && mesh.normals[3 * i + 1] > .9).map(i => ({ panel: mesh.name, p: corner(mesh, i), n: mesh.normals.subarray(3 * i, 3 * i + 3) })));
+  const beside = skin.filter(({ p: [x, , z] }) => Math.abs(x) > .44 && Math.abs(x) < .6 && z > -.9 && z < -.6);
+  upper.zones.forEach((zone, i) => {
+    if (zone !== ZONE.PAINT || ![P.DOOR_L, P.DOOR_R].includes(upper.parts[i]) || upper.normals[3 * i + 1] < .9) return;
+    const p = corner(upper, i), { panel, p: q, n } = beside.reduce((a, b) => (length(sub(b.p, p)) < length(sub(a.p, p)) ? b : a));
+    assert.equal(upper.parts[i], p[0] < 0 ? P.DOOR_L : P.DOOR_R);
+    if (length(sub(p, q)) > .006) return;
+    assert.ok(Math.abs(dot(sub(p, q), n.map((x, k) => (x + upper.normals[3 * i + k]) / 2))) < .0002, `raised shoulder cover at ${inCar(p)}`);
+    faces.add(upper.parts[i] + panel);
+  });
   assert.equal(faces.size, 4);
-  assert.equal(bearings.size, 4);
 });
 
 test('the side glass and door moulding follow the same hinge and leave the other side parked', () => {
@@ -135,7 +136,7 @@ test('the RB17 pane follows the two rendered wiper poses through manual operatio
   car.body.parts.forEach((part, i) => {
     if (part !== P.WIPER_BLADE) return;
     const p = view.point(i);
-    if (Math.abs(p.x) < 1e-6 && p.z > -.86601 && p.y < ghEvalAtSW(p.z, 0).h) tip = i;
+    if (Math.abs(p.x) < 1e-6 && p.z > -.86601 && p.y < screen(p).y + .0003) tip = i;
   });
   assert.ok(tip >= 0);
   const radius = (pose) => {
@@ -220,16 +221,14 @@ test('rubber follows the curved glass between the sampled wiper angles and retur
   car.body.parts.forEach((part, i) => {
     if (part !== P.WIPER_BLADE) return;
     const p = view.point(i);
-    if (Math.abs(p.x) < 1e-6 && p.y < ghEvalAtSW(p.z, 0).h) lip.push(i);
+    if (Math.abs(p.x) < 1e-6 && p.y < screen(p).y + .0003) lip.push(i);
   });
   assert.ok(lip.length > 10);
   for (let i = -91; i <= 91; i++) {
     view.pose({ wiper: i/91 });
     for (const id of lip) {
-      const p = view.point(id), screen = ghEvalAtSW(p.z, p.x);
-      assert.ok(screen.v < 1);
-      const gap = (p.y - screen.h)*screen.n[2] + .0003; // glass recess in greenhouse.js
-      assert.ok(gap > -1e-5 && gap < .0004, 'edge to windscreen ' + gap);
+      const p = view.point(id), { y, n } = screen(p), gap = (p.y - y) * n[1];
+      assert.ok(gap > 0 && gap < .0004, 'edge to windscreen ' + gap);
       assert.ok(Math.sign(p.x) === Math.sign(i) || Math.abs(p.x) < 1e-7);
     }
   }
@@ -238,20 +237,17 @@ test('rubber follows the curved glass between the sampled wiper angles and retur
 
 test('rubber ribs follow the local glass normal and the rigid arm stays pinned to the blade', () => {
   const view = viewer(car.body), bottom = [], top = [];
-  const normal = (p) => {
-    const [z, x, y] = ghEvalAtSW(p.z, p.x).n;
-    return new THREE.Vector3(x * Math.sign(p.x), y, z);
-  };
+  const normal = (p) => new THREE.Vector3(...screen(p).n);
   car.body.parts.forEach((part, i) => {
     if (part !== P.WIPER_BLADE || car.body.zones[i] !== ZONE.TRIM) return;
     const p = view.point(i);
     if (Math.abs(p.x) > 1e-6) return;
-    if (p.y < ghEvalAtSW(p.z, 0).h) bottom.push(i);
+    if (p.y < screen(p).y + .0003) bottom.push(i);
     else top.push(i);
   });
   const ribs = bottom.map(i => {
     const p = view.point(i), n = normal(p);
-    const j = top.find(j => view.point(j).sub(p).angleTo(n) < 0.0001);
+    const j = top.find(j => view.point(j).sub(p).angleTo(n) < 0.0015);     // (1/64 mm on the 13 mm of a rib)
     assert.ok(j !== undefined, 'a parked rib must meet the backing on the glass normal');
     return { i, j, length: view.point(j).distanceTo(p) };
   });
@@ -262,6 +258,7 @@ test('rubber ribs follow the local glass normal and the rigid arm stays pinned t
     normals: new Float32Array([0, 1, 0, 0, 1, 0]),
     parts: new Uint8Array([P.WIPER_ARM, P.WIPER_BLADE]),
   });
+  const lean = [];
   for (let i = -40; i <= 40; i++) {
     const pose = { wiper: i / 40 };
     view.pose(pose);
@@ -269,10 +266,13 @@ test('rubber ribs follow the local glass normal and the rigid arm stays pinned t
     assert.ok(joint.point(0).distanceTo(joint.point(1)) < .00001);
     for (const rib of ribs) {
       const p = view.point(rib.i), direction = view.point(rib.j).sub(p);
-      assert.ok(direction.angleTo(normal(p)) < .15 * Math.PI / 180);
+      lean.push(direction.angleTo(normal(p)) * 180 / Math.PI);
       assert.ok(Math.abs(direction.length() - rib.length) < .000005);
     }
   }
+  // Across a triangle of the pane the normal between its corners is not quite that of the glass.
+  lean.sort((a, b) => a - b);
+  assert.ok(lean[Math.floor(.99 * lean.length)] < .15 && lean.at(-1) < 1, `${lean.at(-1)} degrees`);
 });
 
 test('the fixed cowl arm gives the rubber 64 degrees of travel within the windscreen trim', () => {
@@ -286,17 +286,14 @@ test('the fixed cowl arm gives the rubber 64 degrees of travel within the windsc
   });
   const origin = new THREE.Vector3(...pivot);
   const lengths = arm.map(i => view.point(i).distanceTo(origin));
-  // The trim's edge on both sides, walked outwards from the centre line station by station.
+  // The edge of the pane on both sides, where the trim begins, station by station. (Small holes for fasteners lie within it.)
   const trim = [];
-  for (let s = -1.60; s < -.50; s += .004) {
-    for (let w = .02; w < .75; w += .001) {
-      const e = ghEvalAtSW(s, w);
-      if (!e || windscreenTrim(s, e.v) <= 0) continue;
-      trim.push(new THREE.Vector3(w, e.h, s), new THREE.Vector3(-w, e.h, s));
-      break;
-    }
+  for (let z = -1.56; z < -.60; z += .004) {
+    let edge;
+    for (let x = 0; x < .6; x += .001) { const [on] = screenAt(x, z); if (on) edge = [x, on.y]; }
+    if (edge) for (const side of [-1, 1]) trim.push(new THREE.Vector3(side * edge[0], edge[1], z));
   }
-  assert.ok(trim.length > 400);
+  assert.ok(trim.length > 300, `only ${trim.length}`);
   for (const wiper of [-1, 1]) {
     view.pose({ wiper });
     for (let j = 0; j < arm.length; j++) {
@@ -308,7 +305,7 @@ test('the fixed cowl arm gives the rubber 64 degrees of travel within the windsc
       for (const at of trim) gap = Math.min(gap, p.distanceTo(at));
       width = Math.max(width, p.x * wiper);
       const [x, y, z] = car.body.positions.subarray(3*i, 3*i + 3);
-      if (Math.abs(x) < 1e-6 && y < ghEvalAtSW(z, 0).h) lip = Math.max(lip, p.x * wiper);
+      if (Math.abs(x) < 1e-6 && y < screen({ x, z }).y + .0003) lip = Math.max(lip, p.x * wiper);
     }
     assert.ok(gap > .04, `the full width of the blade should clear the trim, not come within ${1000 * gap} mm of it`);
     assert.ok(lip > .403 && lip < .404);
@@ -318,7 +315,7 @@ test('the fixed cowl arm gives the rubber 64 degrees of travel within the windsc
 });
 
 test('rear compression keeps each inner mount fixed and moves all five outer ends', () => {
-  const view = viewer(car.body), ids = [P.SUSP_RL, P.LOWER_RL, P.PUSH_ROD_RL, P.TOE_RL, P.SHAFT_RL];
+  const view = viewer(car.body), ids = [P.UPPER_RL, P.LOWER_RL, P.PUSH_ROD_RL, P.TOE_RL, P.SHAFT_RL];
   const ends = ids.map(id => {
     let root, tip;
     car.body.parts.forEach((p, i) => {

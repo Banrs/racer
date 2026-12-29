@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Writes the car, or some of it, for render.py and the wind tunnel.
 //   dump.mjs OUT.bin [--only clip,bonnet] [--parts body,floor,diffuser,dive,wing,...] [--each]
-import { CarMesh } from '../../src/world/cars/rb17/cad.js';
+import { CarMesh } from '../../src/world/cars/arete/cad.js';
 import { addBody, bodyHeight, skinWidth } from '../../src/world/cars/arete/body.js';
 import { addDiffuser, addDivePlanes, addFloor, addWing } from '../../src/world/cars/arete/aero.js';
 import { addBrakes, addWheelHouses, addWheelsInPlace } from '../../src/world/cars/arete/wheels.js';

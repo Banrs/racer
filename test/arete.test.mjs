@@ -8,11 +8,13 @@ import { ARETE } from '../src/sim/arete.js';
 import { aeroDownforce, aeroDrag, classParams, driveForceAt, engineTorque, G, makeCarParams } from '../src/sim/params.js';
 import { Race } from '../src/sim/race.js';
 import { getTrack } from '../src/world/track/track.js';
+import { ZONE } from '../src/world/carslot.js';
 import { buildAreteCar } from '../src/world/cars/arete.js';
 import { ARETE_META } from '../src/world/cars/coded.js';
-import { CarMesh } from '../src/world/cars/rb17/cad.js';
+import { CarMesh } from '../src/world/cars/arete/cad.js';
 import { addCabin } from '../src/world/cars/arete/cabin.js';
-import { nearest, place, startsOn } from '../src/world/cars/arete/cuts.js';
+import { along, nearest, panel, place, startsOn, straight } from '../src/world/cars/arete/cuts.js';
+import { cutPanels, emitSkin } from '../src/world/cars/arete/panels.js';
 import { AERO } from '../src/world/cars/arete/aero.js';
 import { DOORS, PKG, TAIL } from '../src/world/cars/arete/form.js';
 import { addShell } from '../src/world/cars/arete/shell.js';
@@ -111,4 +113,20 @@ test('the nearest place on a sheet is the one a search of them all finds', () =>
       assert.equal(nearest(grid, axes, a, b, top), best, view + ' ' + [a, b, top]);
     }
   }
+});
+
+test('a curved cut from a corner of a panel leaves one boundary and the correct area', () => {
+  // A flat plate of 1 m. The cut u = v²/2 starts in its corner. Integrating 1 - v²/2 gives 5/6.
+  const flat = { domain: [0, 1, 0, 1], frame: (u, v) => ({ p: [u, v, 0], su: [1, 0, 0], sv: [0, 1, 0], n: [0, 0, 1] }) };
+  const cut = Array.from({ length: 33 }, (_, i) => 1 - i / 32).map(v => [.5 * v * v, v]);
+  const plate = panel(flat, [[[straight('', [0, 0], [1, 0]), straight('', [1, 0], [1, 1]), straight('', [1, 1], [.5, 1]), along('cut', cut)]]]);
+  const [face] = cutPanels({ plate }, { cut: {} }).plate.faces, mesh = new CarMesh();
+  assert.equal(emitSkin(mesh, flat, face, { zone: ZONE.PAINT }).length, 1);
+  let area = 0;
+  for (let t = 0; t < mesh.i.length; t += 3) {
+    const [a, b, c] = mesh.i.slice(t, t + 3).map(j => mesh.point(j)), signed = .5 * ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]));
+    assert.ok(signed > 0);
+    area += signed;
+  }
+  assert.ok(Math.abs(area - 5 / 6) < .0001);
 });

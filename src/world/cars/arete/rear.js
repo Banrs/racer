@@ -1,7 +1,7 @@
 // The back of the Arête: engine cover between the buttresses, the cut-off tail with its line of light, exhausts, rain light and tow loop.
 import { ZONE } from '../../carslot.js';
-import { clamp, lerp, linspace, pchipPts, sstep, vAdd, vCross, vNorm, vScale, vSub } from '../rb17/cad.js';
-import { circle, loft, plate, rounded as box, turned } from '../rb17/cabinForms.js';
+import { clamp, lerp, linspace, pchipPts, sstep, vAdd, vCross, vNorm, vScale, vSub } from './cad.js';
+import { circle, loft, plate, rounded as box, turned } from './cabinForms.js';
 import { TAIL } from './form.js';
 import { CORNER, COVER_LINE, DECK_END, ROOF_END, ROOF_REAR, UNDER, bodyHeight, underFoot, undercut } from './body.js';
 import { along, curve, drawPanels, panel, place, straight } from './cuts.js';

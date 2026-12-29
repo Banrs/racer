@@ -4,7 +4,7 @@
 // Groups in the result: 1 skin, 2 floor and splitter, 3 rear wing, 4 and 5 front and rear wheels, 6 dive planes, 7 wheel houses, 8 bulkheads, 9 the radiator's duct.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { CarMesh, linspace } from '../../src/world/cars/rb17/cad.js';
+import { CarMesh, linspace } from '../../src/world/cars/arete/cad.js';
 import { addBody, bodyHeight, skinWidth } from '../../src/world/cars/arete/body.js';
 import { AERO, STANCE, addDiffuser, addDivePlanes, addFloor, addWing } from '../../src/world/cars/arete/aero.js';
 import { addWheelHouses, addWheelsInPlace } from '../../src/world/cars/arete/wheels.js';

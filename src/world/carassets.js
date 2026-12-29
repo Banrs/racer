@@ -6,9 +6,10 @@ import { readLevel, readMesh, readSlid } from '../core/mesh.js';
 import { CAR_FERRARI_SF26 } from './cars/ferrari_sf26.js';
 import { CAR_FERRARI_499P } from './cars/ferrari_499p.js';
 import { CAR_FERRARI_296GT3 } from './cars/ferrari_296gt3.js';
-import { ARETE_META, RB17_META } from './cars/coded.js';
+import { CAR_REDBULL_RB17 } from './cars/redbull_rb17.js';
+import { ARETE_META } from './cars/coded.js';
 
-const CAR_CATALOG = [CAR_FERRARI_SF26, CAR_FERRARI_499P, CAR_FERRARI_296GT3, RB17_META, ARETE_META];
+const CAR_CATALOG = [CAR_FERRARI_SF26, CAR_FERRARI_499P, CAR_FERRARI_296GT3, CAR_REDBULL_RB17, ARETE_META];
 
 // An asset: the length of its deflated part and of its livery picture (WebP), then the two and the detail picture. A car
 // painted and textured in code alone has neither. The deflated part: the length of the JSON that says what follows, the JSON, and

@@ -24,14 +24,13 @@ import { Mirrors } from '../src/render/mirrors.js';
 import { CAR_WGSL } from '../src/render/cars.js';
 import { CAR_FERRARI_SF26 } from '../src/world/cars/ferrari_sf26.js';
 import { CAR_FERRARI_499P } from '../src/world/cars/ferrari_499p.js';
-import { buildRB17Car } from '../src/world/cars/rb17.js';
+import { readRB17 } from '../tools/rb17/model.mjs';
 import { finish } from '../src/core/pieces.js';
 
 test('every car material reads only fields passed from the vertex shader', () => {
   // The mock GPU accepts any shader. Even a material absent from the current
   // mesh (e.g. the placeholder's rims) must compile for every car at startup.
-  const rb17 = buildRB17Car({ sections: ['wheels'] });
-  for (const model of [CAR_FERRARI_SF26, CAR_FERRARI_499P, rb17]) {
+  for (const model of [CAR_FERRARI_SF26, CAR_FERRARI_499P, readRB17()]) {
     const code = CAR_WGSL(model, model.haloPart).replace(/\/\/[^\n]*/g, '');
     const output = code.match(/struct VOut\s*\{([^}]+)\}/)[1];
     const fields = new Set(Array.from(output.matchAll(/(\w+)\s*:/g), m => m[1]));

@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import { Cars } from '../src/render/cars.js';
 import { makeCarParams } from '../src/sim/params.js';
 import { makeRenderState } from '../src/sim/vehicle.js';
-import { buildRB17Car } from '../src/world/cars/rb17.js';
-import { PKG, SUSP_PTS } from '../src/world/cars/rb17/package.js';
+import { FRONT_LINKS, PART } from '../src/world/cars/redbull_rb17.js';
 import { ZONE } from '../src/world/carslot.js';
+import { readRB17 } from '../tools/rb17/model.mjs';
 
-const rb17 = buildRB17Car({ sections: ['wheels', 'suspension'] });
+const rb17 = readRB17();
+const GRID = 2e-5;                                   // the places in the model's file are whole steps of 1/64 mm
 const close = (a, b, tol = 1e-6) => assert.ok(Math.abs(a - b) < tol, `${a} != ${b}`);
 
 test('RB17 free slick profiles have a crown, rounded shoulders and narrow sidewalls', () => {
@@ -22,9 +23,9 @@ test('RB17 free slick profiles have a crown, rounded shoulders and narrow sidewa
       max = Math.max(x, max);
       if (Math.abs(x) > section * .47) shoulder = Math.max(shoulder, r);
     }
-    close(2 * radius, diameter);
-    close(max - min, section);
-    close(max, -min);
+    close(2 * radius, diameter, GRID);
+    close(max - min, section, GRID);
+    close(max, -min, GRID);
     assert.ok(bead > .249 && bead < .253, 'outer rubber should meet the carbon flange');
     assert.ok(shoulder > radius - .065 && shoulder < radius - .025);
   }
@@ -46,7 +47,7 @@ test('the fixed caliper straddles the tilted brake disc at each wheel', () => {
       outFace = Math.max(outFace, a);
     }
     for (const side of [-1, 1]) {
-      const part = (rear ? PKG.PART.UPRIGHT_RL : PKG.PART.UPRIGHT_FL) + (side > 0 ? 1 : 0);
+      const part = (rear ? PART.UPRIGHT_RL : PART.UPRIGHT_FL) + (side > 0 ? 1 : 0);
       let inGap = Infinity, outGap = Infinity;
       for (let i = 0; i < body.parts.length; i++) {
         if (body.parts[i] !== part) continue;
@@ -57,26 +58,21 @@ test('the fixed caliper straddles the tilted brake disc at each wheel', () => {
         if (a < inFace) inGap = Math.min(inGap, inFace - a);
         else outGap = Math.min(outGap, a - outFace);
       }
-      close(inGap, .0032);
-      close(outGap, .0032);
+      close(inGap, .0032, GRID);
+      close(outGap, .0032, GRID);
     }
   }
 });
 
 test('all front suspension pickups follow the steering upright through lock', () => {
-  const P = PKG.PART, f = SUSP_PTS.front, { steerLock, crawlLock, droop, bumpF } = makeCarParams('rb17');
+  const { steerLock, crawlLock, droop, bumpF } = makeCarParams('rb17'), front = -rb17.dims.wheelbase / 2;
   // The slides follow the turning joint to the second order. The wider lock is for parking speed only.
   const poses = [];
   for (const comp of [-droop, .008, bumpF]) for (const [lock, reach] of [[steerLock, .001], [crawlLock, .004]]) poses.push([-lock, comp, reach], [lock, comp, reach]);
   for (const side of [-1, 1]) {
-    const left = side < 0, x0 = side * PKG.halfTrackF;
-    const links = [
-      [left ? P.SUSP_FL : P.SUSP_FR, f.upperOut],
-      [left ? P.LOWER_FL : P.LOWER_FR, f.lowerOut],
-      [left ? P.TRACK_ROD_FL : P.TRACK_ROD_FR, f.trackRodOut],
-      [left ? P.PUSH_ROD_FL : P.PUSH_ROD_FR, f.pushOut],
-    ];
-    for (const [part, [z, w, y]] of links) {
+    const x0 = side * rb17.dims.trackF / 2;
+    for (const [name, , [w, y, z]] of FRONT_LINKS) {
+      const part = PART[name + (side < 0 ? '_FL' : '_FR')];
       assert.ok(rb17.body.parts.includes(part));
       for (const [steer, comp, reach] of poses) {
         const p = [side * w, y, z];
@@ -85,9 +81,9 @@ test('all front suspension pickups follow the steering upright through lock', ()
           const t = Math.max(0, Math.min(x, 1)) * (a.channel === 'steer' ? steer : comp) ** (a.power ?? 1);
           for (let k = 0; k < 3; k++) p[k] += t * a.offset[k];
         }
-        const dx = side * w - x0, dz = z - PKG.sFront;
+        const dx = side * w - x0, dz = z - front;
         const x1 = x0 + Math.cos(steer) * dx - Math.sin(steer) * dz;
-        const z1 = PKG.sFront + Math.sin(steer) * dx + Math.cos(steer) * dz;
+        const z1 = front + Math.sin(steer) * dx + Math.cos(steer) * dz;
         assert.ok(Math.hypot(p[0] - x1, p[2] - z1) < reach);
         close(p[1], y + comp);
       }

@@ -1,8 +1,8 @@
 // What is bolted on: the door mirrors, the wiper, aerials, the tow loops, the valves and the switches a marshal looks for.
 // Millimetres, [aft, right, up].
 import { ZONE as Z } from '../../carslot.js';
-import { lerp, linspace, vAdd, vCross, vNorm, vScale, vSub } from '../rb17/cad.js';
-import { circle, filleted, loft, mark, metres, pad, plate, radians, rounded, screw, stations, tube, turned } from '../rb17/cabinForms.js';
+import { lerp, linspace, vAdd, vCross, vNorm, vScale, vSub } from './cad.js';
+import { circle, filleted, loft, mark, metres, pad, plate, radians, rounded, screw, stations, tube, turned } from './cabinForms.js';
 import { CANOPY, DOORS, TAIL } from './form.js';
 import { place } from './cuts.js';
 import { bodyFrame } from './body.js';

@@ -1,8 +1,8 @@
 // The Arête's aerodynamic parts: splitter, floor, diffuser, dive planes, skirts and rear wing. Their measures in AERO were set in the wind
 // tunnel (tools/arete/tunnel; docs/ARETE.md has the runs). Metres, [s, w, h].
 import { ZONE } from '../../carslot.js';
-import { clamp, lerp, linspace, pchipPts, sstep, vAdd, vCross, vNorm, vScale, vSub } from '../rb17/cad.js';
-import { loft, plate } from '../rb17/cabinForms.js';
+import { clamp, lerp, linspace, pchipPts, sstep, vAdd, vCross, vNorm, vScale, vSub } from './cad.js';
+import { loft, plate } from './cabinForms.js';
 import { DOORS, FASCIA, TAIL } from './form.js';
 import { along, curve, drawPanels, panel, straight } from './cuts.js';
 

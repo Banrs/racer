@@ -10,12 +10,6 @@ const radians = degrees => degrees * Math.PI / 180;
 
 const circle = (x, y, r, n) => Array.from({ length: n }, (_, i) => [x + r * Math.cos(i * TAU / n), y + r * Math.sin(i * TAU / n)]);
 
-// Part of a circle, in `n` steps between two angles in degrees.
-const arc = (x, y, r, from, to, n) => Array.from({ length: n + 1 }, (_, i) => {
-  const a = radians(from + (to - from) * i / n);
-  return [x + r * Math.cos(a), y + r * Math.sin(a)];
-});
-
 // A rectangle with round corners. It has the same number of points at every size and radius, so that rings of it join up.
 function rounded(x, y, w, h, radius, steps = 4) {
   const r = Math.min(radius, .49 * w, .49 * h);
@@ -43,15 +37,6 @@ function filleted(corners, error = .12) {
     const steps = Math.max(1, Math.ceil(Math.abs(turn) / (2 * Math.acos(1 - Math.min(.5, error / r)))));
     return Array.from({ length: steps + 1 }, (_, k) => [cx + r * Math.cos(from + turn * k / steps), cy + r * Math.sin(from + turn * k / steps)]);
   });
-}
-
-// The corner b between a and c, rounded over from `reach` before it to `reach` behind: always four points.
-function rolled(a, b, c, reach) {
-  const [p, q] = [a, c].map(end => {
-    const x = end[0] - b[0], y = end[1] - b[1], k = Math.min(reach / Math.hypot(x, y), .45);
-    return [b[0] + k * x, b[1] + k * y];
-  });
-  return [0, 1 / 3, 2 / 3, 1].map(t => b.map((mid, k) => (1 - t) ** 2 * p[k] + 2 * t * (1 - t) * mid + t * t * q[k]));
 }
 
 // A closed outline moved inwards along its own normals.
@@ -142,25 +127,6 @@ function sheet(mesh, rows, zone, ao = .8, way = 1) {
   for (let j = 1; j < ids.length; j++) for (let i = 1; i < ids[j].length; i++) mesh.quad(ids[j - 1][i - 1], ids[j - 1][i], ids[j][i], ids[j][i - 1]);
 }
 
-// A small flat face with four corners.
-const flat = (mesh, corners, normal, zone, ao = 1) => mesh.quad(...corners.map(p => mesh.v(metres(p), normal, zone, ao)));
-
-// A straight bar of one section between two placements [x, y] => [aft, right, up]. Its faces are flat and its edges crisp;
-// only where the outline turns by less than 40 degrees do two faces share a normal, so rounded corners stay round.
-function bar(mesh, section, from, to, zone, ao = .85) {
-  const a = section.map(from), b = section.map(to), n = section.length, middle = mean(a), axis = vNorm(vSub(mean(b), middle));
-  const raw = a.map((p, i) => vCross(vSub(a[(i + 1) % n], p), axis));
-  const out = Math.sign(raw.reduce((sum, v, i) => sum + vDot(v, vSub(a[i], middle)), 0)), faces = raw.map(v => vNorm(vScale(v, out)));
-  faces.forEach((face, i) => {
-    const j = (i + 1) % n, join = other => vDot(face, other) > .77 ? vAdd(face, other) : face;
-    const [u, v] = [join(faces[(i + n - 1) % n]), join(faces[j])];
-    mesh.quad(mesh.v(metres(a[i]), u, zone, ao), mesh.v(metres(a[j]), v, zone, ao), mesh.v(metres(b[j]), v, zone, ao), mesh.v(metres(b[i]), u, zone, ao));
-  });
-  const turn = vDot(ringArea(a), axis) > 0 ? 1 : -1;
-  closeEnd(mesh, a, -turn, zone, ao);
-  closeEnd(mesh, b, turn, zone, ao);
-}
-
 // ---- Parts ------------------------------------------------------------------------------------------------------------
 
 // A block in any local plane, its front edge rolled over by `bevel`. What stands on something else has no back: ask for
@@ -217,34 +183,4 @@ function screw(mesh, frame, x, y, z, radius) {
   mark(mesh, frame, Z.TRIM, circle(x, y, .42 * radius, 6), z + radius + .15);
 }
 
-// A dark counterbore in a flat face, with the head of its screw deep inside.
-function recess(mesh, frame, x, y, z, radius) {
-  mark(mesh, frame, Z.TRIM, circle(x, y, radius, 16), z + .15, .12);
-  mark(mesh, frame, Z.METAL, circle(x, y, .5 * radius, 8), z + .3, .3);
-}
-
-// The characters of the legends, each a few lines on a grid two wide and four high: x, y, x, y …
-const LINES = {
-  A: [[0, 0, 1, 4, 2, 0], [.4, 1.5, 1.6, 1.5]], B: [[0, 0, 0, 4, 1.7, 3.6, 1.7, 2.4], [0, 2.1, 1.7, 2.4], [1.7, 2.1, 2, .6, 0, 0]],
-  D: [[0, 0, 0, 4, 1.4, 3.7, 2, 2, 1.4, .3, 0, 0]], E: [[2, 0, 0, 0, 0, 4, 2, 4], [0, 2, 1.6, 2]], F: [[0, 0, 0, 4, 2, 4], [0, 2, 1.6, 2]],
-  G: [[2, 3.4, 1, 4, 0, 3, 0, 1, 1, 0, 2, .6, 2, 1.8, 1.1, 1.8]], I: [[1, 0, 1, 4]], L: [[0, 4, 0, 0, 2, 0]], M: [[0, 0, 0, 4, 1, 2, 2, 4, 2, 0]],
-  N: [[0, 0, 0, 4, 2, 0, 2, 4]], P: [[0, 0, 0, 4, 1.8, 3.8, 1.8, 2, 0, 1.8]], R: [[0, 0, 0, 4, 1.8, 3.8, 1.8, 2.1, 0, 1.9], [.9, 1.9, 2, 0]],
-  T: [[1, 0, 1, 4], [0, 4, 2, 4]], W: [[0, 4, .5, 0, 1, 2.6, 1.5, 0, 2, 4]],
-  '+': [[1, .8, 1, 3.2], [-.2, 2, 2.2, 2]], '-': [[-.2, 2, 2.2, 2]], '<': [[2, 3.6, 0, 2, 2, .4]], '>': [[0, 3.6, 2, 2, 0, .4]],
-};
-
-// Engraved text: flat strokes facing +z of the frame, `height` tall and centred on (x, y).
-function legend(mesh, frame, zone, text, x, y, z, height, weight = .14) {
-  const unit = height / 4, half = weight * height / 2, pitch = 2.9 * unit, left = x - (text.length * pitch - .9 * unit) / 2, normal = outward(frame);
-  [...text].forEach((letter, k) => {
-    const place = (u, v) => [left + k * pitch + u * unit, y + (v - 2) * unit];
-    for (const line of LINES[letter]) for (let i = 0; i + 3 < line.length; i += 2) {
-      const a = place(line[i], line[i + 1]), b = place(line[i + 2], line[i + 3]), l = Math.hypot(b[0] - a[0], b[1] - a[1]);
-      const dx = (b[0] - a[0]) / l * half, dy = (b[1] - a[1]) / l * half;      // half a stroke's width, along it
-      flat(mesh, [[a[0] - dx + dy, a[1] - dy - dx], [b[0] + dx + dy, b[1] + dy - dx], [b[0] + dx - dy, b[1] + dy + dx], [a[0] - dx - dy, a[1] - dy + dx]]
-        .map(([u, v]) => frame(u, v, z)), normal, zone);
-    }
-  });
-}
-
-export { metres, radians, circle, arc, rounded, filleted, rolled, inset, neighbours, beside, stations, loft, sheet, flat, bar, pad, plate, turned, tube, mark, screw, recess, legend };
+export { metres, radians, circle, rounded, filleted, neighbours, beside, stations, loft, sheet, pad, plate, turned, tube, mark, screw };

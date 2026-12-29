@@ -1,6 +1,6 @@
 # Alpenglow Arête GT3
 
-The Arête is the game's own GT3 car: the entry of the fictional Alpenglow Works. It copies no real car. Like the RB17 it is made by code when the game starts, from the modules in [src/world/cars/arete/](../src/world/cars/arete/). Its weight, power and aerodynamics are worked out from the design, and it runs without a balance of performance, as the 296 GT3 in the game does.
+The Arête is the game's own GT3 car: the entry of the fictional Alpenglow Works. It copies no real car. It is made by code when the game is built, from the modules in [src/world/cars/arete/](../src/world/cars/arete/). Its weight, power and aerodynamics are worked out from the design, and it runs without a balance of performance, as the 296 GT3 in the game does.
 
 ## The design
 

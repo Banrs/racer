@@ -1,8 +1,8 @@
-// Cut lines drawn in a view of the car (from above, the side or the front) and laid on a sheet. The result is what the panel tools of the
-// RB17 (panels.js, edges.js) cut and roll: loops of named edges, each with its curve on the sheet.
-import { CubicSpline1D, chordLengths, clamp, linspace, vAdd, vNorm, vScale } from '../rb17/cad.js';
-import { cutPanels, emitSkin } from '../rb17/panels.js';
-import { rollEdges } from '../rb17/edges.js';
+// Cut lines drawn in a view of the car (from above, the side or the front) and laid on a sheet. The result is what the panel tools
+// (panels.js, edges.js) cut and roll: loops of named edges, each with its curve on the sheet.
+import { CubicSpline1D, chordLengths, clamp, linspace, vAdd, vNorm, vScale } from './cad.js';
+import { cutPanels, emitSkin } from './panels.js';
+import { rollEdges } from './edges.js';
 
 const VIEWS = {
   plan: { axes: [0, 1], shows: n => n[2] > .08 },
@@ -104,7 +104,7 @@ function close(edges) {
 
 // A panel: a sheet and its faces, each an outline followed by its holes, each a list of edges.
 function panel(surface, faces) {
-  return { surface, faces: faces.map(face => face.map(loop => close(loop.map(edge => edge(surface))).map(edge => edgeCurve(surface, edge)))), doorFaces: [] };
+  return { surface, faces: faces.map(face => face.map(loop => close(loop.map(edge => edge(surface))).map(edge => edgeCurve(surface, edge)))) };
 }
 
 // Cuts all panels at once, so that joints between them close, and draws them on both sides of the car.

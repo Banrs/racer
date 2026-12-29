@@ -132,7 +132,7 @@ test('page embeds every asset once and prepares the embedded race server', async
   const built = fullBuild();
   assert.deepEqual(built.assets.map((a) => a.name), readdirSync(new URL('../src/assets/', import.meta.url)).sort());
   // The generators of what tools/bake.mjs bakes stay out of it.
-  assert.doesNotMatch(built.blocks.map((b) => b.body).join(''), /^\/\* ==== world\/(cars\/(rb17|arete)[./]|people\/(figure|gear|helmet|form)\.)/m);
+  assert.doesNotMatch(built.blocks.map((b) => b.body).join(''), /^\/\* ==== world\/(cars\/arete[./]|people\/(figure|gear|helmet|form)\.)/m);
   // Run the server block as Multiplayer › Host a race does, up to (not including) starting the server.
   const dir = mkdtempSync(path.join(tmpdir(), 'alpenglow-host-'));
   try {

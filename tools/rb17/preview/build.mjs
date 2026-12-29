@@ -12,12 +12,12 @@
 // predicted differences split into byte planes, which gzip handles well; template.html holds the decoder.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { registerHooks } from 'node:module';
 import os from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { gzipSync } from 'node:zlib';
+import { joined, readRB17, readSections } from '../model.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..', '..', '..');
@@ -25,40 +25,6 @@ const REVIEW = join(ROOT, 'research_notes', 'rb17-review');
 const FLOOR = { s0: -4.4, w0: -3.0, ds: 0.0125, ns: 704, nw: 480 };   // occlusion map of the ground, car frame
 
 // ---------------------------------------------------------------------------------------------- the car
-// Every vertex takes the name of the function that made it, so the page can say what was clicked. The generator
-// does not need those names itself: they are added to its source as it loads.
-const SECTIONS = ['body', 'forebody', 'greenhouse', 'wheels', 'suspension', 'cockpit', 'sidepod', 'rear'];
-const HELPERS = new Set(['emitBox', 'emitPolarRings', 'addSeam', 'addStud', 'addLever', 'addAperture', 'addLaminatedPane', 'emitSkin']);
-const PLAIN = new Set(['tub', 'dash', 'switchPanel', 'centre', 'overhead', 'footwell', 'sidePad', 'bayGuide', 'bayFasteners', 'vanes', 'winglet']);
-const words = (name) => { const t = name.replace(/^(add|emit)(?=[A-Z])/, '').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase(); return t[0].toUpperCase() + t.slice(1); };
-
-function nameParts() {
-  registerHooks({
-    load(url, context, next) {
-      const r = next(url, context);
-      if (!url.includes('/cars/rb17/')) return r;
-      let code = String(r.source);
-      if (url.endsWith('/cad.js')) {
-        code = code.replace('this.curPart = 0;', 'this.curPart = 0; this.labels = [[0, "Body"]]; this.label = "Body";')
-          .replace('  mirrored(draw) {', `  named(name) { const was = this.label; this.label = name; this.labels.push([this.vertexCount, name]); return was; }
-  mirrored(draw) {`)
-          .replace('const offset = vEnd - vStart;', `const offset = vEnd - vStart, from = this.labels.findLast(([i]) => i <= vStart)[1];
-    for (const [i, name] of [[vStart, from], ...this.labels.filter(([i]) => i > vStart && i < vEnd)]) this.labels.push([i + offset, name]);`)
-          .replace('const out = {\n      positions,', 'const out = {\n      labels: this.labels,\n      positions,');
-        if (code.split('labels').length < 8) throw new Error('cad.js has changed: the part names no longer fit it');
-        return { ...r, source: code };
-      }
-      code = code.replace(/^function (\w+)\((mesh|body|bodyMesh)\b([^]*?)^\}/gm, (all, name, mesh) => {
-        if (HELPERS.has(name) || !(/^(add|emit)[A-Z]/.test(name) || PLAIN.has(name))) return all;
-        const open = all.indexOf('{\n'); if (open < 0) return all;
-        return `${all.slice(0, open)}{ const was_ = ${mesh}.named(${JSON.stringify(words(name))}); try {${all.slice(open + 1, -1)}} finally { ${mesh}.named(was_); } }`;
-      });
-      if (url.endsWith('/body.js')) code = code.replace("if (name === 'c_under') continue;", 'mesh.named(name); $&');
-      return { ...r, source: code };
-    },
-  });
-}
-
 // MODEL [x = w, y = h, z = s] -> car frame [s, w, h], with an optional rigid placement applied first.
 function toCar(src, place) {
   const out = new Float32Array(src.length);
@@ -73,38 +39,28 @@ function toCar(src, place) {
   return out;
 }
 
-async function buildCar() {
-  nameParts();
-  const at = (...p) => import(pathToFileURL(join(ROOT, 'src', 'world', 'cars', ...p)).href);
-  const { buildRB17Car } = await at('rb17.js'), { PKG } = await at('rb17', 'package.js');
-  const objects = [], rig = { frontRadius: PKG.tyreF.loadedH, lamps: null, wiper: null, articulations: [] };
-  const push = (name, kind, mesh, extra = {}, place = null) => {
-    if (!mesh?.indices.length) return;
-    const labels = [];
-    for (const [i, label] of mesh.labels.toSorted((a, b) => a[0] - b[0])) {
-      if (labels.at(-1)?.[0] === i) labels.pop();
-      if (labels.at(-1)?.[1] !== label) labels.push([i, label]);
-    }
-    objects.push({
-      name, kind, vertices: mesh.zones.length, triangles: mesh.indices.length / 3, labels, ...extra,
-      P: toCar(mesh.positions, place), N: toCar(mesh.normals, place && { turn: place.turn, offset: [0, 0, 0] }),
-      I: mesh.indices, Z: mesh.zones, tags: !place && mesh.parts?.some(Boolean) ? mesh.parts : null,
-      AO: new Uint8Array(mesh.zones.length).fill(255),
-    });
-  };
-  for (const name of SECTIONS) {
-    const car = await buildRB17Car({ sections: [name] });
-    push(name, 'body', car.body);
-    if (name === 'forebody') push('lamp_covers', 'optics', car.lampCovers);
-    if (name === 'greenhouse') { push('canopy_glazing', 'glazing', car.glazing); rig.wiper = car.wiper; }
-    if (name === 'cockpit') { rig.articulations = car.articulations; rig.lamps = car.anchors.headlights; }   // the only one that knows the steering column
-    if (name !== 'wheels') continue;
-    for (const [corner, mesh, side, half, tyre, s] of [
-      ['FR', car.wheel, 1, PKG.halfTrackF, PKG.tyreF, PKG.sFront], ['FL', car.wheel, -1, PKG.halfTrackF, PKG.tyreF, PKG.sFront],
-      ['RR', car.wheelRear, 1, PKG.halfTrackR, PKG.tyreR, PKG.sRear], ['RL', car.wheelRear, -1, PKG.halfTrackR, PKG.tyreR, PKG.sRear],
-    ]) push(`wheel_${corner}`, 'wheel', mesh, { hub: [side * half, tyre.loadedH, s], camber: tyre.camber }, { turn: side < 0, offset: [side * half, tyre.loadedH, s] });
+function buildCar() {
+  const car = readRB17(), { dims } = car, objects = [];
+  const push = (name, kind, mesh, labels, extra = {}, place = null) => objects.push({
+    name, kind, vertices: mesh.zones.length, triangles: mesh.indices.length / 3, labels, ...extra,
+    P: toCar(mesh.positions, place), N: toCar(mesh.normals, place && { turn: place.turn, offset: [0, 0, 0] }),
+    I: mesh.indices, Z: mesh.zones, tags: !place && mesh.parts.some(Boolean) ? mesh.parts : null,
+    AO: new Uint8Array(mesh.zones.length).fill(255),
+  });
+  // Every vertex takes the name of its group, so the page can say what was clicked.
+  for (const [name, groups] of Object.entries(readSections())) {
+    const first = {}, mesh = joined(groups, first);
+    push(name, 'body', mesh, Object.entries(first).map(([label, at]) => [at, label]));
   }
-  return { objects, rig };
+  push('lamp_covers', 'optics', car.lampCovers, [[0, 'lamp covers']]);
+  push('canopy_glazing', 'glazing', car.glazing, [[0, 'glass']]);
+  for (const [axle, wheel, track, height, camber, s] of [['F', car.wheel, dims.trackF, dims.wheelRadius, dims.camberF, -dims.wheelbase / 2], ['R', car.wheelRear, dims.trackR, dims.wheelRadiusR, dims.camberR, dims.wheelbase / 2]]) {
+    for (const side of [1, -1]) {
+      const hub = [side * track / 2, height, s];
+      push(`wheel_${axle}${side > 0 ? 'R' : 'L'}`, 'wheel', wheel, [[0, 'wheel']], { hub, camber }, { turn: side < 0, offset: hub });
+    }
+  }
+  return { objects, rig: { frontRadius: dims.wheelRadius, lamps: car.anchors.headlights, wiper: car.wiper, articulations: car.articulations } };
 }
 
 // ---------------------------------------------------------------------------------------------- occlusion baking
@@ -299,7 +255,7 @@ function git(...a) { try { return execFileSync('git', a, { cwd: ROOT, encoding: 
 async function main() {
   const argv = process.argv.slice(2), flag = (f) => argv.includes(f), value = (f, d) => (flag(f) ? argv[argv.indexOf(f) + 1] : d);
   const outFile = resolve(value('--out', join(REVIEW, 'rb17-review.html'))), photoDir = resolve(value('--photos', join(REVIEW, 'photos')));
-  const { objects, rig } = await buildCar();
+  const { objects, rig } = buildCar();
   for (const o of objects) for (let i = 0; i < o.P.length; i++) if (!Number.isFinite(o.P[i]) || !Number.isFinite(o.N[i])) throw new Error(`${o.name}: vertex ${i / 3 | 0} is not finite`);
 
   let floorAO = new Uint8Array(FLOOR.ns * FLOOR.nw).fill(255);
@@ -333,7 +289,7 @@ async function main() {
   const info = {
     rig, origin: lo, step, size: off, triangles, vertices: objects.reduce((a, o) => a + o.vertices, 0), objects: meta, floor: { ...FLOOR, at: floorAt },
     photos: photos.map((c) => ({ ...c, thumb: data(`${c.id}.thumb.webp`) })),
-    built: new Date().toISOString().slice(0, 16) + 'Z', rev: git('rev-parse', '--short', 'HEAD') + (git('status', '--porcelain', '--', 'src/world/cars') ? '+' : ''),
+    built: new Date().toISOString().slice(0, 16) + 'Z', rev: git('rev-parse', '--short', 'HEAD') + (git('status', '--porcelain', '--', 'tools/cars') ? '+' : ''),
   };
   const three = join(ROOT, 'node_modules', 'three'), text = (...p) => readFileSync(join(...p), 'utf8');
   const lib = [text(three, 'build', 'three.core.min.js'), text(three, 'build', 'three.module.min.js'), text(three, 'examples', 'jsm', 'controls', 'OrbitControls.js')];

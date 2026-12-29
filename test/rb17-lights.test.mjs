@@ -1,24 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isDeepStrictEqual } from 'node:util';
 import { makeCarParams } from '../src/sim/params.js';
 import { Weather } from '../src/sim/weather.js';
 import { Car, makeRenderState } from '../src/sim/vehicle.js';
-import { buildRB17Car } from '../src/world/cars/rb17.js';
 import { ZONE } from '../src/world/carslot.js';
 import { buildCarLods } from '../tools/bake/lods.mjs';
+import { readRB17 } from '../tools/rb17/model.mjs';
 
-test('rebuilding the forebody preserves the headlamp housings and lenses', () => {
-  const first = buildRB17Car({ sections: ['forebody'] });
-  const next = buildRB17Car({ sections: ['forebody'] });
-  for (const key of ['body', 'lampCovers']) {
-    assert.ok(first[key]?.positions.length && isDeepStrictEqual(first[key], next[key]), key);
-  }
-});
+const model = readRB17();
 
 test('RB17 keeps the two light guides separate from the outer LED cores at all distances', () => {
-  const { body } = buildRB17Car({ sections: ['forebody'] });
-  for (const { positions, indices, zones } of buildCarLods(body)) {
+  for (const { positions, indices, zones } of buildCarLods(model.body)) {
     for (const side of [-1, 1]) {
       let inside = Infinity, outside = 0, nearestCore = Infinity;
       for (const v of indices) {
@@ -34,19 +26,18 @@ test('RB17 keeps the two light guides separate from the outer LED cores at all d
 });
 
 test('RB17 rear safety light has its own lens and follows track conditions', () => {
-  const model = buildRB17Car({ sections: ['rear'] });
   const { positions, zones, parts } = model.body;
   const stations = new Set();
   let nearestLens = Infinity, loopTop = -Infinity, lensBottom = Infinity;
   for (let i = 0; i < zones.length; i++) {
-    const x = positions[3 * i], y = positions[3 * i + 1];
+    const [x, y, z] = positions.subarray(3 * i, 3 * i + 3);
+    if (z < 2) continue;                               // (the cabin has red straps too)
     if (zones[i] === ZONE.TAILLIGHT) {
       assert.ok(Math.abs(x) > .6);
       stations.add(Math.sign(x));
     }
     if (zones[i] === ZONE.TOWSTRAP) loopTop = Math.max(loopTop, y);
     if (zones[i] === ZONE.RAINLIGHT) {
-      const z = positions[3 * i + 2];
       const anchor = model.anchors.rainLight;
       nearestLens = Math.min(nearestLens, Math.hypot(x - anchor[0], y - anchor[1], z - anchor[2]));
       lensBottom = Math.min(lensBottom, y);

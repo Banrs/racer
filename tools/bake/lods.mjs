@@ -211,6 +211,15 @@ function buildCarLods(mesh, mid = 45000, far = 12000) {
   return [mesh, medium, mesh.indices.length <= far * 3 * 1.33 ? mesh : simplifyCarMesh(medium, far)];
 }
 
+// The same levels made by meshoptimizer, which weighs how far each collapse moves the surface and its normals: the paint of a finished model
+// stays closed over what lies under it.
+async function simplifiedLods(mesh, mid = 45000, far = 12000) {
+  const { MeshoptSimplifier } = await import('meshoptimizer');       // (nothing but a bake needs it)
+  await MeshoptSimplifier.ready;
+  const down = (target) => ({ ...mesh, indices: MeshoptSimplifier.simplifyWithAttributes(mesh.indices, mesh.positions, 3, mesh.normals, 3, [.05, .05, .05], null, target * 3, 1, ['Prune'])[0] });
+  return [mesh, down(mid), down(far)];
+}
+
 // The level a dense body is drawn at in the pack (render/carlod.js PACK_LOD). Unlike the medium and distant ones it never
 // unlocks boundaries, drops faces to hit a budget, or simplifies lamps. `to`: the vertex each vertex has slid onto.
 function packLevel(mesh) {
@@ -225,4 +234,4 @@ function packLevel(mesh) {
   return { indices, to };
 }
 
-export { simplifyCarMesh, buildCarLods, packLevel };
+export { simplifyCarMesh, buildCarLods, simplifiedLods, packLevel };

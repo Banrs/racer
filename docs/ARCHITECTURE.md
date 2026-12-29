@@ -218,11 +218,12 @@ The server holds one room. Each machine simulates the car it drives; the server 
 
 ## 7. Cars and people
 
-**Models.** The Ferrari SF-26, 499P and 296 GT3 are scans (of the 296 the shape only, its paint is `LIVERIES` in `carlivery.js`), the RB17 and the Arête GT3
-are drawn by code; all are baked. The comment at the top of `carslot.js` is the contract. Each vertex carries a material zone (`ZONE`) and
+**Models.** The Ferrari SF-26, 499P and 296 GT3 are scans (of the 296 the shape only, its paint is `LIVERIES` in `carlivery.js`), the RB17 is a model
+made for the game and the Arête GT3 is drawn by code; all are baked. The comment at the top of `carslot.js` is the contract. Each vertex carries a material zone (`ZONE`) and
 a rig part. `Cars` generates one shader module per model, because each rig has its own vertex code.
 
-**Detail.** The bake (`tools/bake/lods.mjs`) makes a medium mesh of 45,000 triangles and a far one of 12,000. Bodies over 500,000
+**Detail.** The bake (`tools/bake/lods.mjs`) makes a medium mesh of 45,000 triangles and a far one of 12,000, the RB17's with
+meshoptimizer, a development dependency. Bodies over 500,000
 triangles also get a pack mesh. `carlod.js` picks among them, and changes cross-fade by dither. `coverage.js` drops triangles
 of dense meshes that touch no pixel centre; it needs
 `indirect-first-instance`. Mirrors and lamp depth maps choose detail by their own picture size.
@@ -243,9 +244,8 @@ generator's, so nothing after the bake may count on it: moving parts, belts and 
 meshes come their levels, the plan of the traced-ray tree (`bvh.js`: only where each node is cut, the tree is built by it at load),
 the shade on the road, and the cabin and wiper read off the glass (`tools/bake/cabin.mjs`).
 
-**The RB17** is drawn by code. Parts are authored in
-`[s, w, h]` (aft, right, up). Vertex and triangle order matter to its regression hash and to code that reads a mesh
-back. [RB17.md](RB17.md) has the module map. So is the **Arête GT3**; [ARETE.md](ARETE.md) has its design, its
+**The RB17** is a finished model in `tools/cars/redbull_rb17.bin`; [RB17.md](RB17.md) says what is in it and how to change it in
+Blender. The **Arête GT3** is drawn by code, its parts in `[s, w, h]` (aft, right, up); [ARETE.md](ARETE.md) has its design, its
 modules and where its physics values come from.
 
 **Drivers.** `figure.js` builds one skinned mesh in the rest pose, for the bake: a stored body for the hands and the joints, the overall
@@ -447,10 +447,8 @@ The hash is the commit that introduced or last explained the rule (`git show <ha
 | Different eye offsets per class | Each fits its cabin; not drift | `1fa3dab` |
 | `ARRIVAL`, `strideLength` in a people file, used by the race | One rule, so feet do not slide | `1fa3dab` |
 | No culling on car bodies | Thin wings and cabins are seen from both sides | |
-| RB17: two tessellators, `emitSurface` and `surfaceMesh` | Merging them changes the shape | `e25a2dd` |
-| RB17: no welding, split normals | They are authored | `0a8e296` |
-| RB17: `CarMesh.uv`, never output | Parts read it back while building | `e25a2dd` |
-| RB17: several loft and difference helpers that look alike | They differ in vertex order or last bits; merging was tried and moves normals | `e25a2dd` |
+| RB17 and Arête: no welding, split normals | They are authored | `0a8e296` |
+| Arête: several loft helpers that look alike | They differ in vertex order or last bits; merging was tried and moves normals | `e25a2dd` |
 | RB17: the driver's seat has belts, and so has the figure | The car's lie on the empty seat and go when the driver sits down (`cabinMotion.js`) | |
 | Two shapes of the overall, not one bent by the bones | Cloth cut to stand cannot sit without tearing or ballooning | |
 | **Simulation, network, UI** | | |
@@ -487,7 +485,6 @@ The hash is the commit that introduced or last explained the rule (`git show <ha
 - Surveyed ground steps where it meets the generated land, by up to 122 m, at least 592 m from the track where measured.
 - Forest edges on surveyed circuits show the mask's stair steps from about 300 m up.
 - Three trees at Spa stand among the parts of a footbridge.
-- At about 30 m the RB17's paint shows dark specks of carbon (3.6 % of its paint pixels in the medium mesh).
 - The drawn blade and the glass water take the wiper's period from rain values about 5 % apart.
 - The terrain casts no shadow into the cascades; far mountains shade through the horizon map.
 - Rain buffers are sized for the tier's worst case and stay allocated after the rain.

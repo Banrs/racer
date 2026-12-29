@@ -1,9 +1,9 @@
 // The driver's place: the seat with its head restraint, the harness, the pedals and the wheel. The driver sits as in the RB17 (whose pose
 // people/seat.js knows), moved as a whole by STATION: this file draws in the RB17's millimetres [aft, right, up] and `here` puts it in its place.
 import { ZONE as Z } from '../../carslot.js';
-import { CarMesh, clamp, lerp, linspace, pchipPts } from '../rb17/cad.js';
-import { DRIVER, addSeat } from '../rb17/seats.js';
-import { circle, filleted, loft, mark, metres, neighbours, pad, plate, radians, rounded, screw, sheet, stations, tube, turned } from '../rb17/cabinForms.js';
+import { CarMesh, clamp, lerp, linspace, pchipPts } from './cad.js';
+import { DRIVER, addSeat } from './seats.js';
+import { circle, filleted, loft, mark, metres, neighbours, pad, plate, radians, rounded, screw, sheet, stations, tube, turned } from './cabinForms.js';
 import { PART } from './parts.js';
 
 const SEAT_W = -360, STATION = [100, SEAT_W - DRIVER, 80];                // mm: aft, right, up

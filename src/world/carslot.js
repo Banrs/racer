@@ -1,7 +1,7 @@
 // CAR SLOT — where the real car model plugs in.
 //
-// Each car is drawn from a CarModel (world/carassets.js loads them all). The models come from the files that
-// tools/import_car.py makes of a scan, or from a generator in world/cars/, and tools/bake.mjs adds what the renderer needs.
+// Each car is drawn from a CarModel (world/carassets.js loads them all). The models come from the files in tools/cars/, scans
+// and the finished model of the RB17, or from the generator world/cars/arete.js, and tools/bake.mjs adds what the renderer needs.
 //
 // CarModel — lengths in metres, MODEL frame: origin at the midpoint of the wheelbase, on the ground at static ride
 // height; +X right, +Y up, -Z forward (the same frame the physics uses, see src/sim/params.js):

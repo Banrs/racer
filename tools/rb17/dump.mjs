@@ -1,26 +1,16 @@
 #!/usr/bin/env node
-// Dumps the procedural RB17 as raw buffers for external QA rendering.
+// Writes the RB17's model as raw buffers, for checks outside of node.
 //
-//   node tools/rb17/dump.mjs [--out tools/rb17/out/dump] [--sections forebody,greenhouse,...]
+//   node tools/rb17/dump.mjs [--out tools/rb17/out/dump]
 //
 // One object per body section plus the four placed wheels. Positions and normals are written in the car frame
 // [s, w, h] (s aft from the wheelbase midpoint, w right, h up), which is also the vehicle space of the calibrated
 // photo cameras (X aft, Y right, Z up).
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { join, resolve } from 'node:path';
+import { joined, readRB17, readSections } from './model.mjs';
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const SECTIONS = ['body', 'forebody', 'greenhouse', 'wheels', 'suspension', 'cockpit', 'sidepod', 'rear'];
-
-function args() {
-  const a = process.argv.slice(2), out = { out: join(ROOT, 'tools', 'rb17', 'out', 'dump'), sections: null };
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] === '--out') out.out = resolve(a[++i]);
-    else if (a[i] === '--sections') out.sections = a[++i].split(',');
-  }
-  return out;
-}
+const at = process.argv.indexOf('--out'), out = resolve(at > 0 ? process.argv[at + 1] : join(import.meta.dirname, 'out', 'dump'));
 
 // MODEL [x = w, y = h, z = s] -> car frame [s, w, h], with an optional rigid placement applied first.
 function toCar(src, place) {
@@ -36,17 +26,12 @@ function toCar(src, place) {
   return out;
 }
 
-const { buildRB17Car } = await import(pathToFileURL(join(ROOT, 'src', 'world', 'cars', 'rb17.js')).href);
-const { PKG } = await import(pathToFileURL(join(ROOT, 'src', 'world', 'cars', 'rb17', 'package.js')).href);
-const opt = args();
-mkdirSync(opt.out, { recursive: true });
+mkdirSync(out, { recursive: true });
 
 const chunks = [], objects = [];
 let offset = 0;
 function push(name, kind, mesh, place = null) {
-  if (!mesh.indices.length) return;
   const vertices = mesh.zones.length;
-  const parts = mesh.parts ?? new Uint8Array(vertices);
   const rec = { name, kind, vertices, triangles: mesh.indices.length / 3, ...(place ? { place } : {}) };
   const add = (key, typed) => {
     const bytes = Buffer.from(typed.buffer, typed.byteOffset, typed.byteLength);
@@ -59,34 +44,23 @@ function push(name, kind, mesh, place = null) {
   add('positions', toCar(mesh.positions, place));
   add('normals', toCar(mesh.normals, place ? { turn: place.turn, offset: [0, 0, 0] } : null));
   add('indices', mesh.indices);
-  add('ao', mesh.ao ?? new Float32Array(vertices).fill(1));
+  add('ao', mesh.ao);
   add('zones', mesh.zones);
-  add('parts', parts);
+  add('parts', mesh.parts);
   objects.push(rec);
 }
 
-const known = new Set((opt.sections ?? SECTIONS));
-let wheels = null, rearWingRig;
-for (const name of SECTIONS) {
-  if (!known.has(name)) continue;
-  let car;
-  try { car = await buildRB17Car({ sections: [name] }); } catch (err) { console.error(`section ${name}: ${err.message}`); process.exit(1); }
-  push(name, 'body', car.body);
-  if (name === 'forebody' && car.lampCovers) push('lamp_covers', 'optics', car.lampCovers);
-  if (name === 'greenhouse' && car.glazing) push('canopy_glazing', 'glazing', car.glazing);
-  if (name === 'wheels') wheels = car;
-  if (name === 'rear') rearWingRig = car.articulations.filter(a => a.channel === 'rearWing' || a.channel === 'airBrake');
-}
-if (wheels) {
-  const place = (side, halfTrack, h, s) => ({ turn: side < 0, offset: [side * halfTrack, h, s] });
-  push('wheel_FR', 'wheel', wheels.wheel, place(1, PKG.halfTrackF, PKG.tyreF.radius, PKG.sFront));
-  push('wheel_FL', 'wheel', wheels.wheel, place(-1, PKG.halfTrackF, PKG.tyreF.radius, PKG.sFront));
-  push('wheel_RR', 'wheel', wheels.wheelRear, place(1, PKG.halfTrackR, PKG.tyreR.radius, PKG.sRear));
-  push('wheel_RL', 'wheel', wheels.wheelRear, place(-1, PKG.halfTrackR, PKG.tyreR.radius, PKG.sRear));
+const car = readRB17(), { dims } = car;
+for (const [name, groups] of Object.entries(readSections())) push(name, 'body', joined(groups));
+push('lamp_covers', 'optics', car.lampCovers);
+push('canopy_glazing', 'glazing', car.glazing);
+for (const [axle, wheel, track, height, s] of [['F', car.wheel, dims.trackF, dims.wheelRadius, -dims.wheelbase / 2], ['R', car.wheelRear, dims.trackR, dims.wheelRadiusR, dims.wheelbase / 2]]) {
+  for (const side of [1, -1]) push(`wheel_${axle}${side > 0 ? 'R' : 'L'}`, 'wheel', wheel, { turn: side < 0, offset: [side * track / 2, height, s] });
 }
 
-writeFileSync(join(opt.out, 'mesh.bin'), Buffer.concat(chunks));
-writeFileSync(join(opt.out, 'mesh.json'), JSON.stringify({ frame: 'car [s, w, h]', wheelbase: PKG.wheelbase, rearWingRig, objects }, null, 1));
+const rearWingRig = car.articulations.filter((a) => a.channel === 'rearWing' || a.channel === 'airBrake');
+writeFileSync(join(out, 'mesh.bin'), Buffer.concat(chunks));
+writeFileSync(join(out, 'mesh.json'), JSON.stringify({ frame: 'car [s, w, h]', wheelbase: dims.wheelbase, rearWingRig, objects }, null, 1));
 const total = objects.reduce((sum, o) => sum + o.triangles, 0);
-console.log(`${objects.length} objects, ${total.toLocaleString('en')} triangles -> ${opt.out}`);
+console.log(`${objects.length} objects, ${total.toLocaleString('en')} triangles -> ${out}`);
 for (const o of objects) console.log(`  ${o.name.padEnd(11)} ${String(o.triangles).padStart(7)} tris  ${String(o.vertices).padStart(7)} verts`);

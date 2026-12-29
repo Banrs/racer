@@ -1,6 +1,7 @@
 // Writes the meshes that src/core/mesh.js reads: which triangle follows which, and what is left of every number after the
 // guess. Nothing is lost here but by the grid the caller gives: the same triangles come back over the same vertices, in
 // another order.
+import { deflateRawSync } from 'node:zlib';
 import { BEFORE, BEHIND, BORDER, BOTH, COPY, KNOWN, NEW, SEED } from '../../src/core/mesh.js';
 
 const zig = (v) => ((v << 1) ^ (v >> 31)) >>> 0;
@@ -96,6 +97,7 @@ function walk(indices, vertices, zones, { images = () => [], number, runs = [ind
     }
     piece.end = order.length;
     pieces.push(piece);
+    if (!done[t]) t--;                                 // (the copy was of another piece that touches the triangle)
   }
   return { ops: Uint8Array.from(ops), known: varints(known), turns: varints([...turns, 0]), order, from, id };
 }
@@ -163,4 +165,10 @@ function writeSlid(indices, id, to) {
   return { head: { triangles: indices.length / 3, slides: slides.length }, streams: [slides] };
 }
 
-export { octahedral, writeWalk, writeMesh, writeLevel, writeSlid };
+// A file of such meshes: the length of the JSON that describes them, that, and the streams, deflated.
+function packed(head, streams) {
+  const json = Buffer.from(JSON.stringify(head));
+  return deflateRawSync(Buffer.concat([new Uint8Array(Uint32Array.of(json.length).buffer), json, ...streams]), { level: 9, memLevel: 9 });
+}
+
+export { octahedral, writeWalk, writeMesh, writeLevel, writeSlid, packed };

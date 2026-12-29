@@ -1,28 +1,6 @@
 // The painted panels: each a stiff bicubic net and the loops that cut it. Where two panels meet they share one row of stations.
 import { surfaceMesh, turn, vertex } from './surfaceMesh.js';
-import { BicubicSurface, CubicSpline1D, chordLengths, clamp, sstep5, vAdd, vDot, vLen, vNorm, vScale, vSub } from './cad.js';
-
-// ---- Reading a panel ----------------------------------------------------------------------------------------------------
-
-function openPanel({ u, v, net, faces, doorFaces = [] }) {
-  const ends = k => [0, 0, 0, 0, ...k, 1, 1, 1, 1];
-  const surface = new BicubicSurface({ ku: ends(u), kv: ends(v), points: Float64Array.from(net.flat(), x => x / 1000) });
-  const open = face => face.map(loop => loop.map(([name, ...uv]) => edgeCurve(surface, name, uv)));
-  return { surface, faces: faces.map(open), doorFaces: doorFaces.map(open) };
-}
-
-// The smooth curve through the points of one edge. at(x) gives a frame and the direction of travel, x metres from its start.
-function edgeCurve(surface, name, uv) {
-  const points = [];
-  for (let i = 0; i < uv.length; i += 2) points.push([uv[i], uv[i + 1]]);
-  const arc = chordLengths(points.map(q => surface.frame(...q).p));
-  const [u, v] = [0, 1].map(k => new CubicSpline1D(arc, points.map(q => q[k])));
-  const at = x => {
-    const a = u.eval(x), b = v.eval(x), { p, n, su, sv } = surface.frame(a, b);
-    return { u: a, v: b, p, n, t: vNorm(vAdd(vScale(su, u.deriv(x)), vScale(sv, v.deriv(x)))) };
-  };
-  return { name, surface, length: arc.at(-1), at };
-}
+import { chordLengths, clamp, sstep5, vAdd, vDot, vLen, vNorm, vScale, vSub } from './cad.js';
 
 // ---- Stations -------------------------------------------------------------------------------------------------------------
 
@@ -193,16 +171,15 @@ function weldJoints(edges, styles) {
   }
 }
 
-// Samples every loop once: for each panel { faces, doorFaces }, lists of { outer, holes }. A station is { u, v, p, n, t, tag, before, after }:
+// Samples every loop once: for each panel { faces }, a list of { outer, holes }. A station is { u, v, p, n, t, tag, before, after }:
 // a frame with the direction of travel, the name of the edge that starts there, and the directions in which the outline arrives and leaves.
 function cutPanels(panels, styles) {
-  placeStations(Object.values(panels).flatMap(({ faces, doorFaces }) => [...faces, ...doorFaces]), styles);
+  placeStations(Object.values(panels).flatMap(({ faces }) => faces), styles);
   const sample = face => {
     const [outer, ...holes] = face.map(chain);
     return { outer, holes };
   };
-  const cut = Object.fromEntries(Object.entries(panels).map(([name, { faces, doorFaces }]) =>
-    [name, { faces: faces.map(sample), doorFaces: doorFaces.map(sample) }]));
+  const cut = Object.fromEntries(Object.entries(panels).map(([name, { faces }]) => [name, { faces: faces.map(sample) }]));
   weldJoints(Object.values(panels).flatMap(({ faces }) => faces.flat(2)), styles);
   return cut;
 }
@@ -237,9 +214,9 @@ function emitSkin(mesh, surface, { outer, holes = [] }, { zone, ao = 1, flip = f
     const stations = loop.map(q => q.p ? vertex(q.u, q.v, q.p, q.n, q) : sample(...q));
     return (area(stations) > 0) === !i ? stations : reversed(stations);
   });
-  const id = q => q.id ??= mesh.v(q.p, q.n, zone, ao, q.u, q.v);
+  const id = q => q.id ??= mesh.v(q.p, q.n, zone, ao);
   surfaceMesh(loops, sample, (a, b, c) => mesh.tri(id(a), id(b), id(c)), { pitch, coarse });
   return loops.map(pts => ({ closed: true, pts }));
 }
 
-export { openPanel, cutPanels, stretches, emitSkin };
+export { cutPanels, stretches, emitSkin };

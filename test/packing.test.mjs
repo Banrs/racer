@@ -8,8 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { deflateRawSync } from 'node:zlib';
 import { randomBytes } from 'node:crypto';
-import { BuildError, build, buildDate, bytesText, checkHtml, packedBlocks, unpackHtml } from '../tools/build.mjs';
-import { textBytes } from '../src/core/binary.js';
+import { BuildError, build, buildDate, bytesText, textBytes, checkHtml, packedBlocks, unpackHtml } from '../tools/build.mjs';
 import { circuitById } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 
@@ -33,12 +32,17 @@ test('packed text round-trips any bytes and is printable ASCII without <', () =>
   for (let length = 0; length < 300; length++) {
     for (const bytes of [Buffer.alloc(length), Buffer.alloc(length, 0x3c), Buffer.alloc(length, 13), Buffer.alloc(length, 10), Buffer.alloc(length, 255), randomBytes(length)]) {
       const text = bytesText(bytes);
-      assert.ok(/^[!-~]*$/.test(text) && !text.includes('<'), `length ${length}: character outside the alphabet`);
-      assert.equal(text.length, Math.floor(length / 4) * 5 + (length % 4 && length % 4 + 1));
+      assert.ok(/^[!-~]*$/.test(text) && !/[<>&]/.test(text), `length ${length}: character outside the alphabet`);
+      assert.equal(text.length, Math.ceil(length * 16 / 13));
       assert.deepEqual(textBytes(text), new Uint8Array(bytes));
     }
   }
   for (const bad of ['ab\u0300cd', 'abc<d', 'a', 'abcdef', '~~~~~']) assert.throws(() => textBytes(bad), /Invalid packed text/, bad);
+  // A valid byte stream cannot have extra high bits set, or use one
+  // of the 89 pairs beyond the end of the 13-bit range.
+  for (const bad of ['~~', '!~', '!!!~', '!!~', '!!\u0100', '!!!<', '!!!!!&', '!!!!!>!!']) {
+    assert.throws(() => textBytes(bad), /Invalid packed text/, bad);
+  }
   // the file's packed blocks are printable ASCII: no line ending conversion or text filter can change them
   const html = readFileSync(new URL('../Alpenglow.html', import.meta.url), 'utf8');
   for (const m of html.matchAll(/<script type=text\/plain data-(?:ag|asset)=[^>]*>([^<]*)<\/script>/g)) assert.ok(/^[!-~]*$/.test(m[1]));
@@ -122,9 +126,21 @@ test('the build rejects module shapes it cannot transform', (t) => {
     assert.throws(() => build({ carassets: variant(`bad${i}.js`, text), singlePlayer: true, level: 1 }), (e) => e instanceof BuildError && error.test(e.message), String(error));
   }
   // An export alias becomes a property of the module's registry entry.
-  const aliased = source.replace('const CAR_CATALOG', 'const CATALOG').replaceAll(/\bCAR_CATALOG\b/g, 'CATALOG').replace('export { CATALOG,', 'export { CATALOG as CAR_CATALOG,');
+  const tricky = [
+    'const url = "https://example.org"; // outside',
+    'const raw = `// non-shader text`;',
+    'const shader = /* wgsl */`',
+    '  let value = 1; // inside',
+    '  let other = 2; // ${url}',
+    '`;',
+    'const pattern = /[//]/; // after regex',
+  ].join('\n');
+  const aliased = source.replace(exportLine, tricky + '\n' + exportLine).replace('const CAR_CATALOG', 'const CATALOG').replaceAll(/\bCAR_CATALOG\b/g, 'CATALOG').replace('export { CATALOG,', 'export { CATALOG as CAR_CATALOG,');
   const built = build({ carassets: variant('alias.js', aliased), singlePlayer: true, level: 1 });
-  const entry = built.blocks.map((b) => b.body).join('\n').split('/* ==== world/carassets.js ==== */')[1];
+  const entry = built.blocks.map((b) => b.body).join('\n').split('/* ==== world/carassets.js ==== */')[1].split('/* ==== ')[0];
+  assert.doesNotMatch(entry, /outside|inside|after regex/);
+  for (const s of ['https://example.org', '// non-shader text', '// ${url}', '/[//]/']) assert.ok(entry.includes(s));
+  assert.ok(built.blocks.some(b => b.body.includes('Copyright (C) 2026 Advanced Micro Devices')));
   assert.match(entry, /return \{ CAR_CATALOG: CATALOG, [\w, ]*loadCarModels \};/);
 });
 

@@ -2,6 +2,8 @@
 import { inflateRawSync } from 'node:zlib';
 import { readDeltaPlanes16, readMeshIndices } from './streams.mjs';
 import { ZONE } from '../../src/world/carslot.js';
+import { meshIslands } from './cabin.mjs';
+import { fitWings, gtBodywork, prototypeBodywork, lampRims } from './bodywork.mjs';
 import { partPanes } from '../../src/world/cars/glass.js';
 
 // The imported meshes carry their mirrors' reflective faces as chrome (ZONE.CHROME, as exported). The chrome triangles
@@ -136,6 +138,27 @@ function decodeGeometry(raw) {
   return result;
 }
 
+// The first GT3 import put EXT_Grid in the same material as the moulded trim.
+// One point on each intake, outlet and deck screen (mm), clear of the surrounding
+// trim by at least 8 mm. Recover whole pieces without changing any topology.
+function gtCooling(body) {
+  const { positions: p, zones: z } = body;
+  // The hot exhausts pass through two unpainted metal collars.
+  // Their rims end at 57.5 mm, with the tail panel at least 64 mm away.
+  for (let i = 0; i < z.length; i++) if (z[i] === ZONE.PAINT && Math.abs(p[3*i+2] - 2.086) < 0.015 &&
+    Math.hypot(Math.abs(p[3*i]) - 0.257, p[3*i+1] - 0.58) < 0.061) z[i] = ZONE.METAL;
+  if (z.includes(ZONE.GRILLE)) return;
+  const root = meshIslands(body), picked = new Set();
+  for (const [x, y, h] of [[-326,223,-2324], [-594,329,1832], [592,329,1833], [-296,538,2087], [333,518,2086],
+    [-618,484,-2009], [622,484,-2008], [-44,818,1091], [-418,299,-2254], [422,299,-2253]]) {
+    const v = z.findIndex((zone, i) => zone === ZONE.TRIM && Math.abs(p[3*i] * 1000 - x) < 1 &&
+      Math.abs(p[3*i+1] * 1000 - y) < 1 && Math.abs(p[3*i+2] * 1000 - h) < 1);
+    if (v < 0) throw new Error('Missing 296 GT3 cooling screen');
+    picked.add(root(v));
+  }
+  for (let i = 0; i < z.length; i++) if (picked.has(root(i))) z[i] = ZONE.GRILLE;
+}
+
 // The model of a definition (src/world/cars/ferrari_*.js) and its file: two uint32 lengths, the deflated geometry, the
 // livery WebP and the detail WebP, which stay as they are. A car painted and textured in code alone has neither. `grids`:
 // where each mesh's own grid lies.
@@ -145,7 +168,11 @@ function readScanned({ asset, ...meta }, raw) {
   // (people.js draws the drivers)
   if (meta.bakedDriver) model.body.indices = indices.filter((_, i) => !meta.bakedDriver.includes(parts[indices[i - i % 3]]));
   straightenLamps(markMirrorGlass(model));
+  if (model.id === 'ferrari_sf26') fitWings(model.body);
+  if (model.id === 'ferrari_499p') prototypeBodywork(model.body);
   if (model.clearGlass) Object.assign(model, partPanes(model.body));
+  model.body.lampRims = lampRims(model.body);
+  if (model.id === 'ferrari_296gt3') { gtCooling(model.body); gtBodywork(model.body); }
   return { model, pictures: [raw.subarray(at, at + livery), raw.subarray(at + livery)] };
 }
 

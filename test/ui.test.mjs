@@ -2,6 +2,7 @@
 import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { El, fire, storage } from './dom.mjs';
+import { Input } from '../src/game/input.js';
 import { createUI } from '../src/ui/ui.js';
 import { CAR_CATALOG } from '../src/world/carassets.js';
 import { DRIVER_BODY } from '../src/world/people/driverbody.js';
@@ -111,15 +112,70 @@ test('the HUD\'s header and the pause menu name the session: a race, a time tria
   assert.deepEqual([header(), paused()], ['Race', 'Restart race']);
 });
 
+function hudSnap(gaps, phase = 'racing') {
+  return {
+    phase, standings: gaps.map((gap, i) => ({ id: i, place: i + 1, code: 'C' + i, gap, x: i, z: 0, isPlayer: i === 2 })), place: 3, cars: gaps.length, lap: 1, laps: 3, timeLeft: -1, raceTime: 60, lapTime: 60, lastLap: 0, bestLap: 0,
+    sector: 0, sectors: [0, 1, 2].map(() => ({ time: 0, state: 'none' })), heading: 0, distance: 0, speed: 60, rpm: 9000, rpmShift: 12000, gear: 4, throttle: 1, brake: 0, boostEnergy: 1,
+    energyName: 'Hybrid', aeroMode: 'high', evening: -1, startLights: 0,
+  };
+}
+
+test('the frame counter includes slow frames, excludes a pause and starts fresh when enabled', () => {
+  const { ui, at } = start(), snap = hudSnap([0, 1, 2]);
+  const frame = (dt) => { wait(dt); ui.update(snap, 1440, 810); };
+  ui.showIntro(INTRO); ui.showHud();
+  frame(16000);
+  ui.setSetting('showFps', true);
+  frame(20000); frame(5000);
+  assert.equal(at('rate').hidden, false);
+  assert.equal(at('fps').textContent, '0.2');
+  assert.equal(at('sceneSize').textContent, '1440×810');
+  frame(20); ui.showPause(); wait(45000); ui.showHud();
+  for (let i = 0; i <= 50; i++) frame(20);
+  assert.equal(at('fps').textContent, '50');
+  ui.setSetting('showFps', false); frame(20);
+  assert.equal(at('rate').hidden, true);
+});
+
+test('pedal history covers five seconds at different refresh rates', t => {
+  const context = El.prototype.getContext;
+  let line;
+  const original = globalThis.ResizeObserver;
+  t.after(() => { globalThis.ResizeObserver = original; });
+  globalThis.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; }
+    observe(node) {
+      if (node.dataset.r === 'trace') this.callback([{ contentRect: { width: 200, height: 50 } }]);
+    }
+  };
+  t.mock.method(El.prototype, 'getContext', function () {
+    const c = context.call(this);
+    if (this.dataset.r === 'trace') {
+      c.beginPath = () => { line = []; };
+      c.lineTo = (x, y) => line.push(y);
+    }
+    return c;
+  });
+  for (const hz of [15, 30, 60, 144]) {
+    const { ui } = start(), snap = hudSnap([0, 1, 2]);
+    ui.showIntro(INTRO); ui.showHud();
+    wait(51 - Math.round(clock) % 50);
+    for (let i = 0; i <= 5 * hz; i++) {
+      if (i) wait(1000 / hz);
+      snap.throttle = i <= 2 * hz ? 1 : 0;
+      ui.update(snap);
+    }
+    // The two-second pulse should occupy the leftmost 40 of 100 points.
+    assert.equal(line.filter(y => y < 10).length, 40, hz + ' Hz');
+    assert.ok(line[0] < 10 && line[99] > 40);
+  }
+});
+
 test('the tower marks the car just ahead or behind while it is within a second', () => {
   const { ui, at } = start();
   const update = (gaps, phase = 'racing') => {
     wait(1000);
-    ui.update({
-      phase, standings: gaps.map((gap, i) => ({ id: i, place: i + 1, code: 'C' + i, gap, isPlayer: i === 2 })), place: 3, cars: gaps.length, lap: 1, laps: 3, timeLeft: -1, raceTime: 60, lapTime: 60, lastLap: 0, bestLap: 0,
-      sector: 0, sectors: [0, 1, 2].map(() => ({ time: 0, state: 'none' })), minimap: { playerIndex: 0, cars: [0, 0], n: 1 }, speed: 60, rpm: 9000, rpmShift: 12000, gear: 4, throttle: 1, brake: 0, boostEnergy: 1,
-      energyName: 'Hybrid', aeroMode: 'high', evening: -1, startLights: 0,
-    });
+    ui.update(hudSnap(gaps, phase));
     return at('tower').querySelectorAll('.near').map((n) => n.textContent);
   };
   ui.showIntro(INTRO);
@@ -204,4 +260,25 @@ test('a screen reader gets rows it can read, one tab stop in a menu, the banners
   ui.message('Personal best', 'good', 3.5);
   assert.equal(at('live').textContent, 'Final lap', 'said as its banner comes up');
   assert.equal(at('live').getAttribute('aria-live'), 'polite');
+});
+
+test('touch pedals preserve a tap within one frame and release on capture loss, blur and pause', () => {
+  const { ui, at } = start(), input = new Input(new El('window'), ui.touch);
+  ui.showHud(); ui.touch.active = true; ui.touch.steer = .7;
+  const gas = at('tGas'), boost = at('tBst');
+  const finger = (node, type, timeStamp, pointerId = 1) => fire(node, type, { timeStamp, pointerId });
+  finger(gas, 'pointerdown', 5); finger(gas, 'lostpointercapture', 20, 3);
+  assert.ok(ui.touch.throttle);
+  finger(gas, 'lostpointercapture', 23);
+  finger(boost, 'pointerdown', 27); finger(boost, 'pointerup', 31);
+  const state = input.poll(.05, 22, 50, { h: 1 / 360, acc: 0 });
+  assert.equal(state.throttle, 0);
+  state.keyPath.sample(.05, 22, state);
+  assert.ok(state.throttle > 0 && state.throttle < .14);
+  assert.equal(state.steer, .7);
+  assert.ok(state.boostHit && !state.boost && !input.poll(.01, 22, 60).boostHit);
+  finger(gas, 'pointerdown', 64); fire(window, 'blur', { timeStamp: 68 });
+  assert.ok(!ui.touch.throttle);
+  finger(gas, 'pointerdown', 72); ui.showPause();
+  assert.ok(!ui.touch.throttle);
 });

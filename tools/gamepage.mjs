@@ -5,14 +5,14 @@
 //   scripts   [function, argument] pairs that run in the page before the game does
 //   page      Playwright's options for the page
 //   onTrack   leave the title: stand on the circuit of the settings
-//   software  Chromium's own software WebGPU, for a machine without a GPU (CI), in place of Chrome's
+//   software  Chromium's software WebGPU for CI. Default with SOFTWARE_GPU=1 and optionally CHROMIUM_PATH.
 import { chromium } from 'playwright';
 
 const GPU = { channel: 'chrome', args: ['--enable-unsafe-webgpu', '--ignore-gpu-blocklist', '--disable-background-networking'] };
-const SOFTWARE = { args: ['--enable-unsafe-webgpu', '--enable-unsafe-swiftshader', '--enable-features=Vulkan', '--use-vulkan=swiftshader',
+const SOFTWARE = { executablePath: process.env.CHROMIUM_PATH, args: ['--disable-gpu-watchdog', '--enable-unsafe-webgpu', '--enable-unsafe-swiftshader', '--enable-features=Vulkan', '--use-vulkan=swiftshader',
   '--use-webgpu-adapter=swiftshader', '--use-angle=swiftshader', '--ignore-gpu-blocklist'] };
 
-async function openGame({ file, url = 'http://127.0.0.1:8756/', settings, scripts = [], page: options = {}, onTrack = false, software = false }) {
+async function openGame({ file, url = 'http://127.0.0.1:8756/', settings, scripts = [], page: options = {}, onTrack = false, software = process.env.SOFTWARE_GPU === '1' }) {
   const browser = await chromium.launch(software ? SOFTWARE : GPU), errors = [];
   try {
     const page = await browser.newPage({ viewport: { width: 960, height: 540 }, ...options });

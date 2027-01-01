@@ -2,7 +2,7 @@
 import { gpu, fromHalf } from './gpu/device.js';
 import { m4, v3 } from './core/math.js';
 
-function installDevHooks(app, { canvas, frame, flowTick, feedAudio, handlers, switchCircuit, startRace, applyWeather, nextTick }) {
+function installDevHooks(app, { canvas, frame, flowTick, feedAudio, handlers, switchCircuit, startRace, applyWeather }) {
   // the free camera (app.freeCam): from pos toward target
   app.cam = m4.create();
   app.look = (pos, target) => {
@@ -15,47 +15,39 @@ function installDevHooks(app, { canvas, frame, flowTick, feedAudio, handlers, sw
     const a = app.track.toWorld(s, d), b = app.track.toWorld(s + ahead, d2);
     app.look([a[0], a[1] + h, a[2]], [b[0], b[1] + h2, b[2]]);
   };
-  async function profileFrames(n, warmup, onSample) {
-    const r = app.renderer, wasPaused = app.paused;
+  // Read each query set once. Repeated passes (e.g. bloom mips) contribute one
+  // total per frame. A pass skipped on a frame contributes zero to its mean.
+  async function profileFrames(n, best) {
+    const r = app.renderer, wasPaused = app.paused, profile = r.profile;
+    const totals = [], passes = {}, round = x => x == null ? null : +x.toFixed(3);
     app.paused = true; r.profile = true;
     try {
+      await r.profiler?.done;
       for (let i = 0; i < n; i++) {
+        const previous = r.profiler?.results;
         frame(1 / 60);
         await gpu.device.queue.onSubmittedWorkDone();
-        await nextTick();
-        const p = r.profiler && r.profiler.results;
-        if (p && i > warmup) onSample(p);
+        await r.profiler?.done;
+        const p = r.profiler?.results;
+        if (!p || p === previous || i < (best ? 4 : 5)) continue;
+        totals.push(p.span);
+        const sum = {};
+        for (const [label, ms] of p.passes) sum[label] = (sum[label] || 0) + ms;
+        for (const label in sum) passes[label] = best
+          ? Math.min(passes[label] ?? Infinity, sum[label]) : (passes[label] || 0) + sum[label];
       }
-      return r;
     } finally {
-      r.profile = false; app.paused = wasPaused;
+      r.profile = profile; app.paused = wasPaused;
     }
-  }
-  // GPU timing from timestamp queries: renders n frames and returns the median frame time with a per-pass breakdown.
-  // Uses the current camera (set freeCam / sizeOverride first).
-  app.gpuTime = async (n = 60) => {
-    const totals = [], acc = {};
-    const r = await profileFrames(n, 4, (p) => {
-      totals.push(p.span);
-      for (const [l, ms] of p.passes) acc[l] = (acc[l] || 0) + ms;
-    });
     totals.sort((a, b) => a - b);
-    const k = totals.length || 1, passes = {};
-    for (const l in acc) passes[l] = +(acc[l] / k).toFixed(3);
-    return { median: +(totals[totals.length >> 1] || 0).toFixed(3), scale: r.renderScale, size: [r.width, r.height], passes };
-  };
-  // Like gpuTime, but the best of n frames for every pass and for the whole frame: other tabs sharing the GPU stretch
-  // the averages, never the minimum.
-  app.gpuBest = async (n = 30) => {
-    const best = {};
-    let span = Infinity;
-    const r = await profileFrames(n, 3, (p) => {
-      span = Math.min(span, p.span);
-      for (const [l, ms] of p.passes) best[l] = Math.min(best[l] ?? Infinity, ms);
-    });
-    for (const l in best) best[l] = +best[l].toFixed(3);
-    return { span: +span.toFixed(3), size: [r.width, r.height], passes: best };
-  };
+    const samples = totals.length, size = [r.width, r.height];
+    for (const l in passes) passes[l] = round(best ? passes[l] : passes[l] / samples);
+    if (best) return { span: round(totals[0]), samples, size, passes };
+    return { median: round(totals[samples >> 1]), p95: round(totals[Math.ceil(samples * 0.95) - 1]),
+      samples, scale: r.renderScale, size, passes };
+  }
+  app.gpuTime = (n = 60) => profileFrames(n, false);
+  app.gpuBest = (n = 30) => profileFrames(n, true);
   // Renders views into one contact sheet and stores it under shots/ via the dev server.
   // views: [{ pos, target } | { s, d, h, ahead, d2, h2 } | { game: true }, ...], each with an optional fn() run first
   // and optional probe uvs whose radiance (nits) is stored on the view as nits
@@ -99,7 +91,7 @@ function installDevHooks(app, { canvas, frame, flowTick, feedAudio, handlers, sw
     if (weather) app.ui.settings.weather = weather;
     startRace({ playerSlot: slot, difficulty: 0.62, assists: {}, weather: app.ui.settings.weather });
     app.opening = app.flash = null; app.renderer.post.whiteout = 0;      // (measured and looked at from the driving view, with nothing over it)
-    handlers.onSkipIntro(); app.game.skipFormation(); app.paused = true;
+    handlers.onSkipIntro(); app.ui.cover(null); app.game.skipFormation(); app.paused = true;
     return app.sim(seconds, auto);
   };
   // One step of the whole loop, for driving the game from a script when the tab is not animating.

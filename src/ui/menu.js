@@ -25,6 +25,7 @@ const CONTROLS = [
   ['Flashback (hotlap, hold)', 'F', 'R3'],
   ['Camera', 'C', 'Y'],
   ['Look back', 'B', 'L3'],
+  ['Cockpit dash page', 'M', 'D-pad ↑'],
   ['RB17 doors · left / right when stopped', 'U / I'],
   ['RB17 wiper / lights · auto, on, off', 'K / L'],
   ['Reset to track', 'R', 'Back'],

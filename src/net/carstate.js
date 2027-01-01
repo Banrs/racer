@@ -1,15 +1,8 @@
-// The state of a car that another machine simulates: what the race, the renderer, the audio and the effects read
-// from it. A state is one flat record (Float64Array, in FIELDS order). It goes over the wire at each field's
-// precision.
-//
-//   const rec = makeRecord();   readCar(car, rec)   ·   writeCar(car, rec, dt)   (then car.savePrev())
-//   encodeCar(writer, rec) / decodeCar(reader, rec)
-//   validRecord(rec, car)       whether a state from another machine can go on this car (the race server asks)
-//
-// Not sent, rebuilt on arrival: fwd / up / right, world angular velocity, speed and the wheel centres
-// (car.updateBasis), the body-frame speeds, the tyre contact points, the tyres' forces (as Car.step works them out from
-// the same slip and load, for the smoke, dust and stones they raise), and the wheel spin (integrated from omega,
-// which stays smooth where the spin angle would alias between states).
+// Remote state is a flat Float64Array in FIELDS order. readCar and writeCar
+// operate on records, encodeCar and decodeCar apply wire precision. The server
+// checks validRecord before accepting a car. Rebuild axes, velocities, contacts
+// and tyre forces for effects on receipt. Integrate spin from omega to avoid
+// aliasing between snapshots. Call savePrev after applying a discontinuity.
 import { SURFACE, wheelSurface, surfaceSink, tireMu, slipLoadScale, tireForce } from '../sim/tire.js';
 
 // [path on the car, count, wire type, wire unit, [lowest, highest]]: values are sent as round(value / unit)

@@ -1,30 +1,28 @@
 // Deferred lighting: physically based sun + image-based sky lighting over the G-buffer, terrain-scale sun shadows
 // (the valley loses the sun while the peaks still glow), local lights for dusk, the lake surface, and the sky itself.
 // Output is HDR radiance in nits.
+import { bindings, tex2d, tex3d, depth2d, texCube, uniform, read, shadowSlots, lightSlots } from './bindings.js';
 import { fullscreenPipeline, sampler, entryBindGroup, storageBuffer } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_BRDF, WGSL_VIEW_RAY, WGSL_BLUE_NOISE, blueNoiseView, HDR_FORMAT, MODEL, RELIEF_SHADE } from './common.js';
+import { WGSL_BRDF, WGSL_RAIN_RINGS, WGSL_VIEW_RAY, WGSL_BLUE_NOISE, lightTableView, HDR_FORMAT, MODEL, RELIEF_SHADE, WGSL_SHARED } from './common.js';
 import { WGSL_SHADOWS } from './shadows.js';
 import { WGSL_ATMO, WGSL_DOME_UV, WGSL_SUN_AT, WGSL_SKY_RAD, PROBE_MIPS } from './atmosphere.js';
 import { WGSL_CLOUD_U, WGSL_CLOUD_SHADOW, HAZE2_K, HAZE2_H } from './clouds.js';
 import { WGSL_VOL_U, WGSL_VOL_APPLY } from './volumetrics.js';
 import { WGSL_FAR_U, WGSL_TERRAIN_SUN, wgslFarTrace } from './farfield.js';
 import { WGSL_LIGHTS_CORE } from './lights.js';
-import { integrateGGX, WGSL_REFLECTANCE } from './reflectance.js';
-import { WGSL_CAR_SHADE } from './carshade.js';
+import { WGSL_REFLECTANCE } from './reflectance.js';
+import { BODY_LIGHT } from './bodyShadows.js';
+import { WGSL_INSTRUMENTS } from './carsurface.js';
+import { WGSL_CAR_SHADE, HALF_X, HALF_Z } from './carshade.js';
 import { WGSL_CAR_PROFILE, WGSL_CAR_INDEX, SUN_REACH } from './carProfile.js';
 import { WGSL_PROJECTOR, WGSL_BEAM_BOUNCE } from './headlights.js';
 import { WGSL_SURROUNDINGS } from './surroundings.js';
 
-// The morning valley fog beyond the froxel grid (volumetrics.js INJECT_CS holds it out to vu.depth.y, fading it out
-// over its last 40 per cent): the same bank, analytic. A radiation-fog bank is flat-topped at the inversion and
-// close to uniform inside (Whiteman, "Mountain Meteorology", 2000), so along a ray it is one slab, y below the valley
-// floor + the bank's depth, of the grid's mean extinction; it fades in over the depths where the grid's fades out, so
-// the two add up to the whole bank, and the optical depth is the integral of that ramp over the ray's stretch inside
-// the slab (the integral of smoothstep is u^3 - u^4/2). Its light is the grid's: the sky's and the land's
-// (the irradiance probe's mean over the upper and lower hemispheres, E / pi; the lower one, which the sky-only probe
-// here leaves out, as the probe's own stand-in ground lit by the sun and the sky), and the sun through its forward
-// lobe where the terrain and the clouds let it reach the bank.
-const WGSL_FOG_VALLEY = (irrVar) => /* wgsl */`
+// Radiation fog forms a near-uniform layer below the inversion (Whiteman, Mountain Meteorology, 2000).
+// Integrate that slab beyond the froxel grid using the same extinction, hemispheric irradiance and
+// shadowed forward lobe. Over the last 40% of the grid use the complement of its fade. The integral
+// of smoothstep is u³ − u⁴/2.
+const WGSL_FOG_VALLEY = /* wgsl */`
 fn smoothInt(t: f32, a: f32, b: f32) -> f32 {
   let w = max(b - a, 1e-3);
   let u = sat((t - a) / w);
@@ -47,7 +45,7 @@ fn valleyFog(c: vec3f, y0w: f32, ray: vec3f, dist: f32) -> vec3f {
   if (tau <= 1e-5) { return c; }
   let pm = view.camPos.xyz + ray * (0.5 * (max(ta, a) + tb));
   let L = view.sunDir.xyz;
-  let up = textureSampleLevel(${irrVar}, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
+  let up = fogUp;
   var sunE = vec3f(0.0); var vis = 0.0;
   if (cu.extra.z != 1.0 || pm.y >= cu.layer.y) {
     sunE = sunAtAlt(pm.y);
@@ -59,8 +57,8 @@ fn valleyFog(c: vec3f, y0w: f32, ray: vec3f, dist: f32) -> vec3f {
   let T = exp(-tau);
   return c * T + S * (1.0 - T);
 }`;
-// Shared aerial perspective (used by lighting.js and ssr.js; expects view, skyRad, lin, irrVar).
-const wgslFog = (irrVar, deckExpr) => /* wgsl */`
+// Shared aerial perspective (used by lighting.js and ssr.js; upLight is diffuse irradiance / π).
+const wgslFog = (upLight, deckExpr) => /* wgsl */`
 fn fogLayer(y0: f32, dy: f32, dist: f32, invH: f32) -> f32 {
   let k = dy * invH;
   var integ = exp(-max(y0, -200.0) * invH);
@@ -77,12 +75,10 @@ fn applyFog(c: vec3f, y0w: f32, ray: vec3f, dist: f32, sunVis: f32) -> vec3f {
   let Tr = exp(-RAY_S * (0.001 * fogLayer(y0, dy, dist, 0.000125)));
   let deckK = ${deckExpr};
   var mistC = vec3f(0.0); var airC = vec3f(0.0);
-  // (a closed deck, deckK == 1, replaces both sky lookups outright: the CIE overcast distribution under the deck,
-  // L = Lz(1 + 2 sin el)/3, whose upward irradiance over pi is 7Lz/9, puts the mist's sky at the horizon at about
-  // 0.44 of the deck term and the air's about 23 deg up at about 0.76, matching the horizon the clouds draw under
-  // the same deck (clouds.js deckAir))
+  // Match clouds.js deckAir with the CIE overcast sky Lz(1 + 2 sin el)/3, E/π = 7Lz/9.
+  // At the horizon and 23° elevation this gives 0.44 and 0.76 times the deck term.
   if (deckK == 1.0) {
-    let deck = textureSampleLevel(${irrVar}, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
+    let deck = ${upLight};
     mistC = deck * 0.44; airC = deck * vec3f(0.7, 0.76, 0.85);
   } else {
     let up = max(ray.y, 0.0) * 0.4;
@@ -90,7 +86,7 @@ fn applyFog(c: vec3f, y0w: f32, ray: vec3f, dist: f32, sunVis: f32) -> vec3f {
     let bdir = normalize(vec3f(ray.x, up + 0.42, ray.z));
     mistC = skyRad(hdir); airC = skyRad(bdir);
     if (deckK > 0.0) {
-      let deck = textureSampleLevel(${irrVar}, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
+      let deck = ${upLight};
       mistC = mix(mistC, deck * 0.44, deckK); airC = mix(airC, deck * vec3f(0.7, 0.76, 0.85), deckK);
     }
   }
@@ -105,7 +101,7 @@ fn applyFog(c: vec3f, y0w: f32, ray: vec3f, dist: f32, sunVis: f32) -> vec3f {
 
 // Wave trains of the lake's wind sea: the bearing offsets, wavenumbers, dispersion and phases are constants, and
 // the wind's bearing comes from view.wind.xy without trig, so the per-pixel loop only evaluates the cosines.
-const WATER_TRAINS = (() => {
+function waterTrains(focus) {
   const num = (x) => { const s = x.toFixed(9); return x < 0 ? `(${s})` : s; };
   let lam = 7.3, out = '';
   for (let i = 0; i < 7; i++) {
@@ -118,74 +114,105 @@ const WATER_TRAINS = (() => {
     const grp = i > 2 ? ' * (1.4 * m2.a + 0.3)' : '';
     out += `  {
     let d = vec2f(cw * ${num(cd)} - sw * ${num(sd)}, sw * ${num(cd)} + cw * ${num(sd)});
-    let grp = 0.4 + 1.3 * ${sel}${grp};
-    let st = ${num(coeff)} * grp * (${num(a0)} + ${num(1 - a0)} * gust);
-    let ph = dot(d, xw) * ${num(k)} - ${num(omega)} * t + ${num(i * 1.9)};
-    let res = smoothstep(1.5, 4.0, ${num(lam)} * invFoot);
-    sl += d * (st * cos(ph) * res);
-    v += st * st * 0.5 * (1.0 - res * res);
+    let grp = 0.3 + 1.5 * ${sel}${grp};
+    let st = ${num(0.92 * coeff)} * grp * (${num(a0)} + ${num(1 - a0)} * gust);
+    let ph = dot(d, xw) * ${num(k)} - ${num(omega)} * t + ${num(i * 1.9)} + phase[${i % 4}] * ${num(i < 4 ? 1 : -0.7)};
+    let cycles = vec2f(dot(d, dx), dot(d, dy)) * ${num(1 / lam)};
+    let res = 1.0 - smoothstep(0.0625, 0.25, dot(cycles, cycles));
+    ${focus ? `let curvature = -st * sin(ph) * res * ${num(k)} / (1.0 + ${num(k * k * 0.0121)} * depth * depth);
+    hessian += vec3f(d.x * d, d.y * d.y) * curvature;` : `sl += d * (st * cos(ph) * res);
+    let along = dot(az, d);
+    variance += vec2f(1.0, along * along) * (st * st * 0.5 * (1.0 - res * res));`}
   }
 `;
     lam *= 0.61;
   }
   return out;
-})();
+}
 const WATER_LOG = {
   gust1: Math.log2(1500).toFixed(9), gust2: Math.log2(420).toFixed(9),
   m1: Math.log2(131).toFixed(9), m2: Math.log2(57).toFixed(9),
-  rip: Math.log2(6.144).toFixed(9),
+  chop: Math.log2(18.9).toFixed(9), rip: Math.log2(6.144).toFixed(9),
 };
 
+const WAVE_FIELD = /* wgsl */`
+  let t = ff.time; let w = view.wind.xy;
+  // Warp the wave trains and vary their amplitude over broad, footprint-filtered patches.
+  // This keeps unresolved slope variance stable and avoids marbling in the crests.
+  let m1 = textureSampleLevel(noiseTex, rep, xz / 131.0 - w * t * 0.003, max(5.0, fl - ${WATER_LOG.m1}));
+  let m2 = textureSampleLevel(noiseTex, rep, xz.yx / 57.0 - w.yx * t * 0.005 + vec2f(0.17, 0.55), max(4.5, fl - ${WATER_LOG.m2}));
+  // Short waves lose phase coherence over a few metres. Advect a separate packet field under the
+  // long swell so that the same rolls don't carry all the way across the lake in parallel.
+  let m3 = textureSampleLevel(noiseTex, rep, xz / 18.9 - w * t * 0.028, max(3.0, fl - ${WATER_LOG.chop}));
+  let packet = m3.raga + m3.grar * vec4f(0.3, 0.28, 0.65, -0.91) - vec4f(0.63, 0.81, 0.78, 0.3);
+  let xw = xz + (m1.ra - 0.5) * 4.3 + (m2.ar - 0.5) * 1.9;
+  let phase = packet * 9.6 + (m1.raga + m2.grar - vec4f(1.0)) * 4.1;
+  // Rotate the precomputed wave directions into the local wind.
+  let wl = length(w);
+  let invWl = 1.0 / max(wl, 1e-8);
+  let cw = select(1.0, w.x * invWl, wl > 1e-8);
+  let sw = select(0.0, w.y * invWl, wl > 1e-8);
+`;
+
+// A finite source in half-vector space. xy are squared offsets of the
+// half vector from the normal and of the source from the mirror ray.
+// zw are the squared radii of the linearised footprint on the tangent plane.
+const WGSL_DISK = /* wgsl */`
+fn diskShape(N: vec3f, hv: vec3f, nv: f32, r2: f32) -> vec4f {
+  let vh2 = max(dot(hv, hv) * 0.25, 1e-8);
+  let side = cross(N, hv);
+  let mirror = nv * N - 0.5 * hv;
+  return vec4f(dot(side, side) * (0.25 / vh2), dot(mirror, mirror), 0.25 * r2, 0.25 * r2 / vh2);
+}
+// The projected circular emitter stretches perpendicular to the view
+// plane by 1 / V.H in half-vector space. Match that ellipse's centre
+// and radial falloff with a disk, then integrate GGX over that disk.
+// K is the geometric mean of the squared widths. Rationalising
+// (1-q/t)/(2 pi R²) keeps the point-light limit and the tails finite.
+fn diskLobe(shape: vec4f, alpha: f32) -> f32 {
+  let shift = shape.xy; let width = shape.zw;
+  let A = sq(alpha);
+  let B = (1.0 - A) * width;
+  if (B.y < 0.006 * (A + shift.x)) { return (1.0 / PI) * A / sq(A + (1.0 - A) * shift.x); }
+  let K2 = (A + B.x) * (A + B.y);
+  let invK = inverseSqrt(K2);
+  let s = (1.0 - A) * dot(vec2f(A, B.y), shift) * invK;
+  let x = s - K2 * invK;
+  let t = sqrt(x * x + 4.0 * A * s);
+  return (2.0 / PI) * A / (t * (max(t + x, 0.0) + 2.0 * A));
+}
+// Once the source covers the lobe, its mirror direction dominates the
+// angle for Fresnel and foreshortening. Blend over 1/16 radian, then
+// bound the reflected radiance by that of the source. Returns V.H and D·V·N.L.
+fn lampImage(shape: vec4f, center: f32, nv: f32, nl: f32, radius: f32, alpha: f32) -> vec2f {
+  let vh = mix(center, nv, sat(16.0 * (radius - 2.0 * alpha)));
+  let disk = vec4f(shape.xyz, shape.z / max(1e-8, vh * vh));
+  let reflected = diskLobe(disk, alpha) * V_Smith(nv, nl, alpha) * nl;
+  return vec2f(vh, min(reflected, 1.0 / (PI * max(radius * radius, 1e-8))));
+}`;
+
 const LIGHT_FS = /* wgsl */`
-${WGSL_VIEW}
-${WGSL_COMMON}
+${WGSL_SHARED}
 ${WGSL_ATMO}
 ${WGSL_BRDF}
-@group(0) @binding(0) var<uniform> view: View;
-@group(0) @binding(1) var gAlbedo: texture_2d<f32>;
-@group(0) @binding(2) var gNormal: texture_2d<f32>;
-@group(0) @binding(3) var gMaterial: texture_2d<f32>;
-@group(0) @binding(4) var gDepth: texture_depth_2d;
-@group(0) @binding(5) var<uniform> shadowU: ShadowU;
-@group(0) @binding(6) var shadowTex: texture_depth_2d_array;
-@group(0) @binding(7) var shadowCmp: sampler_comparison;
-@group(0) @binding(8) var envCube: texture_cube<f32>;
-@group(0) @binding(9) var irrCube: texture_cube<f32>;
-@group(0) @binding(10) var lin: sampler;
-@group(0) @binding(11) var skyTex: texture_2d<f32>;
-@group(0) @binding(12) var<uniform> au: AtmoU;
-@group(0) @binding(13) var transTex: texture_2d<f32>;
-@group(0) @binding(14) var<uniform> ff: FarU;
-@group(0) @binding(15) var farPyr: texture_2d<f32>;
-@group(0) @binding(16) var farNormal: texture_2d<f32>;
-@group(0) @binding(17) var horizonTex: texture_2d<f32>;
-@group(0) @binding(18) var<uniform> lightU: LightU;
-@group(0) @binding(19) var<storage, read> staticLights: array<Light>;
-@group(0) @binding(20) var<storage, read> lightCells: array<vec4u>;
-@group(0) @binding(21) var noiseTex: texture_2d<f32>;
-@group(0) @binding(22) var rep: sampler;
-@group(0) @binding(23) var aoTex: texture_2d<f32>;
+${WGSL_DISK}
+${WGSL_INSTRUMENTS}
 ${WGSL_CLOUD_U}
-@group(0) @binding(24) var<uniform> cu: CloudU;
-@group(0) @binding(25) var cloudTex: texture_2d<f32>;
-@group(0) @binding(26) var cloudDepth: texture_2d<f32>;
-@group(0) @binding(27) var domeTex: texture_2d<f32>;
-@group(0) @binding(28) var cloudShadowTex: texture_2d<f32>;
 ${WGSL_VOL_U}
-@group(0) @binding(29) var<uniform> vu: VolU;
-@group(0) @binding(30) var volTex: texture_3d<f32>;
-@group(0) @binding(31) var ssrTex: texture_2d<f32>;
-@group(0) @binding(32) var<uniform> carU: CarU;
-@group(0) @binding(33) var giTex: texture_2d<f32>;
-@group(0) @binding(34) var litTex: texture_2d<f32>;      // the atmosphere pass's input: lit surfaces before the lake and fog
-// (specVisTex: 1 on High, whose reflection rays go on into the world)
-@group(0) @binding(35) var specVisTex: texture_2d<f32>;  // Low and Medium: sky visibility along the mirror direction (gi.js)
-@group(0) @binding(36) var blueNoiseTex: texture_2d<f32>; // 64x64 tileable blue noise (fs_main only, keeps <= 16 textures)
-@group(0) @binding(37) var beamDepth: texture_depth_2d_array;
-@group(0) @binding(38) var<storage, read> bounceGrid: array<Moment>;
-@group(0) @binding(39) var<storage, read> ggxTable: array<vec2f>;
-@group(0) @binding(41) var<storage, read> carShades: array<vec2f>;          // carshade.js
-@group(0) @binding(42) var<storage, read> around: array<vec4f>;             // what stands around each car (surroundings.js)
+${bindings({
+  view: uniform('View'), gAlbedo: tex2d, gNormal: tex2d, gMaterial: tex2d, gDepth: depth2d,
+  ...shadowSlots, envCube: texCube, irrCube: texCube, lin: 'sampler', skyTex: tex2d,
+  au: uniform('AtmoU'), transTex: tex2d, ff: uniform('FarU'), farPyr: tex2d, farNormal: tex2d,
+  horizonTex: tex2d, ...lightSlots, noiseTex: tex2d, rep: 'sampler', aoTex: tex2d,
+  cu: uniform('CloudU'), cloudTex: tex2d, cloudDepth: tex2d, domeTex: tex2d,
+  cloudShadowTex: tex2d,
+  vu: uniform('VolU'), volTex: tex3d, ssrTex: tex2d, carU: uniform('CarU'), giTex: tex2d,
+  litTex: tex2d,  // the atmosphere pass's input: lit surfaces before the lake and fog
+  specVisTex: tex2d, // sky visibility along the mirror direction (1 for world rays)
+  lightTable: tex2d, beamDepth: 'texture_depth_2d_array', bounceGrid: read('array<Moment>'),
+  carShades: read('array<vec2f>'), fixedShadows: null,  // binding 40 supplied by carProfile.js
+  around: read('array<vec4f>'), skyHaze: tex2d,
+})}
 ${WGSL_REFLECTANCE}
 ${WGSL_BLUE_NOISE}
 ${WGSL_VIEW_RAY}
@@ -202,87 +229,65 @@ ${WGSL_LIGHTS_CORE}
 ${WGSL_PROJECTOR}
 ${WGSL_BEAM_BOUNCE}
 
-// Half-resolution ambient occlusion, upsampled with depth-aware bilinear weights. z: view depth of this pixel (m).
-// xyz = bent normal (world), w = visibility.
-fn ssaoAt(fragPos: vec2f, z: f32, withBent: bool) -> vec4f {
-  let f = (fragPos - 0.5) * 0.5;
-  let i0 = vec2i(floor(f)); let w = fract(f);
-  let dim = vec2i(textureDimensions(aoTex)) - vec2i(1);
-  let z001 = 0.01 * z;
-  let wx0 = w.x == 0.0; let wy0 = w.y == 0.0;
-  var sum = 0.0; var wsum = 0.0; var bent = vec3f(0.0);
-  for (var j = 0; j < 2; j++) { for (var i = 0; i < 2; i++) {
-    if ((i == 1 && wx0) || (j == 1 && wy0)) { continue; }
-    let t = textureLoad(aoTex, clamp(i0 + vec2i(i, j), vec2i(0), dim), 0);
-    let bw = mix(1.0 - w.x, w.x, f32(i)) * mix(1.0 - w.y, w.y, f32(j));
-    // (the common z numerator of the depth weights cancels in the visibility ratio and the normalise)
-    let dw = 1.0 / (z001 + abs(t.g - z) * 14.0);
-    sum += t.r * bw * dw; wsum += bw * dw;
-    if (withBent) { bent += octDecode(t.ba) * bw * dw; }
-  } }
-  if (withBent) { bent = normalize(bent + vec3f(0.0, 1e-5, 0.0)); }
-  return vec4f(bent, sum / max(wsum, 1e-6));
-}
-// The GI pass's diffuse light (half resolution, pre-exposed rgb = E/pi * view.preExp.x), upsampled with normal- and
-// exponential-depth-aware bilateral weights so dark walls/undersides never bleed across kerbs, barriers, or car creases.
-// Returns raw nits in rgb; a: 1 where traced light answered (the cars), 2 where the probes did (negative depth), 0 analytic.
-fn groundBounce(fragPos: vec2f, z: f32, N: vec3f) -> vec4f {
-  let f = (fragPos - 0.5) * 0.5;
-  let i0 = vec2i(floor(f)); let w = fract(f);
-  let dim = min(vec2i(textureDimensions(giTex)) - vec2i(1), (vec2i(view.size.xy) + 1) / 2 - 1);
-  let full = vec2i(view.size.xy) - 1;
-  let invZ = 1.0 / (max(z, 0.1) * 0.06);
-  var sum = vec3f(0.0); var wsum = 0.0; var fbSum = vec3f(0.0); var fbW = 0.0;
-  var probes = 0.0;
-  let wx0 = w.x == 0.0; let wy0 = w.y == 0.0;
-  for (var j = 0; j < 2; j++) { for (var i = 0; i < 2; i++) {
-    if ((i == 1 && wx0) || (j == 1 && wy0)) { continue; }      // (bilinear weight exactly 0)
-    let q = clamp(i0 + vec2i(i, j), vec2i(0), dim);
-    let t = textureLoad(giTex, q, 0);
-    if (t.a == 0.0) { continue; }
-    let bw = mix(1.0 - w.x, w.x, f32(i)) * mix(1.0 - w.y, w.y, f32(j));
-    let tz = abs(t.a);
-    let dz = exp(-abs(tz - z) * invZ);
-    let nk = octDecode(textureLoad(gNormal, min(q * 2, full), 0).xy);
-    let nd = sat(dot(nk, N)); let nd2 = nd * nd;
-    let wn = (nd2 * nd2) * (nd2 * nd2);
-    let wt = bw * dz * wn;
-    let wf = bw * dz;
-    sum += t.rgb * wt; wsum += wt; fbSum += t.rgb * wf; fbW += wf;
-    if (wf > 1e-4) { probes = max(probes, step(t.a, -0.001)); }
-  } }
-  if (wsum > 1e-5) {
-    let val = sum / max(wsum, 1e-6) / max(view.preExp.x, 1e-12);
-    return vec4f(val, 1.0 + probes);
+// Half-res taps sit on the even full-resolution pixels. A component of
+// the bilinear fraction is always either zero or one half, so every
+// surviving tap has the same spatial weight. Only AO uses bent normals.
+fn ssaoAt(p: vec2i, z: f32, withBent: bool) -> vec4f {
+  // At the four texels' shared corner .wzxy gives row order. The
+  // default clamp sampler repeats the final sample on odd image sizes.
+  let uv = vec2f(p / 2 + 1) / vec2f(textureDimensions(aoTex));
+  let parity = vec2f(p & vec2i(1));
+  let activeTaps = vec4f(1.0, parity, parity.x * parity.y);
+  let ao = textureGather(0, aoTex, lin, uv).wzxy;
+  let oz = textureGather(1, aoTex, lin, uv).wzxy;
+  let w = activeTaps / (0.01 * z + abs(oz - z) * 14.0);
+  var bent = vec3f(0.0);
+  if (withBent) {
+    let bx = textureGather(2, aoTex, lin, uv).wzxy;
+    let by = textureGather(3, aoTex, lin, uv).wzxy;
+    for (var i = 0; i < 4; i++) { bent += octDecode(vec2f(bx[i], by[i])) * w[i]; }
+    bent = normalize(bent + vec3f(0.0, 1e-5 * dot(activeTaps, vec4f(1.0)), 0.0));
   }
-  if (fbW > 1e-5) {
-    // (no texel faces the same way: the depth weights alone)
-    let val = fbSum / max(fbW, 1e-6) / max(view.preExp.x, 1e-12);
-    return vec4f(val, 1.0 + probes);
+  return vec4f(bent, dot(w, ao) / max(dot(w, vec4f(1.0)), 1e-6));
+}
+// Diffuse light and reflected sky visibility share one bilateral gather
+// and one exponential per tap. Only diffuse light needs the normal
+// rejection at creases. alpha: 2 = probes, 1 = traced, 0 = analytic.
+struct Bounce { light: vec4f, visibility: f32 }
+fn groundBounce(p: vec2i, z: f32, N: vec3f, env: bool) -> Bounce {
+  let full = vec2i(view.size.xy) - 1;
+  let dim = min(vec2i(textureDimensions(giTex)) - 1, full / 2);
+  let last = p & vec2i(1);
+  let bw = 1.0 / f32((last.x+1)*(last.y+1));
+  let invZ = 1.0 / (max(z, 0.1) * 0.06);
+  let spec = env && textureDimensions(specVisTex).x > 1u;
+  var sum = vec4f(0.0); var fallback = vec4f(0.0); var sky = vec2f(0.0);
+  var probes = false;
+  // Keep a fixed trip count across the quad. Mirrors shade a crop of
+  // the allocation, so the last valid sample is view-dependent.
+  for (var k = 0; k < 4; k++) {
+    let tap = vec2i(k & 1, k / 2);
+    if (any(tap > last)) { continue; }
+    let q = min(p / 2 + tap, dim);
+    let t = textureLoad(giTex, q, 0);
+    let dz = exp(-abs(abs(t.a) - z) * invZ);
+    if (spec) { sky += vec2f(textureLoad(specVisTex, q, 0).r, 1.0) * (bw * select(0.1, dz, t.a != 0.0)); }
+    if (t.a == 0.0) { continue; }
+    let nk = surfaceNormal(textureLoad(gNormal, q * 2, 0));
+    let nd = sat(dot(nk, N)); let nd4 = sq(nd * nd);
+    let v = vec4f(t.rgb, 1.0); let w = bw * dz;
+    sum += v * (w * (nd4 * nd4)); fallback += v * w;
+    probes = probes || (w > 1e-4 && t.a <= -0.001);
+  }
+  if (sum.a <= 1e-5) { sum = fallback; }
+  if (sum.a > 1e-5) {
+    let val = sum.rgb / sum.a / max(view.preExp.x, 1e-12);
+    let vis = select(1.0, sky.x / max(sky.y, 1e-6), spec && probes);
+    return Bounce(vec4f(val, select(1.0, 2.0, probes)), vis);
   }
   let skyUp = textureSampleLevel(irrCube, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
   let analytic = vec3f(0.11, 0.115, 0.09) * (view.sunColor.rgb * max(view.sunDir.y, 0.0) * view.sunDir.w / PI + skyUp) * sat(-N.y * 0.5 + 0.5) * 0.85;
-  return vec4f(analytic, 0.0);
-}
-// Depth-aware bilateral upsample of half-res specVisTex (avoids 2x2 blocky specular edges on Medium/Low).
-fn specVisAt(fragPos: vec2f, z: f32) -> f32 {
-  let dim = min(vec2i(textureDimensions(specVisTex)) - vec2i(1), (vec2i(view.size.xy) + 1) / 2 - 1);
-  if (dim.x <= 0 && dim.y <= 0) { return textureLoad(specVisTex, vec2i(0), 0).r; }
-  let f = (fragPos - 0.5) * 0.5;
-  let i0 = vec2i(floor(f)); let w = fract(f);
-  let giDim = min(vec2i(textureDimensions(giTex)) - vec2i(1), (vec2i(view.size.xy) + 1) / 2 - 1);
-  let invZ = 1.0 / (max(z, 0.1) * 0.06);
-  var sum = 0.0; var wsum = 0.0;
-  let wx0 = w.x == 0.0; let wy0 = w.y == 0.0;
-  for (var j = 0; j < 2; j++) { for (var i = 0; i < 2; i++) {
-    if ((i == 1 && wx0) || (j == 1 && wy0)) { continue; }
-    let q = clamp(i0 + vec2i(i, j), vec2i(0), dim);
-    let tz = abs(textureLoad(giTex, min(q, giDim), 0).a);
-    let bw = mix(1.0 - w.x, w.x, f32(i)) * mix(1.0 - w.y, w.y, f32(j));
-    let wt = bw * select(0.1, exp(-abs(tz - z) * invZ), tz > 0.0);
-    sum += textureLoad(specVisTex, q, 0).r * wt; wsum += wt;
-  } }
-  return sum / max(wsum, 1e-6);
+  return Bounce(vec4f(analytic, 0.0), 1.0);
 }
 // Multiple-bounce approximation for ambient occlusion (Jimenez et al. 2016): light bounced inside the occluded
 // region brightens bright materials' crevices. The albedo coefficients are shared by every evaluation.
@@ -315,33 +320,33 @@ fn sphereOcc(q: vec3f, n: vec3f) -> f32 {
 var<private> gCarMasks: vec3u;
 var<private> gOwnCar: i32 = -1;      // the car this point lies on: its place in CarU
 // x: sky visibility, y: contact term for lamps without a depth map. Keep it out of the projected beams.
-fn carOcclusion(p: vec3f, N: vec3f) -> vec2f {
+fn carOcclusion(p: vec3f, N: vec3f, own: i32) -> vec2f {
   var vis = 1.0; var under = 1.0;
   let bands = occludersAt(p);
   gCarMasks = bands.yzw;
-  var mask = bands.x;
-  while (mask != 0u) {
+  for (var mask = bands.x; mask != 0u; mask &= mask - 1u) {
     let i = i32(countTrailingZeros(mask));
-    mask &= mask - 1u;
-    let c0 = carU.cars[i * 4];
-    let d = p - c0.xyz;
-    let d2 = dot(d, d);
-    if (d2 > 49.0) { continue; }
-    let c1 = carU.cars[i * 4 + 1]; let c2 = carU.cars[i * 4 + 2]; let c3 = carU.cars[i * 4 + 3];
-    let hx = c0.w; let ht = c1.w; let hz = c2.w;
-    let rad = vec3f(hx * 1.04, ht * 0.47, hz * 0.98);
-    let X = c1.xyz; let Y = c2.xyz; let Z = c3.xyz;
-    let l = vec3f(dot(d, X), dot(d, Y), dot(d, Z));
-    // the car's own surfaces are left to the screen-space pass
-    if (abs(l.x) < hx + 0.05 && l.y > 0.07 && abs(l.z) < hz + 0.05) { gOwnCar = i; gShadowSwept = true; gShadowSweep = Z * carTravel(c3.w); continue; }
-    let level = smoothstep(0.75, 0.95, dot(N, Y)) * (1.0 - smoothstep(0.35, 0.6, abs(l.y)));
-    let q = (l - vec3f(0.0, ht * 0.45, 0.0)) / rad;
-    let nl = normalize(vec3f(dot(N, X), dot(N, Y), dot(N, Z)) * rad);
+    let c = carU.cars[i];
+    let d = p - c.origin;
+    if (dot(d, d) > 49.0) { continue; }
+    if (i == own) {
+      gOwnCar = i; gShadowSwept = true; gShadowSweep = c.back * carTravel(c);
+      continue;
+    }
+    let l = d * carAxes(c);
+    let level = smoothstep(0.75, 0.95, dot(N, c.up)) * (1.0 - smoothstep(0.35, 0.6, abs(l.y)));
+    // Beyond the field carShade is 1 and the tyre contact term is zero.
+    if (level == 1.0 && (abs(l.x) >= ${HALF_X.toFixed(1)} || abs(l.z) >= ${HALF_Z})) { continue; }
     var open = 1.0;
-    if (level < 1.0) { open = 1.0 - sphereOcc(q, nl) * 0.92; }
-    if (level > 0.0) { open = mix(open, carShade(carModel(c3.w), l), level); }
+    if (level < 1.0) {
+      let rad = vec3f(c.hx * 1.04, c.height * 0.47, c.hz * 0.98);
+      let q = (l - vec3f(0.0, c.height * 0.45, 0.0)) / rad;
+      let nl = normalize((N * carAxes(c)) * rad);
+      open -= sphereOcc(q, nl) * 0.92;
+    }
+    if (level > 0.0) { open = mix(open, carShade(carModel(c), l), level); }
     vis *= open;
-    let edge = length(l.xz / vec2f(hx, hz));
+    let edge = length(l.xz / vec2f(c.hx, c.hz));
     under *= 1.0 - 0.85 * (1.0 - smoothstep(0.67, 1.14, edge)) * (1.0 - smoothstep(0.05, 0.3, l.y));
   }
   return vec2f(vis, under);
@@ -350,29 +355,22 @@ ${WGSL_CAR_PROFILE}
 // ---- cars in the light of the lamps: bitmask-filtered so distant/elevated surfaces test zero cars.
 // dist/rd: the receiver-to-source distance and unit direction (the sunlight path is fixed, the lamp's is per pixel).
 fn carMaskShadow(p: vec3f, mask0: u32, height: f32, range2: f32, dist: f32, rd: vec3f, prmW: f32) -> f32 {
-  var mask = mask0;
-  if (mask == 0u) { return 1.0; }
   var vis = 1.0;
-  while (mask != 0u) {
-    let i = i32(countTrailingZeros(mask));
-    mask &= mask - 1u;
-    let c0 = carU.cars[i * 4];
-    let dp = p - c0.xyz;
+  for (var mask = mask0; mask != 0u; mask &= mask - 1u) {
+    let c = carU.cars[countTrailingZeros(mask)];
+    let dp = p - c.origin;
     if (dp.y >= height || dot(dp, dp) >= range2) { continue; }
-    let c1 = carU.cars[i * 4 + 1]; let c2 = carU.cars[i * 4 + 2]; let c3 = carU.cars[i * 4 + 3];
-    let hx = c0.w; let hy = c1.w * 0.5; let hz = c2.w;
-    let bound = length(vec3f(hx, hy, hz)) + 0.3;
-    let Y = c2.xyz;
-    let oc = c0.xyz + Y * hy - p;
+    let h = carHalfSize(c);
+    let bound = length(h) + 0.3;
+    let oc = c.origin + c.up * h.y - p;
     let t = dot(oc, rd);
     if (t <= -bound || t >= dist + bound || dot(oc, oc) - t * t > bound * bound) { continue; }
-    let X = c1.xyz; let Z = c3.xyz;
-    let a = vec3f(-dot(oc, X), -dot(oc, Y), -dot(oc, Z));
-    if (abs(a.x) < hx + 0.05 && a.y > 0.07 - hy && abs(a.z) < hz + 0.05) { continue; }
-    let b = vec3f(dot(rd, X), dot(rd, Y), dot(rd, Z));
-    if (all(abs(a + b * dist) < vec3f(hx, hy, hz) + 0.3)) { continue; }
-    let hit = carProfile(a + vec3f(0.0, hy, 0.0), b, dist, vec3f(hx, 2.0 * hy, hz));
-    let w = clamp(prmW * hit.y / (max(dist - hit.y, 0.5) * hx), 0.07, 0.45);
+    let a = -oc * carAxes(c);
+    if (abs(a.x) < h.x + 0.05 && a.y > 0.07 - h.y && abs(a.z) < h.z + 0.05) { continue; }
+    let b = rd * carAxes(c);
+    if (all(abs(a + b * dist) < h + 0.3)) { continue; }
+    let hit = carProfile(a + vec3f(0.0, h.y, 0.0), b, dist, vec3f(c.hx, c.height, c.hz));
+    let w = clamp(prmW * hit.y / (max(dist - hit.y, 0.5) * c.hx), 0.07, 0.45);
     vis *= smoothstep(1.0 - w, 1.0 + 0.5 * w, sqrt(hit.x));
     if (vis < 0.004) { return 0.0; }
   }
@@ -382,18 +380,17 @@ fn carMaskShadow(p: vec3f, mask0: u32, height: f32, range2: f32, dist: f32, rd: 
 // taken a hand's breadth over: a penumbra reaches past the box's own shadow.
 fn carsAcross(p: vec3f, L: vec3f) -> f32 {
   var end = 0.0;
-  var mask = gCarMasks.z;
-  while (mask != 0u) {
-    let i = i32(countTrailingZeros(mask));
-    mask &= mask - 1u;
-    let c0 = carU.cars[i * 4]; let c1 = carU.cars[i * 4 + 1]; let c2 = carU.cars[i * 4 + 2]; let c3 = carU.cars[i * 4 + 3];
-    let X = c1.xyz; let Y = c2.xyz; let Z = c3.xyz;
-    let h = vec3f(c0.w, c1.w * 0.5, c2.w);
-    let oc = p - c0.xyz - Y * h.y;
-    let a = vec3f(dot(oc, X), dot(oc, Y), dot(oc, Z)); let d = vec3f(dot(L, X), dot(L, Y), dot(L, Z));
+  for (var mask = gCarMasks.z; mask != 0u; mask &= mask - 1u) {
+    let c = carU.cars[countTrailingZeros(mask)];
+    let h = carHalfSize(c);
+    let oc = p - c.origin - c.up * h.y;
+    let t = dot(oc, L);
+    let bound = h + 0.12;
+    if (dot(oc, oc) - t*t > dot(bound, bound) + 0.03) { continue; }
+    let a = oc * carAxes(c); let d = L * carAxes(c);
     if (abs(a.x) < h.x + 0.05 && a.y > 0.07 - h.y && abs(a.z) < h.z + 0.05) { continue; }
     let b = select(vec3f(1e-5), d, abs(d) > vec3f(1e-5));
-    let k = (h + 0.12) / abs(b); let n = a / b;
+    let inv = 1.0 / b; let k = bound * abs(inv); let n = a * inv;
     let t0 = -n - k; let t1 = k - n;
     let out = min(t1.x, min(t1.y, t1.z));
     if (max(max(t0.x, t0.y), max(t0.z, 0.0)) < out) { end = max(end, out); }
@@ -407,22 +404,17 @@ fn lampShadowMask(l: Light, p: vec3f, mask0: u32, height: f32, range2: f32) -> f
   return carMaskShadow(p, mask0, height, range2, dist, d3 / dist, l.prm.w);
 }
 // ---- lacquer in the light of the sun and the lamps
-// GGX with 1 - (N.H)^2 taken from the cross product: D_GGX's guard against a zero outweighs the peak of a lobe this
-// narrow, which took nearly all of the sun's glint off the paint.
-fn coatLobe(N: vec3f, H: vec3f, a2: f32) -> f32 {
-  let c = cross(N, H); let nh = dot(N, H);
-  let d = a2 * nh * nh + dot(c, c);
-  return a2 / max(PI * d * d, 1e-12);   // (H is zero where the view runs straight into the light)
-}
-// Its alpha squared: lacquer's own waviness (wider than the sun's disc) and the panel's curvature across a pixel, as
+// The sun disc drawn below has this projected solid angle.
+const SUN_AREA = 1.037e-4;
+// Lacquer alpha squared: lacquer's own waviness (wider than the sun's disc) and the panel's curvature across a pixel, as
 // common.js specAA does for the layer below, so that far away a glint dims instead of flickering. The flatter side of
 // each axis counts, which leaves out the edge of a panel. (Stays under the 0.16 that marks a road's layer.)
 fn coatAlpha2(pix: vec2i, N: vec3f) -> f32 {
   let last = vec2i(view.size.xy) - 1;
-  let l = octDecode(textureLoad(gNormal, clamp(pix - vec2i(1, 0), vec2i(0), last), 0).xy) - N;
-  let r = octDecode(textureLoad(gNormal, clamp(pix + vec2i(1, 0), vec2i(0), last), 0).xy) - N;
-  let u = octDecode(textureLoad(gNormal, clamp(pix - vec2i(0, 1), vec2i(0), last), 0).xy) - N;
-  let d = octDecode(textureLoad(gNormal, clamp(pix + vec2i(0, 1), vec2i(0), last), 0).xy) - N;
+  let l = surfaceNormal(textureLoad(gNormal, clamp(pix - vec2i(1, 0), vec2i(0), last), 0)) - N;
+  let r = surfaceNormal(textureLoad(gNormal, clamp(pix + vec2i(1, 0), vec2i(0), last), 0)) - N;
+  let u = surfaceNormal(textureLoad(gNormal, clamp(pix - vec2i(0, 1), vec2i(0), last), 0)) - N;
+  let d = surfaceNormal(textureLoad(gNormal, clamp(pix + vec2i(0, 1), vec2i(0), last), 0)) - N;
   let variance = max(min(dot(l, l), dot(r, r)), min(dot(u, u), dot(d, d)));
   return sq(0.094 * 0.094) + min(0.099 * variance, 0.016);
 }
@@ -431,128 +423,114 @@ fn coatAlpha2(pix: vec2i, N: vec3f) -> f32 {
 fn coatPass(nl: f32, nv: f32, coat: f32) -> f32 {
   return (1.0 - coat * F_Schlick1(0.04, nl)) * (1.0 - coat * F_Schlick1(0.04, nv)) / (1.0 - 0.04 * coat);
 }
+
 // ---- local lamps. Each lamp is loaded once, the range and cone tests run before the surface BRDF terms, projectors
 // read the frame packed on the CPU, and the per-pixel BRDF (aBase, road aggregate terms) is shared across all lamps.
-fn evalLamp(l: Light, index: i32, p: vec3f, N: vec3f, Vv: vec3f, diffC: vec3f, f0: vec3f, nv: f32, wrap: f32, layer: vec2f, aBase: f32, aggK: vec2f) -> vec3f {
+fn evalLamp(l: Light, index: i32, p: vec3f, N: vec3f, Vv: vec3f, diffC: vec3f, f0: vec3f, nv: f32, wrap: f32, layer: vec2f, aBase: f32, aggK: vec2f, reflector: bool) -> vec3f {
   let delta = l.pos.xyz - p;
   let d2 = dot(delta, delta);
   let r2 = l.pos.w * l.pos.w;
   if (d2 >= r2 || d2 < 1e-8) { return vec3f(0.0); }
   let invD = inverseSqrt(d2);
   let Ld = delta * invD;
-  var I = 1.0;
-  if (l.color.w > 0.5 && l.color.w < 1.5) {
-    let cd = dot(-Ld, l.dir.xyz);
-    if (cd <= l.dir.w) { return vec3f(0.0); }
-    I = sat((cd - l.dir.w) * l.prm.x);
-    I = I * I * (3.0 - 2.0 * I);
-    if (I <= 0.0005) { return vec3f(0.0); }
-  }
   let nl = dot(N, Ld);
   let radius = min(0.5, l.prm.w * invD);
   if (nl <= -max(wrap, radius)) { return vec3f(0.0); }
-  var E = vec3f(0.0);
-  if (l.color.w >= 1.5) {
-    let cd = dot(-Ld, l.dir.xyz);
-    var uv: vec2f;
-    if (index >= 0) {
-      if (cd < lightU.frames[2 * index + 1].w) { return vec3f(0.0); }
-      uv = beamUV(index, -Ld, cd);
-    } else {
-      if (cd < inverseSqrt(1.0 + l.prm.y * l.prm.y)) { return vec3f(0.0); }
-      uv = beamCoords(l, -Ld).xy;
-    }
-    let falloff = sat(1.0 - sq(d2 / r2));
-    E = l.color.rgb * beamProfile(uv) * (falloff * falloff / max(0.67 + d2, 0.3));
-  } else {
-    let win = sat(1.0 - (d2 * d2) / (r2 * r2));
-    E = l.color.rgb * (I * win * win / max(d2, 0.3));
-  }
+  let E = lightIrradianceDir(index, l, Ld, d2, r2, 0.3);
   if (all(E <= vec3f(0.0))) { return vec3f(0.0); }
   let cosine = max(0.0, nl) + 0.25 * sq(max(radius - abs(nl), 0.0)) / max(radius, 0.0001);
   var diff = cosine;
   if (wrap != 0.0) { diff = max(cosine, sat((nl + wrap) / (1.0 + wrap))); }
   if (cosine <= 0.0) { return diffC * (diff / PI) * E; }
   let hv = Ld + Vv;
-  let H = hv * inverseSqrt(max(dot(hv, hv), 1e-8));
-  let nh = sat(dot(N, H)); let vh = sat(dot(Vv, H));
-  let F = F_Schlick(f0, vh);
-  let a = min(1.0, aBase + 0.5 * radius);
+  let center = sat(0.5 * length(hv));
+  let shape = diskShape(N, hv, nv, radius * radius);
+  let base = lampImage(shape, center, nv, cosine, radius, aBase);
+  let F = F_Schlick(f0, base.x);
   var diffReturn = 1.0;
-  if (layer.y >= 0.16) {
+  if (reflector && l.color.w > 1.5) {
+    // C4 sheeting, 49 CFR 571.108 Table XVI-c. Fit the return at
+    // 0.2° and 0.5°. A nearby lens broadens it at constant energy.
+    let deltaDir = Vv - Ld;
+    let spread = 1.0 + 18044.0 * radius * radius;
+    let front = smoothstep(0.59, 0.9, cosine);
+    diffReturn += 823.0 * front * spread / sq(spread + 18044.0 * dot(deltaDir, deltaDir));
+  } else if (layer.y >= 0.16) {
     let back = sat((dot(Vv, Ld) - nv * cosine) / max(0.1, max(cosine, nv)));
     diffReturn = 1.0 + back * aggK.x - aggK.y;
   }
   var brdf = diffC * (vec3f(1.0) - F) * (diff * diffReturn / PI)
-           + F * (D_GGX(nh, a) * V_Smith(nv, cosine, a) * cosine * min(1.0 + layer.x, 1.0));
+           + F * (base.y * min(1.0 + layer.x, 1.0));
   if (layer.x != 0.0) {
-    let ac = min(1.0, layer.y + 0.5 * radius);
-    let Fc = abs(layer.x) * F_Schlick1(0.04, vh);
-    // (no mirror image is brighter than the lamp itself)
-    let image = min(coatLobe(N, H, ac * ac) * V_Smith(nv, cosine, ac) * cosine, 1.0 / (PI * (radius * radius + 1e-4)));
+    let coat = lampImage(shape, center, nv, cosine, radius, layer.y);
+    let Fc = abs(layer.x) * F_Schlick1(0.04, coat.x);
     let through = select(select(coatPass(cosine, nv, layer.x), 1.0 - Fc, layer.y >= 0.16), 1.0, layer.x < 0.0);
-    brdf = brdf * through + vec3f(Fc * image);
+    brdf = brdf * through + vec3f(Fc * coat.y);
   }
   return brdf * E;
 }
-// A lamp's light e at p, shadowed by the cars that its sector table (fixed: the static lamps') lists. Light too dim
-// to see skips the shadow test.
+${BODY_LIGHT}
+// Test the receiving car against its own mesh, then use lamp sectors for other vehicles.
 fn carShadowed(e: vec3f, l: Light, p: vec3f, id: u32, fixed: bool) -> vec3f {
   let beam = l.color.w > 1.5;
   let cm = select(gCarMasks.x, gCarMasks.y, beam);
-  if (cm == 0u || max(e.r, max(e.g, e.b)) * view.preExp.x <= 0.0004) { return e; }
+  if (max(e.r, max(e.g, e.b)) * view.preExp.x <= 0.0004) { return e; }
+  var lit = e;
+  if (gOwnCar >= 0 && (fixed || !beam)) {
+    lit *= bodyOpen(l.pos.xyz - p);
+    if (all(lit == vec3f(0.0))) { return lit; }
+  }
+  if (cm == 0u) { return lit; }
   var casters: u32;
   if (fixed) { casters = fixedCasters(id, p.xz - l.pos.xz); } else { casters = shadowCasters(i32(id), p.xz - l.pos.xz); }
-  return e * lampShadowMask(l, p, cm & casters, select(3.5, 6.0, beam), select(484.0, 3025.0, beam));
+  return lit * lampShadowMask(l, p, cm & casters, select(3.5, 6.0, beam), select(484.0, 3025.0, beam));
 }
-fn localLightsShadowed(p: vec3f, N: vec3f, Vv: vec3f, diffC: vec3f, f0: vec3f, rough: f32, nv: f32, wrap: f32, layer: vec2f, under: f32, cb: vec2u, moving: u32, reflector: bool) -> vec3f {
+fn localLightsShadowed(p: vec3f, N: vec3f, Vv: vec3f, diffC: vec3f, f0: vec3f, rough: f32, nv: f32, wrap: f32, layer: vec2f, under: f32, cb: vec2u, moving: u32, staticVis: f32, reflector: bool) -> vec3f {
   var sum = vec3f(0.0);
+  if (gOwnCar >= 0) { prepareBody(p, N); }
   let aBase = max(0.094 * 0.094, rough * rough);
   var aggK = vec2f(0.0);
   if (layer.y >= 0.16) {
     let sigma2 = sq(0.88 * rough * rough);
     aggK = vec2f(0.45 * sigma2 / (sigma2 + 0.09), 0.5 * sigma2 / (sigma2 + 0.33));
   }
-  var slots = cb.y;
-  while (slots != 0u) {
-    let k = countTrailingZeros(slots);
-    slots &= slots - 1u;
-    let id = cellLamp(cb.x, k);
+  for (var slots = cb.y; slots != 0u; slots &= slots - 1u) {
+    let id = firstLamp(cb.x, slots);
     let l = staticLights[id];
-    let lv = select(lightU.head2.y, 1.0, l.pos.w < 0.0);
+    let lv = staticLampLevel(id);
     if (lv == 0.0) { continue; }
-    sum += carShadowed(evalLamp(l, -1, p, N, Vv, diffC, f0, nv, wrap, layer, aBase, aggK) * lv * under, l, p, id, true);
+    sum += carShadowed(evalLamp(l, -1, p, N, Vv, diffC, f0, nv, wrap, layer, aBase, aggK, false) * lv * under, l, p, id, true);
   }
-  var candidates = moving;
+  sum *= staticVis;
   let projN = i32(lightU.head2.w);
-  while (candidates != 0u) {
+  for (var candidates = moving; candidates != 0u; candidates &= candidates - 1u) {
     let i = i32(countTrailingZeros(candidates));
-    candidates &= candidates - 1u;
     let l = lightU.dyn[i];
-    var diffuse = diffC;
-    if (reflector && l.color.w > 1.5) {
-      // Narrow return cone around the light, fading for spectators
-      // off the car axis. No emission when the headlights sweep away.
-      let align = dot(Vv, normalize(l.pos.xyz - p));
-      diffuse *= 1.0 + 38.0 * sq(smoothstep(0.982, 0.999, align));
+    // Even dim beams add up inside a cockpit. Reject the receiving
+    // body's shadow before evaluating the beam or applying the cutoff.
+    var open = 1.0;
+    if (gOwnCar >= 0 && i >= projN && l.color.w > 1.5) {
+      let delta = l.pos.xyz - p;
+      let d2 = dot(delta, delta);
+      if (d2 < 1e-8 || d2 >= l.pos.w * l.pos.w || (wrap == 0.0 && dot(delta, N) < -l.prm.w - 0.0001)) { continue; }
+      open = bodyOpen(delta);
+      if (open == 0.0) { continue; }
     }
+    let e = open * evalLamp(l, i, p, N, Vv, diffC, f0, nv, wrap, layer, aBase, aggK, reflector);
     if (i < projN) {
-      let e = evalLamp(l, i, p, N, Vv, diffuse, f0, nv, wrap, layer, aBase, aggK);
       if (max(e.r, max(e.g, e.b)) * view.preExp.x <= 0.0004) { sum += e; } else { sum += e * beamVisibility(i, p, N, true); }
       continue;
     }
-    sum += carShadowed(evalLamp(l, i, p, N, Vv, diffuse, f0, nv, wrap, layer, aBase, aggK) * under, l, p, u32(i), false);
+    sum += carShadowed(e * under, l, p, u32(i), false);
   }
   return sum;
 }
 ${WGSL_SURROUNDINGS}
-// What the flakes or the carbon beneath a car's lacquer mirror: the light that stands about the car (surroundings.js) where the panel
-// lets it in, and where the car hides it, the car's own panels, which send on about what arrives here from everywhere
-// (gb: the traced diffuse light, irradiance / pi). ao: the middle of the open part of the sky and its share (ssao.js): a floor
-// under a sidepod shines away from the car, not into it. a: 0 where there is no map (a mirror's view, the lower tiers).
+// Flakes see local reflections where the panel is open, traced diffuse light (gb, E/π) elsewhere.
+// Steer the lobe into the visible sky cone (ao). Alpha zero means the surroundings map is unavailable.
 fn flakeLight(p: vec3f, N: vec3f, R: vec3f, nv: f32, rough: f32, gb: vec3f, ao: vec4f) -> vec4f {
   let car = u32(gOwnCar);
-  let origin = carU.cars[car * 4u].xyz; let up = carU.cars[car * 4u + 2u].xyz;
+  let origin = carU.cars[car].origin; let up = carU.cars[car].up;
   // (no light arrives from below the panel: at a glancing angle the lobe that is left leans away from it)
   let lobe = normalize(R + N * max(2.0 * rough * rough - dot(R, N), 0.0));
   let s = aroundLobe(car, aroundFrom(p, lobe, origin, up));
@@ -561,68 +539,47 @@ fn flakeLight(p: vec3f, N: vec3f, R: vec3f, nv: f32, rough: f32, gb: vec3f, ao: 
   let free = sat(1.0 + 1.2 * (dot(lobe, ao.xyz) - sqrt(1.0 - ao.w)));
   return vec4f(mix(gb, s.rgb, open * free * specOcclusion(nv, ao.w, rough)), 1.0);
 }
-// Traced reflections (rgb premultiplied by confidence a):
-//   - rs == 1 (Ultra full-res): direct 1-tap lookup (already denoised by ssr-resolve; saves 6-32 loads/px!).
-//   - rs == 2 (Medium/High half-res): 2x2 depth-, normal- and roughness-aware bilateral upsample.
+// Reflected radiance is premultiplied by confidence. A moving hit adds 2 to alpha.
+// Lacquer is always full size. The remaining pixels use one or two samples per axis
+// at half size, with equal bilinear weights because the rays lie on even pixels.
 var<private> gSsrDyn: f32 = 0.0;
-fn ssrAt(fragPos: vec2f, z: f32, depth: f32, N: vec3f, rough: f32, coated: bool) -> vec4f {
-  gSsrDyn = 0.0;
+fn ssrAt(pix: vec2i, depth: f32, N: vec3f, rough: f32, coated: bool) -> vec4f {
   let rs = i32(view.misc2.y);
-  if (view.pad.z > 0.5 || rs < 1) { return vec4f(0.0); }             // (a mirror's view, or no reflections)
-  let invPre = 1.0 / max(view.preExp.x, 1e-12);
-  if (coated) { let t = textureLoad(ssrTex, vec2i(fragPos), 0); return vec4f(t.rgb * invPre, t.a); }
-  let lod = rs - 1;
-  let dim = vec2i(textureDimensions(ssrTex, lod)) - vec2i(1);
-  if (rs <= 1) {
-    var t = textureLoad(ssrTex, clamp(vec2i(fragPos), vec2i(0), dim), 0);
-    let fl = step(1.5, t.a);
-    t.a = max(t.a - 2.0 * fl, 0.0);
-    gSsrDyn = fl;
-    return vec4f(t.rgb * invPre, t.a);
+  if (view.pad.z > 0.5 || rs < 1) { return vec4f(0.0); }
+  let scale = vec4f(vec3f(1.0 / max(view.preExp.x, 1e-12)), 1.0);
+  if (coated || rs == 1) {
+    var t = textureLoad(ssrTex, pix, 0);
+    gSsrDyn = select(step(1.5, t.a), 0.0, coated);
+    t.a = max(t.a - 2.0 * gSsrDyn, 0.0);
+    return t * scale;
   }
-  let invRs = 1.0 / f32(rs);
-  let f = (fragPos - 0.5) * invRs;
-  let i0 = vec2i(floor(f)); let w = fract(f);
-  let full = vec2i(view.size.xy) - 1;
-  var sum = vec4f(0.0); var wsum = 0.0; var dsum = 0.0; var fbW = 0.0;
-  let wx0 = w.x == 0.0; let wy0 = w.y == 0.0;
-  for (var j = 0; j < 2; j++) { for (var i = 0; i < 2; i++) {
-    if ((i == 1 && wx0) || (j == 1 && wy0)) { continue; }      // (bilinear weight exactly 0)
-    let q = clamp(i0 + vec2i(i, j), vec2i(0), dim);
-    var t = textureLoad(ssrTex, q, lod);
+  let base = pix >> vec2u(1u);
+  let last = vec2i(textureDimensions(ssrTex, 1)) - 1;
+  let mask = pix & vec2i(1);
+  let n = (1 + mask.x) * (1 + mask.y);
+  var sum = vec4f(0.0); var wsum = 0.0; var dsum = 0.0;
+  var fb = vec4f(0.0); var fbW = 0.0;
+  for (var k = 0; k < 4; k++) {
+    let o = vec2i(k & 1, k >> 1);
+    if (any(o > mask)) { continue; }
+    let q = min(base + o, last);
+    var t = textureLoad(ssrTex, q, 1);
+    if (t.a < 0.0) { continue; }   // Lacquer marker from resolve in ssr.js
+    let p = q * 2;
     let fl = step(1.5, t.a);
     t.a = max(t.a - 2.0 * fl, 0.0);
-    let pq = min(q * rs, full);
-    if (coatedMat(textureLoad(gMaterial, pq, 0))) { continue; }      // (that texel holds what the lacquer mirrors)
-    let dq = max(textureLoad(gDepth, pq, 0), 1e-7);
-    let nrq = textureLoad(gNormal, pq, 0);
-    let bw = mix(1.0 - w.x, w.x, f32(i)) * mix(1.0 - w.y, w.y, f32(j));
-    // (view depth difference relative to z = near/depth is |depth - dq| / dq)
+    let dq = max(textureLoad(gDepth, p, 0), 1e-7);
+    let nr = textureLoad(gNormal, p, 0);
     let dw = dq / (0.01 * dq + abs(depth - dq) * 30.0);
-    let nd = sat(dot(octDecode(nrq.xy), N)); let nd2 = nd * nd;
+    let nd = sat(dot(surfaceNormal(nr), N)); let nd2 = nd * nd;
     let nw = nd2 * nd2 * nd2;
-    let rw = 1.0 / (0.08 + abs(nrq.z - rough) * 4.0);
-    let wt = bw * dw * nw * rw;
+    let rw = 1.0 / (0.08 + abs(nr.z - rough) * 4.0);
+    let wt = dw * nw * rw;
     sum += t * wt; wsum += wt; dsum += fl * wt;
-    fbW += bw * dw;
-  } }
-  if (wsum > 1e-5) { gSsrDyn = dsum / wsum; let out = sum / wsum; return vec4f(out.rgb * invPre, out.a); }
-  gSsrDyn = 0.0;
-  if (fbW <= 0.0) { return vec4f(0.0); }
-  // Rare fallback (all four normal/depth weights vanished): the depth-only bilateral average, recomputed from the
-  // same taps without keeping its accumulator through the common path.
-  var fbSum = vec4f(0.0);
-  for (var j = 0; j < 2; j++) { for (var i = 0; i < 2; i++) {
-    if ((i == 1 && wx0) || (j == 1 && wy0)) { continue; }
-    let q = clamp(i0 + vec2i(i, j), vec2i(0), dim);
-    var t = textureLoad(ssrTex, q, lod);
-    t.a = max(t.a - 2.0 * step(1.5, t.a), 0.0);
-    let dq = max(textureLoad(gDepth, min(q * rs, full), 0), 1e-7);
-    let bw = mix(1.0 - w.x, w.x, f32(i)) * mix(1.0 - w.y, w.y, f32(j));
-    fbSum += t * (bw * (dq / (0.01 * dq + abs(depth - dq) * 30.0)));
-  } }
-  let fb = fbSum / max(fbW, 1e-6);
-  return vec4f(fb.rgb * invPre, fb.a);
+    fb += t * dw; fbW += dw;
+  }
+  if (wsum > 1e-5 * f32(n)) { gSsrDyn = dsum / wsum; return (sum / wsum) * scale; }
+  return (fb / max(fbW, 1e-6 * f32(n))) * scale;
 }
 // Lake reflections: verify shifted taps lie on lake pixels (world y < ff.lake) rather than matching sloping bed depth.
 fn lakeSsrAt(fragPos: vec2f) -> vec4f {
@@ -644,7 +601,7 @@ fn lakeSsrAt(fragPos: vec2f) -> vec4f {
     let ndc = uvToNdc((vec2f(pq) + 0.5) * view.size.zw) - view.jitter.xy;
     let ry = view.camRight.y * ndc.x * view.misc.x + view.camUp.y * ndc.y * view.misc.y + view.camFwd.y;
     let wy = view.camPos.y + ry * (view.camRight.w / dq);
-    if (wy >= ff.lake - 0.02) { continue; }
+    if (wy >= ff.lake) { continue; }
     var t = textureLoad(ssrTex, q, lod);
     t.a = max(t.a - 2.0 * step(1.5, t.a), 0.0);
     let bw = mix(1.0 - w.x, w.x, f32(i)) * mix(1.0 - w.y, w.y, f32(j));
@@ -653,8 +610,16 @@ fn lakeSsrAt(fragPos: vec2f) -> vec4f {
   let out = sum / max(wsum, 1e-6);
   return vec4f(out.rgb / max(view.preExp.x, 1e-12), out.a);
 }
-${wgslFog('irrCube', 'cu.extra.z')}
-${WGSL_FOG_VALLEY('irrCube')}
+// Aerial perspective, valley mist and water use the same zenith irradiance. Sample
+// once per triangle vertex to leave the 16th fragment texture for integrated haze.
+struct AirVertex { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) up: vec3f }
+@vertex fn vs_air(@builtin(vertex_index) i: u32) -> AirVertex {
+  let v = fullscreenVertex(i);
+  return AirVertex(v.pos, v.uv, textureSampleLevel(irrCube, lin, vec3f(0, 1, 0), 0.0).rgb);
+}
+var<private> fogUp: vec3f;
+${wgslFog('fogUp', 'cu.extra.z')}
+${WGSL_FOG_VALLEY}
 // Beyond the solar depth cascades, use the two-part profile of cars above the receiver. The sun path is the
 // fixed length SUN_REACH along the unit L.
 fn carSunShadow(p: vec3f, L: vec3f) -> f32 {
@@ -726,7 +691,7 @@ fn contactShadow(p: vec3f, L: vec3f, dist: f32, ndl: f32, noise: f32) -> f32 {
     if (dz > lo && dz < hi) {
       // (grass blades cast no contact shadow: a blade a pixel wide in the depth buffer blacked out whole pixels of
       // the soil seen between the blades, a different set of them every frame, which peppered every sunlit verge)
-      if (i32(textureLoad(gMaterial, sq, 0).r * 255.0 + 0.5) == ${MODEL.GRASS}) { continue; }
+      if (surfaceModel(textureLoad(gMaterial, sq, 0)) == ${MODEL.GRASS}) { continue; }
       // Taken to be as thick as it is wide: well behind a stay, a wire or a wiper the ray is in the open again.
       let wide = 0.5 * dz * focal / c.w;
       let near = c.w - 0.45 * dz;
@@ -800,54 +765,60 @@ fn stars(dir: vec3f) -> f32 {
   return smoothstep(0.1, 0.02, d) * pow(hash21(cell * 1.31 + face * 11.0), 22.0);
 }
 
-// ---- lake
-// The wind sea of a small lake. Gusts roughen the water in drifting patches (cat's paws) and leave slicks between
-// them; the waves are a handful of travelling trains (analytic, so nothing tiles) carrying ripples from the noise
-// texture. Waves smaller than a pixel are not dropped: their slopes go into a variance that widens the glitter,
-// lowers the grazing reflectance and lifts the mirrored sky, which is how water looks from a distance.
-// (A cat's paw is the footprint of one gust on the water, some tens to a few hundred metres across with soft,
-// lobed edges: Dorman & Mollo-Christensen 1973, "Observation of the structure on moving gust patterns over a water
-// surface". The gust field takes only the noise's broad octaves, patches of a hundred metres and more with soft
-// edges: read at full detail it held metre-scale octaves, and a narrow threshold turned them into a speckle of dark
-// blotches in the sun's glitter seen from above.
-// foot: metres per pixel, which blurs the field further where even that is finer than a pixel.)
-// fl: log2(max(foot, 1e-3) * 1024), shared with waterSlope and the ripple LOD.
+${WGSL_RAIN_RINGS}
+// Drifting gust patches follow Dorman & Mollo-Christensen (1973), “Observation of the structure on
+// moving gust patterns over a water surface”. Sample only broad octaves to avoid speckling at altitude.
+// The travelling waves carry smaller ripples. Subpixel slopes broaden glitter and change the grazing
+// response. foot is metres per pixel and fl = log2(max(foot, 1e-3) * 1024) also sets ripple LOD.
 fn waterGust(xz: vec2f, fl: f32) -> f32 {
-  let t = ff.time; let w = view.wind.xy;
+  let t = view.wind.w; let w = view.wind.xy;
   let g = textureSampleLevel(noiseTex, rep, xz / 1500.0 - w * t * 0.0017, max(4.0, fl - ${WATER_LOG.gust1})).r * 0.65
         + textureSampleLevel(noiseTex, rep, xz / 420.0 - w * t * 0.006 + vec2f(0.41, 0.13), max(3.5, fl - ${WATER_LOG.gust2})).r * 0.35;
-  return smoothstep(0.32, 0.68, g);
+  return mix(smoothstep(0.32, 0.68, g), 1.0, 0.45 * view.misc.z);
 }
-// xy: surface slope (dh/dx, dh/dz) of the waves a pixel can resolve; z: slope variance of the rest.
-// foot: metres covered by a pixel on the water; fl: shared LOD; gust: 0 slick .. 1 ruffled.
-fn waterSlope(xz: vec2f, foot: f32, fl: f32, gust: f32) -> vec3f {
-  let t = ff.time; let w = view.wind.xy;
-  // real crests wander and come in groups: warp the plane the trains run over and vary each train's height
-  // (only the broad octaves of the noise: a finer warp curls the crests into marbling)
-  // (read no finer than the pixel's footprint: the group heights set the variance of the waves a distant pixel
-  // cannot resolve, and an aliased group field shows from altitude as a speckle of dark and glinting blotches)
-  let m1 = textureSampleLevel(noiseTex, rep, xz / 131.0 + w * t * 0.003, max(5.0, fl - ${WATER_LOG.m1}));
-  let m2 = textureSampleLevel(noiseTex, rep, xz.yx / 57.0 - w.yx * t * 0.005 + vec2f(0.17, 0.55), max(4.5, fl - ${WATER_LOG.m2}));
-  let xw = xz + (m1.ra - 0.45) * 3.4 + (m2.ra - 0.45) * 0.9;
-  // The wind's bearing: cos/sin of atan2(wind.y, wind.x), and the spread trains are constants (WATER_TRAINS).
-  let wl = length(w);
-  let invWl = 1.0 / max(wl, 1e-8);
-  let cw = select(1.0, w.x * invWl, wl > 1e-8);
-  let sw = select(0.0, w.y * invWl, wl > 1e-8);
-  let invFoot = 1.0 / max(foot, 1e-6);
-  var sl = vec2f(0.0); var v = 0.0;
-${WATER_TRAINS}  // capillary ripples: two drifting noise layers read as a slope field
+// xy = resolved slope. zw = total and view-direction variance of the unresolved slopes (Bruneton et al., eq. 25).
+// Filter each train along its wave vector. At grazing incidence a pixel can
+// span many full waves along one bearing and only part of a crest across it.
+fn waterSlope(xz: vec2f, dx: vec2f, dy: vec2f, foot: f32, fl: f32, gust: f32) -> vec4f {
+${WAVE_FIELD}  let horiz = xz - view.camPos.xz;
+  let az = horiz * inverseSqrt(max(1e-8, dot(horiz, horiz)));
+  var sl = vec2f(0.0); var variance = vec2f(0.0);
+${waterTrains(false)}  // capillary ripples: two drifting noise layers read as a slope field
   let lod = max(0.0, fl - ${WATER_LOG.rip});
   let rk = sat(1.0 - (lod - 2.0) / 5.0);
   let ra = 0.085 * mix(0.03, 1.0, gust);
   if (rk > 0.0) {
-    let r1 = textureSampleLevel(noiseTex, rep, xz / 6.1 + w * t * 0.05, lod).rb - 0.5;
+    let r1 = textureSampleLevel(noiseTex, rep, xz / 6.1 - w * t * 0.05, lod).rb - 0.5;
     let r2 = textureSampleLevel(noiseTex, rep, xz.yx / 2.3 - w.yx * t * 0.08 + vec2f(0.37, 0.61), lod + 1.4).rb - 0.5;
     sl += (r1 * 2.6 + r2 * 2.0) * ra * rk;
   }
-  v += ra * ra * 0.5 * (1.0 - rk * rk);
-  return vec3f(sl, v);
+  let fine = 1.0 - smoothstep(0.2, 2.3, foot);
+  let chop = 0.26 * mix(0.12, 1.0, gust);
+  sl += packet.xy * (fine * chop);
+  let lost = ra * ra * 0.5 * (1.0 - rk * rk) + 0.032 * chop * chop * (1.0 - fine * fine);
+  variance += vec2f(1.0, 0.5) * lost;
+  // The dispersion relation sets wave speed. Wind pumps energy into
+  // the slopes. Falling drops also roughen the sheltered water.
+  sl *= view.wind.z;
+  variance *= view.wind.z * view.wind.z;
+  if (view.misc.z > 0.0) {
+    sl += view.misc.z * rainRings(xz, foot, 1.0, dx, dy);
+    let dr = 0.00075 * view.misc.z * smoothstep(0.003, 0.025, foot);
+    variance += vec2f(1.0, 0.5) * dr;
+  }
+  return vec4f(sl, variance);
 }
+// Small-slope refraction shifts the sun footprint in proportion to slope. Use its 2×2 Jacobian
+// determinant to focus the beam and attenuate fine structure with depth.
+fn bedFocus(xz: vec2f, dx: vec2f, dy: vec2f, fl: f32, depth: f32, gain: f32) -> f32 {
+  let gust = waterGust(xz, fl);
+${WAVE_FIELD}  var hessian = vec3f(0.0);
+${waterTrains(true)}  let j = vec3f(1.0, 0.0, 1.0) + hessian * (depth * gain * view.wind.z);
+  let area = j.x * j.z - j.y * j.y;
+  // Limit contrast near a focus, where the finite solar disc matters.
+  return clamp((1.0 - area) / max(area, 0.7), -0.55, 0.85);
+}
+
 // What the lake mirrors from pw along R (the traced reflection goes over it in water()): sky and clouds from the
 // panorama, the land by marching the far height field. Radiance in nits with aerial perspective applied.
 // up: sky irradiance / pi on a level surface.
@@ -861,38 +832,65 @@ fn lakeReflection(pw: vec3f, R: vec3f, L: vec3f, up: vec3f) -> vec3f {
   }
   return refl;
 }
+// Intersect the refracted ray with the visible bed. One secant correction
+// suffices on a bank. Reject land and sky at both taps and fade at screen edges.
+fn refractedBed(pw: vec3f, T: vec3f, bed: vec3f, depth: f32) -> vec4f {
+  let fallback = vec4f(bed, depth);
+  if (depth < 0.001 || depth > 35.0 || T.y >= -0.2) { return fallback; }
+  let eye = view.camPos.y - ff.lake;
+  var h = depth;
+  var weight = 1.0;
+  var q = vec2i(0);
+  for (var i = 0; i < 2; i++) {
+    let clip = view.viewProj * vec4f(pw - T * (h / T.y), 1.0);
+    let pt = ndcToUv(clip.xy / max(0.001, clip.w)) * view.size.xy;
+    let edge = min(pt, view.size.xy - pt);
+    if (clip.w <= 0.0 || any(edge <= vec2f(0.0))) { return fallback; }
+    q = vec2i(pt);
+    let z = textureLoad(gDepth, q, 0);
+    let bottom = (eye + h) * view.camRight.w / max(1e-8, z * clip.w) - eye;
+    if (z <= 0.0 || bottom <= 0.0) { return fallback; }
+    weight = min(weight, sat(min(edge.x, edge.y) * 0.12) * sat(bottom * 12.0));
+    if (i == 0) { h = depth / clamp(2.0 - bottom / depth, 0.5, 4.0); }
+    else { weight *= 1.0 - smoothstep(0.15, 0.6, abs(bottom - h) / (h + 0.25)); h = bottom; }
+  }
+  let color = textureLoad(litTex, q, 0).rgb / view.preExp.x;
+  return mix(fallback, vec4f(color, h), weight);
+}
+
 // bed: lit lake floor seen at this pixel; tw: distance to the surface; depthW: path below it; frag: this pixel
 fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, frag: vec2f) -> vec3f {
   let pw = view.camPos.xyz + ray * tw;
-  let across = tw * view.misc.y * 2.0 / view.size.y;                        // metres across a pixel
-  let foot = across / sqrt(max(-ray.y, 0.02));                              // geometric mean of its footprint on the water
+  // Differentiate cam + ray * (level - cam.y) / ray.y on the water plane.
+  let across = tw * dot(ray, view.camFwd.xyz) * (view.misc.y * 2.0 * view.size.w);
+  let slope = ray.xz / ray.y;
+  let dx = across * (view.camRight.xz - slope * view.camRight.y);
+  let dy = across * (view.camUp.xz - slope * view.camUp.y);
+  let foot = sqrt(abs(dx.x * dy.y - dx.y * dy.x));   // geometric mean for the isotropic noise
   let fl = log2(max(foot, 1e-3) * 1024.0);
   let gust = waterGust(pw.xz, fl);
-  let ws = waterSlope(pw.xz, foot, fl, gust);
+  let ws = waterSlope(pw.xz, dx, dy, foot, fl, gust);
   let Nw = normalize(vec3f(-ws.x, 1.0, -ws.y));
-  let sig = sqrt(ws.z);
+  let sig = sqrt(ws.w);
   let Vw = -ray;
   let nvw = clamp(dot(Nw, Vw), 0.001, 1.0);
   // mean Fresnel reflectance over the unresolved slopes (after Bruneton et al. 2010)
   let F = 0.02 + 0.98 * pow(1.0 - nvw, 5.0 * exp(-2.69 * sig)) / (1.0 + 22.7 * (sig * sqrt(sig)));
-  // ---- below the surface: the semi-analytic shallow-water model of Lee et al. 1998/1999 ("Hyperspectral remote
-  // sensing for shallow waters", Applied Optics 37, 38). Light reaches the bed down the refracted sun path and comes
-  // back up the refracted view, each attenuated by Beer-Lambert in the water's absorption a and backscatter b_b; the
-  // water column itself scatters back the deep-water reflectance r = (0.084 + 0.17 u) u, u = b_b / (a + b_b), of
-  // which a column of depth H holds the share 1 - exp(-(Kd + Kc) H) and passes the bed's light times
-  // exp(-(Kd + Kb) H). a: pure water (Pope & Fry 1997, at 650 / 550 / 450 nm 0.34, 0.057, 0.015 /m) with the little
-  // dissolved organic matter of a clear oligotrophic alpine lake (a_g(440) about 0.03 /m, slope 0.015 /nm) and some
-  // 0.03 /m of particles (algae, glacial flour); b_b: pure water's (Morel 1974) plus about 0.008 /m of fine mineral
-  // particles. That puts Kd(green) near 0.1 /m and the Secchi depth (about 1.7 / Kd, Poole & Atkins 1929) near
-  // 17 m, as in the clear lakes of the Alps (10 to 20 m): the bed fades out over the first twenty metres or so.
-  // Leaving the water, radiance loses n^2 and the surface transmission: the 0.52 / (1 - 1.7 r) of Lee et al. (the
-  // bed as lit above the water takes the same factor).
+  // Lee et al., “Hyperspectral remote sensing for shallow waters”, Applied Optics 37–38 (1998–99).
+  // Beer–Lambert attenuation along the refracted sun and view paths weights the bed return and
+  // water-column backscatter separately. Apply surface transmission and the refractive index correction once.
+  // Pure water absorption at 650/550/450 nm follows Pope & Fry (1997), backscatter follows Morel (1974).
+  // Add dissolved matter (0.03/m at 440 nm, slope 0.015/nm), particle absorption 0.03/m and mineral
+  // backscatter 0.008/m. Kd(green) ≈ 0.1/m gives a Secchi depth of 17 m (Poole & Atkins, 1929).
   var sunW = vec3f(0.0);
   if (cu.extra.z != 1.0 || pw.y >= cu.layer.y) { sunW = sunAtAlt(pw.y); }
   var vis = 0.0;
   if (hasSun(sunW, view.pad.y)) { vis = sunVisibility(pw, vec3f(0.0, 1.0, 0.0), L, noise) * cloudShadow(pw); }
-  let dv = depthW * max(-ray.y, 0.0);                                       // depth of the bed under this point
-  let cosT = sqrt(1.0 - (1.0 - ray.y * ray.y) / 1.77);                      // the view refracted into the water
+  let T = refract(ray, Nw, 0.75);
+  let head = depthW * -ray.y;
+  let hit = refractedBed(pw, T, bed, head);
+  let dv = hit.a;
+  let cosT = max(0.3, -T.y);
   let cosS = sqrt(1.0 - (1.0 - L.y * L.y) / 1.77);                          // and the sun
   let aW = vec3f(0.37, 0.092, 0.08);
   let bbW = vec3f(0.0071, 0.0089, 0.0122);
@@ -902,43 +900,55 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
   let Kd = kW / max(cosS, 0.3);
   let Kc = 1.03 * sqrt(1.0 + 2.4 * uW) * kW / cosT;
   let Kb = 1.04 * sqrt(1.0 + 5.4 * uW) * kW / cosT;
-  let up = textureSampleLevel(irrCube, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
+  let up = fogUp;
   let Ed = (up * PI + sunW * vis * max(L.y, 0.0)) * 0.97;                   // irradiance just under the surface
   let leave = 0.52 / (1.0 - 1.7 * rDeep);
-  let under = (Ed * rDeep * (1.0 - exp(-(Kd + Kc) * dv)) + bed * exp(-(Kd + Kb) * dv)) * leave;
+  var bottom = hit.rgb;
+  let beam = vis * sunW.y * max(L.y, 0.0) / max(Ed.y, 0.001);
+  if (beam > 0.02 && dv < 9.0 && foot < 0.55 && T.y < -0.2) {
+    let entry = pw.xz + (T.xz / -T.y + 0.75 * L.xz / cosS) * dv;
+    let focus = bedFocus(entry, dx, dy, fl, dv, 1.0 - 0.75 * L.y / cosS);
+    bottom *= 1.0 + focus * beam * (1.0 - smoothstep(3.0, 9.0, dv)) * (1.0 - smoothstep(0.16, 0.55, foot));
+  }
+  let under = (Ed * rDeep * (1.0 - exp(-(Kd + Kc) * dv)) + bottom * exp(-(Kd + Kb) * dv)) * leave;
   // ---- reflection. Unresolved facets seen at a grazing angle are the ones leaning toward the eye: they mirror
   // sky from higher up than the flat surface would.
-  var R = reflect(ray, Nw);
+  let mirror = reflect(ray, Nw);
+  var R = mirror;
   R.y += sig * 1.3;
   if (R.y < 0.015) { R.y = 0.03 - R.y; }
-  var refl = lakeReflection(pw, normalize(R), L, up);
+  var tr = vec4f(0.0);
   // what stands by the water (trees, stands, cars, the mountains as drawn): the reflection pass traced a ray from
   // the level surface at every pixel of the lake; the waves shift where that mirror image is read. Rough water
   // far out keeps the analytic sky, which knows about the facets leaning toward the eye.
   let trK = sat(1.4 - sig * 6.0);
   if (trK > 0.0) {
-    let sl = vec3f(Nw.x, 0.0, Nw.z);
-    let off = clamp(vec2f(dot(sl, view.camRight.xyz), -2.0 * dot(sl, view.camFwd.xyz)) * view.size.y * 0.22, vec2f(-60.0), vec2f(60.0));
-    let tr = lakeSsrAt(frag + off) * trK;
-    refl = refl * (1.0 - tr.a) + tr.rgb;
+    // Reproject through the horizontal mirror in which SSR traced the scene. A tilted facet shifts
+    // reflections differently along and across the view, including as the car banks and the lens zooms.
+    let direction = mirror * vec3f(1.0, -1.0, 1.0);
+    let dir = direction / max(0.01, dot(direction, view.camFwd.xyz));
+    let ndc = vec2f(dot(dir, view.camRight.xyz), dot(dir, view.camUp.xyz)) / view.misc.xy;
+    let delta = (ndc + view.jitter.xy - uvToNdc(frag * view.size.zw)) * vec2f(0.5, -0.5);
+    let sampleAt = frag + delta * view.size.xy / (1.0 + 7.0 * length(delta));
+    let edge = min(sampleAt, view.size.xy - sampleAt);
+    tr = lakeSsrAt(sampleAt) * (trK * sat(min(edge.x, edge.y) * 0.1));
   }
+  // A confident reflected ray already contains the distant terrain.
+  var refl = tr.rgb;
+  if (tr.a < 1.0) { refl += (1.0 - tr.a) * lakeReflection(pw, normalize(R), L, up); }
   // ---- sun glitter: GGX over the slope distribution
-  let aw = clamp(1.41 * sig, 0.03, 0.5);
+  let aw = clamp(1.41 * sqrt(ws.z), 0.03, 0.5);
   let hvw = L + Vw;
-  let H = hvw * inverseSqrt(max(dot(hvw, hvw), 1e-8));
+  let shape = diskShape(Nw, hvw, nvw, SUN_AREA / PI);
   let nl = sat(dot(Nw, L));
-  let spec = min(D_GGX(sat(dot(Nw, H)), aw) * V_Smith(nvw, max(nl, 1e-3), aw), 120.0) * F_Schlick1(0.02, sat(dot(Vw, H))) * nl;
+  let spec = min(diskLobe(shape, aw) * V_Smith(nvw, max(nl, 1e-3), aw), 120.0) * F_Schlick1(0.02, sat(length(hvw) * 0.5)) * nl;
   // the waterline: a film of water over the wet shore, not a cut edge
-  return mix(bed, mix(under, refl, F) + sunW * vis * spec, smoothstep(0.0, 0.035, dv));
+  return mix(bed, mix(under, refl, F) + sunW * vis * spec, smoothstep(0.0, 0.065, head));
 }
 
-// FSR's transparency & composition mask (fsr3.js) for the light of a reflection of something moving: such a
-// reflection does not follow the surface's motion vectors, so the history there holds another image of it. Its weight
-// is that light's share of the pixel, as FSR's own reactive-mask generation weighs a transparent by how much it
-// changes the colour (AMD FidelityFX FSR 3.1, ffxFsr3UpscalerContextGenerateReactiveMask): a wet road at a grazing
-// angle, where the reflection is most of what the eye gets, keeps a full mask, while lacquer seen face on (Fresnel
-// 0.04) reflects a few percent and keeps the upscaler's history (the ray's confidence alone would flag the whole
-// of every car, so the cars would keep almost none of it and stay aliased).
+// Moving reflections violate surface motion vectors. Weight FSR's composition mask by their share
+// of pixel radiance, preserving history on face-on lacquer while rejecting it on bright wet asphalt.
+// See AMD FidelityFX FSR 3.1, ffxFsr3UpscalerContextGenerateReactiveMask.
 var<private> gDynShare: f32 = 0.0;
 var<private> gNewPicture: f32 = 0.0;      // a lit screen whose picture has just changed (cars.js ZONE.DISPLAY)
 // How far a car shades this point of the ground, by its shadow in the sun and by the dark under its floor, 0 to 1. Both
@@ -963,47 +973,50 @@ fn shadeLit(in: FsOut) -> vec4f {
   let rayU = viewRay(in.uv);
   let ray = normalize(rayU);
   let L = view.sunDir.xyz;
-  let albedo = textureLoad(gAlbedo, pix, 0).rgb;
+  let base = textureLoad(gAlbedo, pix, 0);
   let nr = textureLoad(gNormal, pix, 0);
-  let mat = textureLoad(gMaterial, pix, 0);
-  let N = octDecode(nr.xy);
+  var mat = textureLoad(gMaterial, pix, 0);
+  let fine = select(1.0 - mat.a, 1.0, mat.r >= 0.25);
+  mat.a = select(0.0, mat.a, mat.r >= 0.25 && mat.r < 0.5);
+  let N = surfaceNormal(nr);
   // G-buffer roughness (nr.z) already includes packG's Tokuyoshi-Kaplanyan specAA; avoid doubling it.
   let r0 = max(nr.z, 0.04);
-  let rough = r0; let metal = max(nr.w, 0.0);
-  let model = i32(mat.r * 255.0 + 0.5);
+  let rough = r0; let metal = metalness(base.a);
+  let model = surfaceModel(mat);
   let param = mat.g;
+  // Emissive LIT with a nonzero change channel is a powered display. Its glass
+  // reflects the scene independently of the pixel the driver sees underneath.
+  let lcd = model == ${MODEL.LIT} && mat.a > 0.002 && param > 0.02 && param < 0.45;
+  let albedo = select(base.rgb, vec3f(0.007), lcd);
   let viewZ = view.camRight.w / depth;
-  // The GI upsampling decides whether the bent ambient-occlusion normal is read at all (the analytic fallback); on
-  // the probe/traced tiers only AO's visibility is used.
-  let gb = groundBounce(in.pos.xy, viewZ, N);
-  let probes = gb.a > 1.5;
-  let rtgi = gb.a > 0.5 && !probes;                    // (a car: gi.js)
-  let fullGI = rtgi || probes;
-  var aoS = vec4f(N, 1.0);
-  if (view.pad.z < 0.5) { aoS = ssaoAt(in.pos.xy, viewZ, !probes); }
+  // Submerged silt and stones receive light through the interface. Trace
+  // the sun out through it, with the projected area conserved by Snell's law.
+  // water() accounts for attenuation on both paths through the medium.
   let dist = viewZ * length(rayU);
   let p = view.camPos.xyz + ray * dist;
-  let carVis = carOcclusion(p, N);
-  let ao = mat.b * mix(1.0, aoS.w, select(0.95, 0.22, model == ${MODEL.GRASS})) * carVis.x;
+  if (p.y < ff.lake && ray.y < -0.0005 && view.camPos.y > ff.lake) {
+    let zenith = vec3f(0.0, 1.0, 0.0);
+    var light = textureSampleLevel(irrCube, lin, zenith, 0.0).rgb;
+    if (L.y > 0.0 && (cu.extra.z != 1.0 || ff.lake >= cu.layer.y)) {
+      let sun = sunAtAlt(ff.lake);
+      if (hasSun(sun, view.pad.y)) {
+        let wi = -refract(-L, zenith, 0.75);
+        let entry = p + wi * ((ff.lake - p.y) / wi.y);
+        let vis = sunVisibility(entry, zenith, L, ign(in.pos.xy, view.camUp.w)) * cloudShadow(entry);
+        light += sun * (vis * max(dot(wi, N), 0.0) * (L.y / wi.y) / PI);
+      }
+    }
+    return vec4f(hdr3(light * albedo * (mat.b * fine * 0.97 * view.preExp.x)), 1.0);
+  }
+  // Establish the receiver before testing shadows. Finish the indirect terms before
+  // computing the solar BRDF so its half-vector and lobe need no registers during tracing.
+  let carVis = carOcclusion(p, N, carSlot(surfaceCar(mat)));
   let Vv = -ray;
 
   // (blue noise: sun-shadow rotation and the contact march's offset; only needed when the sun branch runs)
   var noise = 0.0; var noiseY = 0.0;
   let nv = max(dot(N, Vv), 1e-3);
   let ndl = dot(N, L);
-  // A wet road is open water by this share of the pixel, and wet stone by the rest (roadmesh.js wetBed); -1 when it is dry.
-  let roadWater = select(-1.0, (param * 255.0 - 32.0) / 223.0, model == ${MODEL.ROAD} && param * 255.0 > 31.5);
-  // (air to water: about 2 % at normal incidence)
-  var f0 = mix(vec3f(select(0.04, 0.0204, roadWater > 0.0)), albedo, metal);
-  // Under lacquer the light meets the base from a medium of index 1.5, not from air (Filament 4.9.3): a pigment's binder has
-  // the same index and mirrors nothing there, a metal flake a little less. (A smooth base under a full coat is a pane of
-  // glass: its second face does mirror.)
-  if (model == ${MODEL.CLEARCOAT}) {
-    let root = sqrt(clamp(f0, vec3f(0.0), vec3f(1.0)));
-    let under = (vec3f(1.0) - 5.0 * root) / (vec3f(5.0) - root);
-    f0 = mix(f0, under * under, param * smoothstep(0.1, 0.25, rough));
-  }
-  let diffC = albedo * (1.0 - metal);
   let foliage = model == ${MODEL.FOLIAGE} || model == ${MODEL.GRASS};
   // A crown or a sward glints from leaf to leaf, each at its own angle. Once a pixel holds several, their one mean
   // normal would mirror the sun like a varnished sheet (against the light whole treetops and verges went white), so the
@@ -1041,38 +1054,23 @@ fn shadeLit(in: FsOut) -> vec4f {
   // (stones, leaves and crumbs in each other's shade: common.js layDeep)
   if (model == ${MODEL.LIT} && param < 0.45 && mat.a < 0.002) { shadow *= 1.0 - param / ${RELIEF_SHADE}; }
 
-  // ---- direct sun (no direct light under a closed deck: sunE is zero there, skip the BRDF)
-  let directOn = luma(sunE) > 0.0;
-  let nl = sat(ndl);
-  var nh = 0.0; var vh = 0.0; var F = vec3f(0.0); var spec = vec3f(0.0); var direct = vec3f(0.0);
-  if (directOn) {
-    let hlv = L + Vv;
-    let Hh = hlv * inverseSqrt(max(dot(hlv, hlv), 1e-8));
-    nh = sat(dot(N, Hh)); vh = sat(dot(Vv, Hh));
-    F = F_Schlick(f0, vh);
-    // (the matt ground, turf and thatch and earth, is deep in stalks and crumbs that hide its glancing reflection)
-    let matt = select(1.0, 1.0 - 0.85 * smoothstep(0.84, 0.92, rough), model == ${MODEL.LIT});
-    spec = F * (D_GGX(nh, a) * V_Smith(nv, nl, a)) * matt;
-    let grain = select(1.0, roughDiffuse(dot(Vv, L), nv, nl, rough), model == ${MODEL.LIT});
-    direct = (diffC / PI * (vec3f(1.0) - F) * grain + spec) * nl;
-  }
-  // ---- ambient
-  // sky from the probe (upper hemisphere), plus light bounced off the ground below
-  let bounce = select(gb.rgb, vec3f(0.0), fullGI);
-  var irr = vec3f(0.0);
-  if (!fullGI) {
-    let nb = normalize(mix(N, aoS.xyz, select(0.75, 0.2, model == ${MODEL.GRASS} || model == ${MODEL.FOLIAGE}) * (1.0 - aoS.w * 0.5)));
-    irr = textureSampleLevel(irrCube, lin, nb, 0.0).rgb;
-  }
+  // The GI upsampling decides whether the bent ambient-occlusion normal is read at all (the analytic fallback); on
+  // the probe/traced tiers only AO's visibility is used.
+  let envNeeded = rough < 0.75 || model == ${MODEL.ROAD} || model == ${MODEL.CLEARCOAT} || view.prevDt.z > 0.0;
+  let indirect = groundBounce(pix, viewZ, N, envNeeded);
+  let gb = indirect.light;
+  let probes = gb.a > 1.5;
+  let rtgi = gb.a > 0.5 && !probes;                    // (a car: gi.js)
+  let fullGI = rtgi || probes;
+  var aoS = vec4f(N, 1.0);
+  if (view.pad.z < 0.5) { aoS = ssaoAt(pix, viewZ, !probes && (!rtgi || model == ${MODEL.CLEARCOAT})); }
+  let aoP = mix(1.0, aoS.w, select(0.95, 0.22, model == ${MODEL.GRASS})) * carVis.x;
+  let localAO = aoP * fine;
+  let ao = mat.b * localAO;
+
   let R = reflect(ray, N);
-  // Where no ray was traced (a mirror's view, the lower tiers, a ray the tracer gave up on) the environment cube
-  // stands in. Its mips are filtered over the whole GGX lobe around the lookup direction, and for a surface that
-  // faces up and is seen at a grazing angle half of that lobe lies below the surface's own plane, where the cube
-  // holds the ground: a wet road came out olive toward the horizon, and in every mirror. No light arrives from
-  // below a surface, so the lookup is lifted until its lobe (about three alpha wide in the half vector, twice that
-  // in the reflected direction) clears the plane: a wet road then shows the sky, as it does under an overcast. The
-  // lobe is the coarser of the two mips the lookup blends (the cube's mips step a quarter in roughness).
-  // (the environment lookup direction is only needed when the cube is sampled or a clear coat reads Re)
+  // At grazing angles the prefiltered cube can leak ground colour into a wet road. Lift the reflection
+  // until the coarser GGX lobe clears the surface (about 3α in the half vector, 6α after reflection).
   var Re = N; var Rr = N;
   if (!fullGI || rough < 0.75 || model == ${MODEL.CLEARCOAT}) {
     let rUp = ceil(rough * ${(PROBE_MIPS - 1).toFixed(1)}) / ${(PROBE_MIPS - 1).toFixed(1)};
@@ -1085,26 +1083,22 @@ fn shadeLit(in: FsOut) -> vec4f {
   let traceRough = select(rough, COAT_ROUGH, coated);
   var ssr = vec4f(0.0);
   if (traceRough < view.venue.z && model != ${MODEL.GRASS} && model != ${MODEL.FOLIAGE}) {
-    ssr = ssrAt(in.pos.xy, viewZ, depth, N, traceRough, coated);
+    ssr = ssrAt(pix, depth, N, traceRough, coated);
   }
   // (under lacquer, only a base about as smooth as the lacquer itself, a visor or a pane, mirrors along the same ray)
   var ssrBase = ssr;
   if (coated || (model == ${MODEL.CLEARCOAT} && gOwnCar >= 0)) { ssrBase *= 1.0 - smoothstep(0.12, 0.3, rough); }
-  let aoP = mix(1.0, aoS.w, select(0.95, 0.22, model == ${MODEL.GRASS})) * carVis.x;
   // Under GI a rough surface (smoothstep == 1 from 0.75) takes the probe's light alone, so neither envVis (the
   // specular sky visibility, 4 bilinear taps) nor the environment cube sample is read for it. Road polish,
   // lacquer and lightning still use envVis.
-  let envNeeded = rough < 0.75 || model == ${MODEL.ROAD} || model == ${MODEL.CLEARCOAT} || view.prevDt.z > 0.0;
   var envVis = 1.0;
   if (fullGI && envNeeded) { envVis = sat(luma(gb.rgb) / max(luma(textureSampleLevel(irrCube, lin, N, 0.0).rgb), 1e-6)); }
-  // GI owns the visibility map. Its availability is independent of the volumetric fog grid.
-  let specVisOne = textureDimensions(specVisTex).x <= 1u;
-  if (probes && envNeeded && !specVisOne) { envVis = min(envVis, specVisAt(in.pos.xy, viewZ)); }
+  envVis = min(envVis, indirect.visibility);
   if (rtgi && envNeeded) { envVis *= carVis.x; }
-  var aoSpec = select(select(ao, aoP, probes && !foliage), aoS.w, rtgi);
+  var aoSpec = select(select(ao, localAO, probes && !foliage), aoS.w * fine, rtgi);
   // (what the screen cannot see, the shade a matt material has in itself, hides the sky too: wet turf and litter would
   // otherwise wear one even grey sheen from the tips of the blades down to the ground)
-  if (model == ${MODEL.LIT}) { aoSpec = min(aoSpec, mat.b); }
+  if (model == ${MODEL.LIT}) { aoSpec = min(aoSpec, mat.b * fine); }
   var env = vec3f(0.0);
   if (!fullGI) {
     env = textureSampleLevel(envCube, lin, Rr, rough * ${(PROBE_MIPS - 1).toFixed(1)}).rgb;
@@ -1113,6 +1107,20 @@ fn shadeLit(in: FsOut) -> vec4f {
   } else {
     env = gb.rgb;
   }
+
+  // A wet road is open water by this share of the pixel, and wet stone by the rest (roadmesh.js wetBed); -1 when it is dry.
+  let roadWater = select(-1.0, (param * 255.0 - 32.0) / 223.0, model == ${MODEL.ROAD} && param * 255.0 > 31.5);
+  // (air to water: about 2 % at normal incidence)
+  var f0 = mix(vec3f(select(0.04, 0.0204, roadWater > 0.0)), albedo, metal);
+  // Under lacquer the light meets the base from a medium of index 1.5, not from air (Filament 4.9.3): a pigment's binder has
+  // the same index and mirrors nothing there, a metal flake a little less. (A smooth base under a full coat is a pane of
+  // glass: its second face does mirror.)
+  if (model == ${MODEL.CLEARCOAT}) {
+    let root = sqrt(clamp(f0, vec3f(0.0), vec3f(1.0)));
+    let under = (vec3f(1.0) - 5.0 * root) / (vec3f(5.0) - root);
+    f0 = mix(f0, under * under, param * smoothstep(0.1, 0.25, rough));
+  }
+  let diffC = albedo * (1.0 - metal);
   let returnE = envBRDF(f0, rough, nv);
   env *= specOcclusion(nv, aoSpec, rough) * horizon * horizon;
   if (model == ${MODEL.CLEARCOAT} && rtgi && gOwnCar >= 0 && ssrBase.a < 0.999) {
@@ -1121,6 +1129,15 @@ fn shadeLit(in: FsOut) -> vec4f {
   }
   var envSpec = (env * (1.0 - ssrBase.a) + ssrBase.rgb) * returnE;
   var dynRefl = ssrBase.rgb * returnE * gSsrDyn;
+
+  // ---- ambient
+  // sky from the probe (upper hemisphere), plus light bounced off the ground below
+  let bounce = select(gb.rgb, vec3f(0.0), fullGI);
+  var irr = vec3f(0.0);
+  if (!fullGI) {
+    let nb = normalize(mix(N, aoS.xyz, select(0.75, 0.2, model == ${MODEL.GRASS} || model == ${MODEL.FOLIAGE}) * (1.0 - aoS.w * 0.5)));
+    irr = textureSampleLevel(irrCube, lin, nb, 0.0).rgb;
+  }
   // the bounce comes from the very surfaces that occlude the sky: it keeps most of its light where the occlusion
   // passes darken (they already took that sky away), but not under a car (carVis), which the bounce cannot see
   let aom = aoMBInit(albedo);
@@ -1131,16 +1148,30 @@ fn shadeLit(in: FsOut) -> vec4f {
   } else if (rtgi) {
     // (a car's rays meet the car itself, its rivals, the venue and the land, so all their occlusion is in the light they
     // bring. Of the screen-space occlusion only a part stays: the creases a half-resolution grid of rays cannot resolve.)
-    ambient = diffC * gb.rgb * mix(vec3f(1.0), aoMBEval(aom, aoS.w), 0.35) * carVis.x;
+    ambient = diffC * gb.rgb * aoMBEval(aom, fine * mix(1.0, aoS.w, 0.35)) * carVis.x;
   } else {
-    // (probes 1.5 m apart and more cannot see the creases and contacts the screen-space pass finds within its metre or
-    // so, nor the cars, which are not in their scene: those keep their full occlusion (a probe field resolves nothing
-    // finer than its spacing, so DDGI is paired with ambient occlusion for that scale). The baked occlusion of the
-    // venue's meshes, the floor for the tiers without traced sky light, would count the venue twice.)
-    ambient = diffC * gb.rgb * aoMBEval(aom, aoP);
+    // DDGI misses cars and detail below the probe spacing. Keep contact AO there.
+    // Baked venue occlusion would count the same obstruction twice under traced skylight.
+    ambient = diffC * gb.rgb * aoMBEval(aom, localAO);
   }
   // The same material cannot reflect its entire incident energy as both diffuse and specular.
   ambient *= 1.0 - returnE;
+
+  // ---- direct sun (no direct light under a closed deck: sunE is zero there, skip the BRDF)
+  let directOn = luma(sunE) > 0.0;
+  let nl = sat(ndl);
+  var sunShape: vec4f; var vh = 0.0; var F = vec3f(0.0); var spec = vec3f(0.0); var direct = vec3f(0.0);
+  if (directOn) {
+    let hlv = L + Vv;
+    sunShape = diskShape(N, hlv, nv, SUN_AREA / PI);
+    vh = sat(0.5 * length(hlv));
+    F = F_Schlick(f0, vh);
+    // (the matt ground, turf and thatch and earth, is deep in stalks and crumbs that hide its glancing reflection)
+    let matt = select(1.0, 1.0 - 0.85 * smoothstep(0.84, 0.92, rough), model == ${MODEL.LIT});
+    spec = F * (diskLobe(sunShape, a) * V_Smith(nv, nl, a)) * matt;
+    let grain = select(1.0, roughDiffuse(dot(Vv, L), nv, nl, rough), model == ${MODEL.LIT});
+    direct = (diffC / PI * (vec3f(1.0) - F) * grain + spec) * nl;
+  }
   var transSun = vec3f(0.0);
 
   var layer = vec2f(0.0);
@@ -1153,10 +1184,7 @@ fn shadeLit(in: FsOut) -> vec4f {
       let back = sat(-ndl) * 0.9 + (bk2 * bk2 * bk2) * 0.6;
       let trans = albedo * vec3f(1.08, 1.25, 0.6) * back * param;      // (greener than what it reflects, not redder)
       direct = diffC / PI * wrap + spec * nl * 0.5;
-      // transmitted sun: a needle or blade on the far side of a crown (or a tuft) lies in the shadow of the foliage in
-      // front of it, but thin foliage passes the light on: what gets through falls with the depth of foliage the
-      // cascades put between it and the sun (about a fifth through a metre of spruce), so backlit crowns glow at their
-      // edges and stay dark at the core, and nothing glows in the shadow of a stand or another tree's trunk
+      // Transmit roughly a fifth per metre of spruce. Preserve opaque blockers so only foliage glows.
       var through = shadow;
       if (sunUp && view.sunDir.w > 0.5 && luma(trans) > 1e-4 && shadow < 0.98 && openF > 0.0) {
         through = max(shadow, openF * exp(-sunThickness(p, noise) * 1.6));
@@ -1164,10 +1192,8 @@ fn shadeLit(in: FsOut) -> vec4f {
       transSun = trans / PI * sunE * through;
     }
     let irrBack = textureSampleLevel(irrCube, lin, -N, 0.0).rgb;
-    // (a leaf passes on nearly as much light as it reflects, about a tenth each way in the green, more in the near
-    // infrared: Gates et al., "Spectral properties of plants", Appl. Opt. 4, 1965. Sky light on its far face counts
-    // for half of what falls on the near one. With the far face at 0.28 and the two summing to one, the shaded side
-    // of a crown stood near black beside the sunlit side, where in the open it is a third to a quarter as bright.)
+    // Foliage transmits about as much green light as it reflects (Gates et al., Applied Optics 4, 1965).
+    // A half-strength sky term on the far side keeps shaded crowns at ¼–⅓ sunlit brightness.
     ambient = diffC * ((irr * 0.85 + irrBack * 0.5) * ao + bounce * mix(ao, 1.0, 0.5));
     if (probes) { ambient = diffC * (gb.rgb * 0.85 * aoMB + irrBack * 0.5 * ao); }
     // (most of a leaf's reflection lobe sees the leaves around it, not the sky; a narrower lobe, as the water film on
@@ -1203,7 +1229,7 @@ fn shadeLit(in: FsOut) -> vec4f {
     if (directOn) {
       let F2 = F_Schlick1(0.045, vh);
       let base = diffC / PI * (vec3f(1.0) - F) * aggregateDiffuse(dot(Vv, L), nv, nl, rough);
-      let spec2 = F2 * D_GGX(nh, ra) * V_Smith(nv, nl, ra);
+      let spec2 = F2 * diskLobe(sunShape, ra) * V_Smith(nv, nl, ra);
       direct = select((base + spec) * (1.0 - polish * F2) + spec2 * polish, base + mix(spec, vec3f(spec2), polish), wetRoad) * nl;
     }
     if (polish > 0.0) {
@@ -1221,10 +1247,7 @@ fn shadeLit(in: FsOut) -> vec4f {
     let ca2 = coatAlpha2(pix, N); let ca = sqrt(ca2);
     layer = vec2f(param, ca);
     if (directOn) {
-      let hc = L + Vv;
-      let Hc = hc * inverseSqrt(max(dot(hc, hc), 1e-8));
-      // (no brighter than the sun's own disc, 1.04e-4 sr)
-      let image = min(coatLobe(N, Hc, ca2) * V_Smith(nv, nl, ca) * nl, 9.6e3);
+      let image = min(diskLobe(sunShape, ca) * V_Smith(nv, nl, ca) * nl, 1.0 / SUN_AREA);
       direct = direct * coatPass(nl, nv, param) + vec3f(F_Schlick1(0.04, vh) * param * image);
     }
     let Fe = envBRDF(vec3f(0.04), cr, nv).x * param;
@@ -1262,13 +1285,13 @@ fn shadeLit(in: FsOut) -> vec4f {
       var offs = array<vec2i, 4>(vec2i(-1, 0), vec2i(1, 0), vec2i(0, -1), vec2i(0, 1));
       for (var k = 0; k < 4; k++) {
         let q = clamp(pix + offs[k], vec2i(0), mx);
-        if (abs(textureLoad(gDepth, q, 0) - depth) < depth * 0.03) { ns += octDecode(textureLoad(gNormal, q, 0).xy); cnt += 1.0; }
+        if (abs(textureLoad(gDepth, q, 0) - depth) < depth * 0.03) { ns += surfaceNormal(textureLoad(gNormal, q, 0)); cnt += 1.0; }
       }
       let ml = length(ns) / cnt;
       let tv = (1.0 - ml) / max(ml, 1e-3);
       roughL = sqrt(sqrt(min(r0 * r0 * r0 * r0 + min(2.0 * tv, 0.18), 1.0)));
     }
-    color += localLightsShadowed(p, N, Vv, diffC, f0, roughL, nv, select(0.0, select(0.5, 0.25, isLeaf), foliage), layer, carVis.y, cell, moving, model == ${MODEL.REFLECTOR}) * crownLamp;
+    color += localLightsShadowed(p, N, Vv, diffC, f0, roughL, nv, select(0.0, select(0.5, 0.25, isLeaf), foliage), layer, carVis.y, cell, moving, select(1.0, param, model == ${MODEL.FLOOR}), model == ${MODEL.REFLECTOR}) * crownLamp;
   }
   if (lightU.head2.w > 0.5 && !foliage) {
     // Conservative world-space sphere bound of the bounce grid: with q = ((p - c)/SPACING + n/2) * frame + OFFSET
@@ -1280,33 +1303,54 @@ fn shadeLit(in: FsOut) -> vec4f {
       color += beamBounce(p, N) * (diffC / PI) * aoMB * (1.0 - max(layer.x, 0.0) * F_Schlick1(0.04, nv));
     }
   }
-  // Diffuse spill from the driver's LCD and shift strip. Integrate the
-  // projected solid angle of an equal-area disk, bounded at the surface.
-  // Screen output follows the dimmer in cars.js. Keep it local to the seat.
+  // Combine the LCD and shift strip over the screen's projected solid angle.
+  // The mean of the linear-light dashboard is 9–10% of white. About 130 mm²
+  // of LED lenses, a third of each colour, share the same dimmer and clock.
   if (carU.panel.w > 0.0 && mat.a < 0.002 && view.fog.w < 0.08) {
-    let toScreen = carU.panel.xyz - p;
-    let d2 = dot(toScreen, toScreen);
+    let delta = carU.panel.xyz - p;
+    let d2 = dot(delta, delta);
     if (d2 < 0.36) {
-      let wi = toScreen * inverseSqrt(max(1e-6, d2));
-      let extent = carU.panel.w / (carU.panel.w + PI * d2);
-      let front = sat(dot(-wi, carU.panelNormal.xyz) + 0.18);
-      // Bezel LEDs radiate across the face. A broad, dim component
-      // represents their return from trim, with the greatest reach on
-      // the driver's side of the display and a short falloff behind it.
-      let face = dot(N, wi);
-      let spill = (0.21 + 0.15 * face) * smoothstep(-0.13, -0.02, dot(-toScreen, carU.panelNormal.xyz));
-      let transfer = (front * sat(face + 0.09) + spill) * (1.0 - smoothstep(0.14, 0.36, d2));
-      let rpm = carU.panelNormal.w;
-      let led = vec3f(0.023, 0.005, 0.002) * smoothstep(0.87, 0.94, rpm)
-              + vec3f(0.003, 0.018, 0.005) * smoothstep(0.815, 0.87, rpm)
-              + vec3f(0.004, 0.008, 0.028) * smoothstep(0.94, 0.99, rpm);
-      let panelLight = (vec3f(0.093, 0.112, 0.146) + led) / view.sunColor.w;
-      let night = 1.0 - smoothstep(-0.14, 0.08, view.fog.w);
-      color += diffC * panelLight * (night * extent * transfer) * mix(aoMB, vec3f(1.0), 0.34);
+      let wi = delta * inverseSqrt(max(1e-6, d2));
+      let area = carU.panel.w / PI;
+      let projected = area * sat(dot(-wi, carU.panelNormal.xyz));
+      let extent = projected / max(projected + d2, 1e-6);
+      let strip = carU.panelNormal.w;
+      let banks = 3.0 * shiftBar(select(strip, strip - 2.0, strip >= 2.0), view.camPos.w);
+      var led = LED_GREEN * sat(banks) + LED_RED * sat(banks - 1.0) + LED_BLUE * sat(banks - 2.0);
+      if (strip >= 2.0) {
+        led = select(LED_GREEN * sat(banks) + LED_YELLOW * sat(banks - 1.0) + LED_RED * sat(banks - 2.0), 3.0 * LED_RED, strip > 3.5);
+      }
+      let screen = screenNits() * vec3f(0.081, 0.099, 0.094) + led * (shiftNits() * 0.00013 / (3.0 * carU.panel.w));
+      let fade = (1.0 - smoothstep(0.14, 0.36, d2)) * (1.0 - smoothstep(-0.14, 0.08, view.fog.w));
+      let facing = sat(dot(N, wi));
+      let bounce = 0.08 * area / (area + d2) * smoothstep(-0.10, -0.01, dot(-delta, carU.panelNormal.xyz));
+      var response = diffC * bounce;
+      if (facing * extent > 0.0) {
+        let hv = wi + Vv;
+        let fr = F_Schlick(f0, sat(0.5 * length(hv)));
+        let image = diskLobe(diskShape(N, hv, nv, extent), a) * V_Smith(nv, facing, a);
+        response += diffC * (1.0 - fr) * (facing * extent) + fr * sat(PI * facing * extent * image);
+      }
+      color += response * screen * fade;
+      if (gOwnCar >= 0) {
+        // A hooded instrument lamp illuminates the driver-facing controls.
+        // Anchor the axis to the car so steering, bumps and head motion
+        // change incidence without making the lamp follow the camera.
+        let axis = carU.panelNormal.xyz * 0.215 + carU.cars[gOwnCar].up * 0.245;
+        let pivot = carU.controls.xyz - p;
+        let offset = pivot + axis;
+        let r2 = max(dot(offset, offset), 0.0001);
+        let rayToLamp = offset * inverseSqrt(r2);
+        let cone = smoothstep(0.50, 0.92, dot(rayToLamp, normalize(axis)));
+        let aperture = smoothstep(-0.065, -0.004, dot(-pivot, carU.panelNormal.xyz));
+        let power = min(1.5, 0.0360 / view.sunColor.w);
+        let lux = power * aperture * cone * sat(dot(N, rayToLamp)) / (r2 + 0.0004);
+        color += diffC * vec3f(0.84, 0.94, 1.0) * (lux * fade / PI) * mix(aoMB, vec3f(1.0), 0.6);
+      }
     }
   }
-  color += albedo * emissiveDecode(mat.a);
-  if (model == ${MODEL.LIT} && mat.a > 0.002 && param < 0.45) { gNewPicture = sat(param * 2.5); }
+  color += base.rgb * emissiveDecode(mat.a);
+  if (lcd) { gNewPicture = sat((param - 0.04) / 0.36); }
   if (!gShadowSwept && (carVis.x < 0.995 || gCarMasks.z != 0u)) {
     var open = carVis.x * mix(1.0, aoS.w, sat(4.0 * (1.0 - carVis.x)));
     if (directOn) { open *= 1.0 - carsHide(p, carsAcross(p, L), noise); }
@@ -1345,7 +1389,8 @@ fn flashAir(ray: vec3f, d: f32) -> vec3f {
 // Atmosphere pass (after lighting): the sky with its clouds, the lake surface over whatever lies under it, aerial
 // perspective, high ground behind the cloud layer and the froxel light, over the lit surfaces in litTex. (A separate
 // pass so neither stage samples more than 16 textures, the WebGPU baseline that Safari and phones hold to.)
-@fragment fn fs_atmo(in: FsOut) -> @location(0) vec4f {
+@fragment fn fs_atmo(in: AirVertex) -> @location(0) vec4f {
+  fogUp = in.up;
   let pix = vec2i(in.pos.xy);
   let depth = textureLoad(gDepth, pix, 0);
   let rayU = viewRay(in.uv);
@@ -1368,7 +1413,7 @@ fn flashAir(ray: vec3f, d: f32) -> vec3f {
     let peak = max(sunE.r, max(sunE.g, sunE.b));
     if (peak > 1.0 && clear > 0.0) {
       let disc = smoothstep(0.999977, 0.999990, dot(ray, L));
-      sky += sunE * (disc / 1.037e-4) * clear * clear;
+      sky += sunE * (disc / SUN_AREA) * clear * clear;
     }
     // first stars and the evening star once the sun is down (by the sun's own elevation: at night L is the moon)
     let sunY = view.fog.w;
@@ -1397,14 +1442,9 @@ fn flashAir(ray: vec3f, d: f32) -> vec3f {
     sky += flashSky(ray, clear);
     var fvs = vec4f(0.0, 0.0, 0.0, 1.0);
     if (view.pad.z < 0.5 && vu.grid.w > 0.5) {
-      if (vu.depth.y < 100000.0) {
-        // (1e6 m lies far beyond the froxel grid: s exceeds 1 + half a slice, so w saturates at 1 and the near fade is 1)
-        fvs = froxelLight(vec3f(stableUV(in.uv), 1.0));
-      } else {
-        fvs = volumetricAt(stableUV(in.uv), 1e6);
-      }
+      fvs = textureSampleLevel(skyHaze, lin, stableUV(in.uv), 0.0);
     }
-    return vec4f(hdr3((sky * fvs.a + fvs.rgb) * view.preExp.x), 1.0);
+    return vec4f(hdr3(sky * (view.preExp.x * fvs.a) + fvs.rgb), 1.0);
   }
   let lit = textureLoad(litTex, pix, 0).rgb;
   var color = lit / view.preExp.x;
@@ -1412,7 +1452,7 @@ fn flashAir(ray: vec3f, d: f32) -> vec3f {
   let p = view.camPos.xyz + ray * dist;
 
   var fogDist = dist;
-  if (p.y < ff.lake - 0.03 && ray.y < -0.0005 && view.camPos.y > ff.lake) {
+  if (p.y < ff.lake && ray.y < -0.0005 && view.camPos.y > ff.lake) {
     let tw = (view.camPos.y - ff.lake) / -ray.y;
     if (tw < dist) { color = water(color, ray, tw, dist - tw, L, ign(in.pos.xy, view.camUp.w), in.pos.xy); fogDist = tw; }
   }
@@ -1438,11 +1478,11 @@ fn flashAir(ray: vec3f, d: f32) -> vec3f {
 }`;
 
 async function createLighting() {
-  const ggx = storageBuffer('integrated-ggx', integrateGGX()), noShade = storageBuffer('no-car-shades', new Float32Array([1, 1]));
+  const noShade = storageBuffer('no-car-shades', new Float32Array([1, 1]));
   const [pipeline, atmoPipeline] = await Promise.all([
     // (the second target: FSR's reactive and composition masks, and what the cars darken: renderer.js)
     fullscreenPipeline('lighting', LIGHT_FS, [{ format: HDR_FORMAT }, { format: 'rgba8unorm' }], 'fs_main'),
-    fullscreenPipeline('atmosphere', LIGHT_FS, [{ format: HDR_FORMAT }], 'fs_atmo'),
+    fullscreenPipeline('atmosphere', LIGHT_FS, [{ format: HDR_FORMAT }], 'fs_atmo', 'vs_air'),
   ]);
   return {
     pipeline, atmoPipeline,
@@ -1457,11 +1497,11 @@ async function createLighting() {
         Ff.ubo, Ff.pyrView, res.terrain.normalFar, Ff.horizonView,
         Li.ubo, Li.staticBuf, Li.cellBuf, res.noise, sampler('linearRepeat'), res.ao,
         res.clouds.ubo, res.clouds.outView, res.clouds.outDView, res.clouds.domeView, res.clouds.shadowView,
-        res.vol.ubo, res.vol.integView, res.ssr, res.carUbo, res.gi, res.lit, res.giSpec, blueNoiseView(), Li.projectors.depthView, Li.projectors.field, ggx, Li.shadowUbo, res.carShades || noShade, res.around,
+        res.vol.ubo, res.fog, res.ssr, res.carUbo, res.gi, res.lit, res.giSpec, lightTableView(), Li.projectors.depthView, Li.projectors.field, res.carShades || noShade, Li.shadowUbo, res.around, res.vol.skyView || A.skyTex,
       ];
-      return { lit: entryBindGroup(pipeline, LIGHT_FS, 'fs_main', all, 'lighting'), atmo: entryBindGroup(atmoPipeline, LIGHT_FS, 'fs_atmo', all, 'atmosphere') };
+      return { lit: entryBindGroup(pipeline, all, 'lighting'), atmo: entryBindGroup(atmoPipeline, all, 'atmosphere') };
     },
   };
 }
 
-export { wgslFog, createLighting };
+export { wgslFog, WGSL_DISK, createLighting };

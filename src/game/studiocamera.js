@@ -4,30 +4,30 @@
 // car stands in the middle of that and fills it. Lens and distance follow from the screen and the longest car alone: from
 // every side, and from car to car, the picture is drawn to one scale, and only the zoom changes it.
 import { m4, clamp, damp, DEG } from '../core/math.js';
+import { Orbit } from './orbit.js';
 
 const TILT = [1.5 * DEG, 46 * DEG], ZOOM = [0.5, 1.12];       // (zoom: 1 = the whole car in the free part of the screen)
 const AIM = 0.52;                                             // height the camera looks at (m)
 const START = { turn: 0.62, tilt: 9 * DEG };                  // a front quarter, about eye height of someone crouching
 const IDLE = 5, DRIFT = 0.075;                                // seconds untouched before it circles, and how fast (rad/s)
 
-class StudioCamera {
+class StudioCamera extends Orbit {
   constructor(maxReach) {
+    super(TILT, 6);
     this.maxReach = maxReach;                                 // how far from the middle the room lets it go (m)
     this.world = m4.create(); this.fovY = 30 * DEG; this.eye = [0, 0, 0];
     this.frame = { left: 0, right: 1, top: 0, bottom: 1 }; this.shown = null;       // (the part wanted, and the one it is gliding to)
     this.reset();
   }
   reset() {
-    this.turn = this.wantTurn = START.turn; this.tilt = this.wantTilt = START.tilt; this.zoom = this.wantZoom = 1;
-    this.spin = 0; this.idle = IDLE; this.held = false; this.fresh = true;
+    this.resetOrbit(START, IDLE); this.zoom = this.wantZoom = 1; this.fresh = true;
   }
-  // dx, dy: how far a drag moved (shares of the screen's height)
-  drag(dx, dy, dt = 1 / 60) {
-    this.idle = 0; this.held = true;
-    this.wantTurn -= dx * 3.4; this.wantTilt = clamp(this.wantTilt + dy * 1.9, ...TILT);
-    this.spin = clamp(-dx * 3.4 / Math.max(dt, 1 / 240), -6, 6);
+  get settled() {
+    if (this.fresh || this.spin || Math.abs(this.tilt - this.wantTilt) + Math.abs(this.turn - this.wantTurn) + Math.abs(this.zoom - this.wantZoom) > 1e-5) return false;
+    for (const k in this.frame) if (Math.abs(this.frame[k] - this.shown[k]) > 1e-5) return false;
+    return true;
   }
-  release() { this.held = false; }
+
   // rates: turn and tilt -1 .. 1, zoom -1 (closer) .. 1, held keys or sticks for dt seconds
   steer(turn, tilt, zoom, dt) {
     if (!turn && !tilt && !zoom) return;
@@ -39,11 +39,9 @@ class StudioCamera {
 
   // dims: the longest and widest car's to be shown; aspect: the picture's. still: no movement of its own (reduced motion)
   update(dt, dims, aspect, still = false) {
-    this.idle += dt;
-    if (!this.held && this.spin) { this.wantTurn += this.spin * dt; this.spin *= Math.exp(-dt * 3.2); if (Math.abs(this.spin) < 0.01) this.spin = 0; }
-    if (this.idle > IDLE && !still) this.wantTurn += DRIFT * dt * clamp((this.idle - IDLE) / 1.5, 0, 1);
+    this.orbit(dt, still, IDLE, DRIFT);
     const ease = (now, want, rate) => (this.fresh ? want : damp(now, want, rate, dt));
-    this.turn = ease(this.turn, this.wantTurn, 14); this.tilt = ease(this.tilt, this.wantTilt, 14); this.zoom = ease(this.zoom, this.wantZoom, 9);
+    this.zoom = ease(this.zoom, this.wantZoom, 9);
     const part = this.shown ??= { ...this.frame };
     for (const k in part) part[k] = ease(part[k], this.frame[k], 5);
     this.fresh = false;

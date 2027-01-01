@@ -5,7 +5,7 @@ import { UP, DOWN, GeomBuilder, hash, lin, pt } from '../geom.js';
 import { addKeepOut } from '../terrain/terraingen.js';
 import { SIGNS } from './signs.js';
 import { TEAMS } from '../../game/teams.js';
-import { garageCrew } from './crew.js';
+import { crewLod, garageCrew } from './crew.js';
 import { pitBuilding } from './pitbuilding.js';
 
 const WHITE = [1, 1, 1], GRAPHITE = [0.03, 0.033, 0.038], STEEL = [0.36, 0.37, 0.39], PIER = [0.74, 0.745, 0.75], DOOR = [0.115, 0.12, 0.13], LAMP = [1.0, 0.96, 0.9];
@@ -14,11 +14,12 @@ const WHITE = [1, 1, 1], GRAPHITE = [0.03, 0.033, 0.038], STEEL = [0.36, 0.37, 0
 // them rolled up on a lit bay with the team's cabinets, screens and tyres in it. first: the first door's team, shut: the
 // share of doors that are down.
 function garageBays(scene, B, lights, at, a0, bays, bw, { first = 0, shut = 0.22 } = {}) {
-  let crew = new GeomBuilder();
+  let crew;
   for (let k = 0; k < bays; k++) {
+    if (k % 4 === 0) crew = new GeomBuilder(8800, 42000); // four fully staffed bays
     const team = ((k >> 1) + first) % TEAMS.length, F = at(a0 + k * bw), toTrack = [-F.lx, 0, -F.lz], right = [-F.tx, 0, -F.tz];
     const tc = lin(TEAMS[team].primary).map((v) => v * 0.7 + 0.02);    // paint, not light: a little duller than the livery
-    const wall = (a, c, l, h0, h1, mat, col, uv) => B.quad(pt(F, a, l, h0), pt(F, c, l, h0), pt(F, c, l, h1), pt(F, a, l, h1), mat, col, toTrack, uv);
+    const wall = (a, c, l, h0, h1, mat, col, uv) => B.strip(F, a, c, l, h0, l, h1, mat, col, toTrack, uv);
     B.box(F, -0.45, 0.45, 27, 28, 0, 4.4, SM.CLAD, PIER);
     B.occ = 0.3;                                               // inside a bay: sky through the door only (a floor for the tiers without traced sky occlusion)
     B.box(F, -0.08, 0.08, 28, 34, 0, 4.4, SM.PAINT, [0.3, 0.3, 0.3], 'bn');
@@ -26,9 +27,13 @@ function garageBays(scene, B, lights, at, a0, bays, bw, { first = 0, shut = 0.22
     numberFin(crew, F, tc, 2 * team + k % 2);
     B.box(F, -0.45, 0.45, 26.975, 27.4, 0.2, 1.8, SM.PAINT, tc, 'bf');
     for (const edge of [0.5, bw - 0.5]) B.box(F, edge - 0.05, edge + 0.05, 27.08, 27.49, 0, 4.38, SM.GALV, STEEL, 'btf');
+    const floors = scene.bays ??= [[bw, []]];
+    let layer = 0;
     if (hash(k + 17 * first) < shut) wall(0.45, bw - 0.45, 27.6, 0, 4.4, SM.SHUTTER, DOOR);
     else {
-      garageCrew(crew, F, 0, bw, team, k);
+      const blockers = [[2.125, 33.48, 0.375, 0.375, 0.91], [bw - 1.85, 33.42, 0.42, 0.42, 0.61]];
+      garageCrew(crew, F, 0, bw, team, k, blockers);
+      layer = floors.push([bw, blockers]) - 1;
       // (the team's name, the timing bank and the ceiling's work lights show through the open door from across the track)
       B.sign(pt(F, bw * 0.5, 33.82, 3.42), right, 5.15, 0.74, SIGNS.team(team), WHITE, SM.SIGN, toTrack);
       for (const [n, a] of [[0, 1.1], [1, 2.38]]) wall(a, a + 1.16, 32.98, 1.31, 2.02, SM.SCREEN, [((k * 7 + n * 3) % 31) / 255, (k + n) % 4 / 255, 0], [1, 1, 0, 0]);
@@ -37,9 +42,13 @@ function garageBays(scene, B, lights, at, a0, bays, bw, { first = 0, shut = 0.22
       wall(0.45, bw - 0.45, 27.6, 3.85, 4.4, SM.SHUTTER, DOOR);
       wall(0, bw, 34, 0, 4.4, SM.CLAD, [0.4, 0.4, 0.4]);
       wall(0.6, bw - 0.6, 33.9, 3.0, 3.9, SM.PAINT, tc);
-      for (const l of [29.6, 32.2]) B.quad(pt(F, 1.2, l, 4.37), pt(F, bw - 1.2, l, 4.37), pt(F, bw - 1.2, l + 0.25, 4.37), pt(F, 1.2, l + 0.25, 4.37), SM.LAMP, LAMP, DOWN, [3200, 1, 3200, 1]);
-      B.box(F, bw - 2.8, bw - 0.9, 33.0, 33.85, 0, 1.9, SM.PAINT, [0.1, 0.1, 0.11], 'b');
-      B.box(F, 1.0, 3.2, 33.1, 33.85, 0, 1.05, SM.PAINT, [0.13, 0.13, 0.14], 'b');
+      for (const l of [29.6, 32.2]) B.strip(F, 1.2, bw - 1.2, l, 4.37, l + 0.25, 4.37, SM.LAMP, LAMP, DOWN, [3200, 1, 3200, 1]);
+      B.box(F, bw - 2.8, bw - 0.9, 33.0, 33.85, 0, 1.9, SM.DRAWERS, GRAPHITE, 'b');
+      B.box(F, 0.9, 3.35, 33.1, 33.85, 0, 1.05, SM.DRAWERS, tc, 'bt');
+      B.box(F, 0.84, 3.41, 33.0, 33.85, 1.05, 1.12, SM.GALV, STEEL);
+      wall(1.05, 3.59, 33.01, 1.27, 2.06, SM.PAINT, GRAPHITE);
+      wall(bw - 2.82, bw - 0.9, 32.98, 1.7, 1.92, SM.PAINT, tc);
+      for (const a of [0.87, bw - 0.87]) B.box(F, a - 0.025, a + 0.025, 28.94, 29, 3.42, 4.4, SM.GALV, STEEL, 'bt');
       B.box(F, bw - 0.9, bw - 0.3, 28.6, 30.4, 0, 1.5, SM.PAINT, [0.07, 0.07, 0.075], 'b');
       B.box(F, 0.6, bw - 0.6, 28.9, 29.02, 3.18, 3.42, SM.PAINT, tc, '');
       B.occ = 0;
@@ -48,14 +57,11 @@ function garageBays(scene, B, lights, at, a0, bays, bw, { first = 0, shut = 0.22
       lights.push({ pos: pt(F, bw * 0.5, 30.8, 4.15), at: pt(F, bw * 0.5, 30.2, 0), color: [1.0, 0.96, 0.9], cd: 12000, range: 12, outer: 84, inner: 40, radius: 1.2, always: true });
     }
     B.occ = 0.35;
-    B.quad(pt(F, 0, 28, 4.4), pt(F, bw, 28, 4.4), pt(F, bw, 34, 4.4), pt(F, 0, 34, 4.4), SM.PAINT, [0.2, 0.2, 0.21], DOWN);
+    B.strip(F, 0, bw, 28, 4.4, 34, 4.4, SM.PAINT, [0.2, 0.2, 0.21], DOWN);
     B.occ = 0.25;
-    B.quad(pt(F, 0, 27.2, 0.035), pt(F, bw, 27.2, 0.035), pt(F, bw, 34, 0.035), pt(F, 0, 34, 0.035), SM.CONCRETE, [0.72, 0.72, 0.7], UP);
+    B.strip(F, 0, bw, 26, 0.035, 34, 0.035, SM.BAY, [layer / 255, bw / 10, 0], UP, [-bw * 0.5, 26, bw * 0.5, 34]);
     B.occ = 0;
-    if (k % 4 === 3 || k + 1 === bays) {
-      scene.add(crew.mb, false, 'pit-crew', { near: 118 });
-      crew = new GeomBuilder();
-    }
+    if (k % 4 === 3 || k + 1 === bays) scene.add(crew.mb, false, 'pit-crew', crewLod(crew, 118));
   }
   B.box(at(a0 + bays * bw), -0.45, 0.45, 27, 28, 0, 4.4, SM.CLAD, PIER);
 }
@@ -64,10 +70,7 @@ function garageBays(scene, B, lights, at, a0, bays, bw, { first = 0, shut = 0.22
 function numberFin(B, F, tc, car) {
   const fin = [[27.02, 2.62], [26.2, 2.78], [26.12, 3.0], [26.12, 4.3], [27.02, 4.3]], X = (u, [l, h]) => pt(F, u, l, h);
   for (const sg of [-1, 1]) for (let i = 1; i + 1 < fin.length; i++) B.tri(X(sg * 0.045, fin[0]), X(sg * 0.045, fin[i]), X(sg * 0.045, fin[i + 1]), SM.PAINT, GRAPHITE, [F.tx * sg, 0, F.tz * sg]);
-  for (let i = 0; i + 1 < fin.length; i++) {
-    const [p, q] = [fin[i], fin[i + 1]];
-    B.quad(X(-0.045, p), X(0.045, p), X(0.045, q), X(-0.045, q), SM.PAINT, i === 2 ? tc : GRAPHITE, i < 2 ? [-F.lx, -1, -F.lz] : [-F.lx, 0.01, -F.lz]);
-  }
+  for (let i = 0; i + 1 < fin.length; i++) B.strip(F, -0.045, 0.045, ...fin[i], ...fin[i + 1], SM.PAINT, i === 2 ? tc : GRAPHITE, [-F.lx, i < 2 ? -1 : 0.01, -F.lz]);
   B.sign(pt(F, -0.05, 26.57, 3.62), [F.lx, 0, F.lz], 0.72, 0.72, SIGNS.car(car), WHITE, SM.SIGN, [-F.tx, 0, -F.tz]);
 }
 

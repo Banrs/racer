@@ -1,17 +1,9 @@
-// The race engineer: short radio lines for the driver, worked out from what the pit wall can see. One line at a time
-// and never two close together, the most pressing first: the light left in a timed race (race control calls the
-// time itself: main.js), the weather coming (read from the race's own weather timeline, so the forecast is exact a
-// minute or two out), the tyres (a race on tyres that wear, sim/compound.js: the set coming up to temperature, one
-// end of the car overheating, the tread going, the wrong tyre for the track as it is), then the fight on track (a
-// rival within reach ahead, one within striking distance behind), and at the line each lap where the driver stands.
-//
-// update(dt, view) takes plain data and returns the line to show (or null), so it can be tested without a race:
-//   view: { phase, time (race clock, s), lap, laps, place, lastLap, gapAhead ({ code, gap, tip (a
-//     word about that rival, game/rivals.js; optional) } | null), gapBehind, timeLeft (s; -1: not a timed race), flagged, rain(t) (mm/h at race time t; absent: no forecast),
-//     fastest ({ code, time, mine } | null: the race's fastest lap as it stands),
-//     tyres ({ id, name, tread[4], state[4], dirt }: game.js snapshot; absent: tyres do not wear), water (0..1: the
-//     water on the track now, sim/weather.js) }
-// A line is { text, kind ('info' | 'warn' | 'good' | 'flag'), seconds }. fmt: writes a lap time (ui/settings.js fmtLap).
+// Radio calls prioritise time remaining, forecast, tyre condition, rivals,
+// then lap position. Main handles race control. Only one call at a time.
+// update(dt, view) returns null or { text, kind, seconds }. The view carries
+// phase, time, lap, laps, place, lastLap, flagged, gapAhead/Behind (code,
+// gap, tip), fastest (code, time, mine), timeLeft in seconds (−1 untimed),
+// optional rain(t) in mm/h, water [0,1] and the current tyre snapshot.
 const QUIET = 9;             // s between lines
 const WET = 0.5;             // mm/h: rain that matters
 const tenth = (g) => Math.max(0, g).toFixed(1);

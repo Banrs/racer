@@ -1,73 +1,105 @@
-// What the car's wheels and body do, through the motors in a gamepad's grips: kerbs, grass and gravel, a tyre let go, the
-// ABS, a gear going in, a knock. The motors only take "this strong for so long", so the strengths are worked out anew
-// twenty times a second (and at once for a kick, which would be half gone by its turn) and each order outlasts the gap
-// to the next.
+// Gamepad API, GamepadHapticEffectType. Keep peaks between 20 Hz orders so
+// a one-frame kerb strike or brake release survives a fast render loop.
 import { clamp, saturate } from '../core/math.js';
+import { G } from '../sim/params.js';
+import { SURF } from '../world/track/track.js';
 
-const EVERY = 0.05, LASTS = 110;      // s between orders; ms each one runs
-const LEAST = 0.02;                   // (a motor does not turn below about this)
+const EVERY = 0.05, LASTS = 110, LEAST = 0.02; // s, ms, motor dead zone
 
 class Vibration {
   constructor() {
-    this.strong = 0; this.weak = 0;   // the last order: the heavy motor's strength and the light one's
-    this._wait = 0; this._gear = 0; this._beat = false;
-    this._jolt = 0; this._tick = 0;   // a knock and a gear change, dying away
-    this._pad = null;
+    this._motors = null;
+    this._clear();
   }
 
-  // A knock: the change of the car's speed in it, m/s.
+  _clear() {
+    this._wait = this._gear = this._tick = this._jolt = this._release = 0;
+    this.strong = this.weak = this._left = this._right = this._heavy = this._light = 0;
+  }
+
   knock(dv) { this._kick(clamp(dv / 7, 0.2, 1)); }
 
-  // (one no stronger than what is left of the last waits its turn: a scrape sends no order every frame)
   _kick(j) {
     if (j > 1.5 * this._jolt) this._wait = 0;
     this._jolt = Math.max(this._jolt, j);
   }
 
-  // Of a race's events, those the player's car feels.
   feel(e, car, index) {
     if (e.type === 'wallHit' && e.car === index) this.knock(e.speed || 0);
     else if (e.type === 'collision' && (e.a === index || e.b === index)) this.knock((e.impulse || 0) / car.p.mass);
-    // the floor on the road (its load, N): a tap, or a buzz while it stays down
     else if (e.type === 'bottom' && e.car === index) this._kick(clamp((e.load || 0) / 40000, 0, 0.35));
   }
 
-  // pad: the gamepad in use, or null when the player drives with something else, is in a menu or has turned this off.
   update(dt, car, pad) {
-    const motors = pad && pad.vibrationActuator;
-    if (!motors || typeof motors.playEffect !== 'function' || !car) { this._jolt = 0; this.stop(); return; }
-    this._jolt *= Math.exp(-dt / 0.13); this._tick *= Math.exp(-dt / 0.04);
-    if (car.gear !== this._gear) { if (this._gear && car.gear && Math.abs(car.speed) > 1) { this._tick = 1; this._wait = 0; } this._gear = car.gear; }
-    this._pad = pad;
-    if ((this._wait -= dt) > 0) return;
-    this._wait = EVERY; this._beat = !this._beat;
-    let spin = 0, slide = 0, onKerb = 0;
+    const motors = pad?.vibrationActuator;
+    if (!car || !motors?.playEffect) { this.stop(); return; }
+    if (motors !== this._motors) {
+      if (this._motors) this.stop();
+      this._motors = motors;
+      this._triggers = motors.effects?.includes('trigger-rumble');
+    }
+    if (car.gear !== this._gear) {
+      if (this._gear && car.gear && car.speed > 1) { this._tick = 1; this._wait = 0; }
+      this._gear = car.gear;
+    }
+
+    const { p, gear, speed } = car, moving = saturate(speed / 6), corner = p.mass * G / 4;
+    const peak = car.tire?.kPeak || 0.1, knee = p.damperKnee;
+    let lock = 0, spin = 0, slide = 0, release = 0, kerb = 0, bump = 0;
     for (const w of car.wheels) {
       if (!w.contact) continue;
-      if (w.surface === 1) onKerb = Math.max(onKerb, w.load / 4000);      // 1: a kerb
-      spin = Math.max(spin, saturate((Math.abs(w.slipRatio) - 0.12) / 0.4));
-      slide = Math.max(slide, saturate((w.slip - 1.05) / 1.2));
+      const load = Math.sqrt(saturate((w.load ?? corner) / corner));
+      if (w.surface === SURF.KERB) kerb = Math.max(kerb, 0.3 + 0.7 * load);
+      // Digressive damper dissipation (W) separates impacts from slow pitch and roll.
+      const v = Math.abs(w.compVel);
+      if (v > knee) bump = Math.max(bump, v * w.damper * (knee + (v - knee) * p.damperHigh));
+      const ratio = (w.vl < 0 ? -1 : 1) * w.slipRatio / (peak * (w.peak || 1));
+      lock = Math.max(lock, load * saturate((-ratio - 0.85) / 1.4));
+      spin = Math.max(spin, load * saturate((ratio - 0.85) / 1.4));
+      slide = Math.max(slide, load * saturate((w.slip - 1.05) / 1.2));
+      release = Math.max(release, 1 - (w.absF ?? 0.5));
     }
-    const v = Math.abs(car.speed), rough = car.offTrack / 4 * saturate(v / 25);
-    // (a light inside wheel on an apex kerb patters, a loaded outside one pounds: full strength from 4 kN)
-    const kerb = clamp((car.kerbRumble || 0) * (onKerb > 0 ? 0.4 + 0.6 * onKerb : 1), 0, 1);
-    // (the ABS lets the brakes go and take hold again: one order on, one off)
-    const abs = car.absActive && v > 3 ? (this._beat ? 0.4 : 0.05) : 0;
-    const moving = saturate(v / 6);
-    const strong = clamp(Math.max(0.6 * kerb, (this._beat ? 0.45 : 0.3) * rough, 0.3 * this._tick, this._jolt), 0, 1);
-    const weak = clamp(Math.max(0.35 * kerb, 0.2 * rough, 0.5 * spin * moving, 0.35 * slide * moving, abs, 0.8 * this._jolt), 0, 1);
-    if (strong < LEAST && weak < LEAST) { this.stop(); return; }
-    this.strong = strong; this.weak = weak;
-    // (an order cut short by the next one, or by a pad pulled out, is no error)
-    Promise.resolve(motors.playEffect('dual-rumble', { duration: LASTS, strongMagnitude: strong, weakMagnitude: weak })).catch(() => {});
+    const rough = car.offTrack / 4 * saturate(speed / 25);
+    const rumble = (car.kerbRumble || 0) * (kerb || 1);
+    const abs = car.absActive && speed > 3 ? Math.sqrt(release) : 0;
+    const tc = car.tcActive ? Math.sqrt(saturate(1 - car.tcF)) : 0;
+    this._heavy = Math.max(this._heavy, 0.6 * rumble, 0.4 * rough, 0.45 * saturate(bump / p.mass), 0.3 * this._tick, this._jolt);
+    this._light = Math.max(this._light, 0.35 * rumble, 0.2 * rough, moving * Math.max(0.4 * spin, 0.4 * lock, 0.35 * slide, 0.5 * abs), 0.8 * this._jolt);
+    // Follow the actual ABS release transient. Leave headroom for the next cycle.
+    const pulse = abs ? saturate((release - this._release) / Math.max(0.02, 20 * dt)) : 0;
+    this._release = release;
+    const brake = car.brake > 0 ? moving * Math.sqrt(car.brake) * (0.6 * Math.max(lock, abs) + 0.3 * pulse) : 0;
+    const drive = car.throttle > 0 ? moving * Math.sqrt(car.throttle) * 0.65 * Math.max(spin, tc) : 0;
+    const reverse = gear < 0 && car.assists?.autoGears;
+    this._left = Math.max(this._left, reverse ? drive : brake);
+    this._right = Math.max(this._right, reverse ? brake : drive);
+    this._jolt *= Math.exp(-dt / 0.13); this._tick *= Math.exp(-dt / 0.04);
+    if ((this._wait -= dt) > 1e-6) return;
+    this._wait = EVERY + Math.min(0, this._wait % EVERY);
+
+    const leftTrigger = this._left, rightTrigger = this._right;
+    const strongMagnitude = this._heavy, weakMagnitude = this._light;
+    this._heavy = this._light = this._left = this._right = 0;
+    const trigger = this._triggers && Math.max(leftTrigger, rightTrigger) >= LEAST;
+    if (!trigger && Math.max(strongMagnitude, weakMagnitude) < LEAST) { this._reset(); return; }
+    this.strong = strongMagnitude; this.weak = weakMagnitude;
+    this._active = true;
+    // Older devices can reject a reported effect or disconnect mid-order.
+    const fallback = () => { if (trigger && motors === this._motors) { this._triggers = false; this._wait = 0; } };
+    try {
+      const kind = trigger ? 'trigger-rumble' : 'dual-rumble';
+      Promise.resolve(motors.playEffect(kind, { duration: LASTS, strongMagnitude, weakMagnitude, leftTrigger, rightTrigger })).catch(fallback);
+    } catch { fallback(); }
   }
 
-  stop() {
-    if (!this.strong && !this.weak) return;
+  _reset() {
     this.strong = this.weak = 0;
-    const motors = this._pad && this._pad.vibrationActuator;
-    if (motors && typeof motors.reset === 'function') Promise.resolve(motors.reset()).catch(() => {});
+    if (!this._active) return;
+    this._active = false;
+    try { Promise.resolve(this._motors.reset?.()).catch(() => {}); } catch { /* disconnected */ }
   }
+
+  stop() { this._reset(); this._clear(); this._motors = null; }
 }
 
 export { Vibration };

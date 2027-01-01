@@ -25,13 +25,13 @@ async function initGPU(canvas) {
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
   if (!adapter) throw new GpuUnsupportedError('No WebGPU adapter is available on this device.');
   const wanted = ['float32-filterable', 'timestamp-query', 'depth-clip-control', 'rg11b10ufloat-renderable', 'indirect-first-instance'];
+  // Software adapters may emulate compressed sampling in the fragment shader.
+  if (!adapter.info?.isFallbackAdapter && !adapter.isFallbackAdapter) wanted.push('texture-compression-bc');
   const requiredFeatures = wanted.filter((f) => adapter.features.has(f));
   const L = adapter.limits;
   const requiredLimits = {
     maxTextureDimension2D: Math.min(L.maxTextureDimension2D, MAX_TEXTURE_2D),
     maxColorAttachmentBytesPerSample: Math.min(L.maxColorAttachmentBytesPerSample, 64),
-    // Extra slot for the compacted reflection rays where the adapter allows it.
-    maxStorageBuffersPerShaderStage: Math.min(L.maxStorageBuffersPerShaderStage, 9),
     maxStorageBufferBindingSize: Math.min(L.maxStorageBufferBindingSize, 1 << 30),
     maxBufferSize: Math.min(L.maxBufferSize, 1 << 30),
     maxComputeWorkgroupStorageSize: L.maxComputeWorkgroupStorageSize,
@@ -79,24 +79,81 @@ function trackAllocations(device) {
 // ---- shaders -----------------------------------------------------------------------------------
 const moduleCache = new Map();
 const samplers = new Map();
-const fsPipelines = new Map();
+const pipelines = new Map();
+const identifiers = new WeakMap();
+let nextId = 1;
 let _cacheDev = null;
 function ensureCache() {
   if (_cacheDev !== gpu.device) {
-    moduleCache.clear(); samplers.clear(); fsPipelines.clear();
+    moduleCache.clear(); samplers.clear(); pipelines.clear();
     _cacheDev = gpu.device;
   }
 }
-function shader(label, code) {
+// Resolve our shared WGSL once per module. Every entry point is attributed.
+// Keep attributed helpers too (e.g. @diagnostic). Ordinary helpers that no
+// entry can call need never cross into the driver. The same walk tells us
+// which resources WebGPU puts in each automatic layout.
+const moduleBindings = new WeakMap(), pipelineBindings = new WeakMap();
+function link(source) {
+  const code = source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ' ');
+  const slots = new Map(), fns = new Map(), entries = new Map();
+  for (const m of code.matchAll(/@group\((\d+)\)\s*@binding\((\d+)\)\s*var(?:<[^>]*>)?\s+(\w+)/g)) {
+    slots.set(m[3], [+m[1], +m[2]]);
+  }
+  for (const m of code.matchAll(/\bfn\s+(\w+)\s*\(/g)) {
+    const start = m.index, body = code.indexOf('{', start);
+    let prev = start - 1, depth = 1, end = body + 1;
+    while (prev >= 0 && /\s/.test(code[prev])) prev--;
+    for (; end < code.length && depth; end++) {
+      if (code[end] === '{') depth++;
+      if (code[end] === '}') depth--;
+    }
+    fns.set(m[1], { start, body, end, attributed: prev >= 0 && !';}'.includes(code[prev]) });
+  }
+  function visit(f) {
+    if (f.used) return f.used;
+    const used = f.used = new Set();
+    // Only calls can introduce a helper's bindings. A local or a struct
+    // field can legally have the same name as another entry point.
+    const tokens = code.slice(f.body, f.end).match(/(?:\.\s*)?\b[a-zA-Z_]\w*(?:\s*\()?/g);
+    for (const token of tokens || []) {
+      if (token.endsWith('(')) {
+        const called = fns.get(token.slice(0, -1).trimEnd());
+        if (called) for (const pair of visit(called)) used.add(pair);
+      } else if (slots.has(token)) used.add(slots.get(token));
+    }
+    return used;
+  }
+  for (const [name, f] of fns) if (f.attributed) entries.set(name, visit(f));
+  let from = 0, live = '';
+  for (const f of fns.values()) if (!f.used) {
+    live += code.slice(from, f.start) + '\n';
+    from = f.end;
+  }
+  return { code: live + code.slice(from), entries };
+}
+
+function reflect(pipeline, desc) {
+  const groups = [];
+  for (const stage of [desc.compute, desc.vertex, desc.fragment]) if (stage) {
+    for (const [g, b] of moduleBindings.get(stage.module)?.get(stage.entryPoint) || []) (groups[g] ??= new Set()).add(b);
+  }
+  pipelineBindings.set(pipeline, groups.map(set => [...set].sort((a, b) => a - b)));
+}
+
+function shader(label, source) {
   ensureCache();
-  const hit = moduleCache.get(code);
+  const hit = moduleCache.get(source);
   if (hit) return hit;
+  const { code, entries } = link(source);
   const module = gpu.device.createShaderModule({ label, code });
-  moduleCache.set(code, module);
+  moduleCache.set(source, module);
+  moduleBindings.set(module, entries);
   module.getCompilationInfo().then((info) => {
-    const lines = code.split('\n');
+    let lines;
     for (const m of info.messages) {
       if (m.type !== 'error') continue;
+      lines ??= code.split('\n');
       const ctx = [];
       for (let i = Math.max(0, m.lineNum - 3); i < Math.min(lines.length, m.lineNum + 2); i++) ctx.push(`${i + 1 === m.lineNum ? '>' : ' '}${String(i + 1).padStart(4)} ${lines[i]}`);
       report('wgsl', `${label}:${m.lineNum}:${m.linePos} ${m.message}\n${ctx.join('\n')}`);
@@ -105,10 +162,35 @@ function shader(label, code) {
   return module;
 }
 
-// Async pipeline creation so shaders compile during the loading screen instead of hitching mid-race.
-const reported = (desc, p) => p.catch((e) => { report('pipeline', `${desc.label}: ${e.message}`); throw e; });
-const renderPipeline = (desc) => reported(desc, gpu.device.createRenderPipelineAsync(desc));
-const computePipeline = (desc) => reported(desc, gpu.device.createComputePipelineAsync(desc));
+// Cache immutable layouts and pipelines across circuit changes. Keep bind
+// groups local to their world. WebGPU handles look identical in JSON, so
+// identify modules and layouts by object identity inside the descriptor.
+function handleId(handle) {
+  if (!identifiers.has(handle)) identifiers.set(handle, nextId++);
+  return identifiers.get(handle);
+}
+function descriptorKey(k, v) {
+  if (k === 'bindGroupLayouts') return v.map(handleId);
+  if ((k === 'module' || k === 'layout') && v && typeof v === 'object') return handleId(v);
+  return v;
+}
+function cachedPipeline(method, desc) {
+  ensureCache();
+  // Distinct pass labels can share a pipeline, e.g. the mip chains for images and sky.
+  const key = method + JSON.stringify({ ...desc, label: undefined }, descriptorKey);
+  if (pipelines.has(key)) return pipelines.get(key);
+  const result = gpu.device[method](desc);
+  pipelines.set(key, result);
+  result.then?.(pipeline => reflect(pipeline, desc), (e) => {
+    if (pipelines.get(key) === result) pipelines.delete(key);
+    report('pipeline', `${desc.label}: ${e.message}`);
+  });
+  return result;
+}
+const bindLayout = desc => cachedPipeline('createBindGroupLayout', desc);
+const pipelineLayout = (...bindGroupLayouts) => cachedPipeline('createPipelineLayout', { bindGroupLayouts });
+const renderPipeline = desc => cachedPipeline('createRenderPipelineAsync', desc);
+const computePipeline = desc => cachedPipeline('createComputePipelineAsync', desc);
 
 // ---- resources ---------------------------------------------------------------------------------
 const TU = () => GPUTextureUsage;
@@ -122,21 +204,28 @@ function texture(label, format, width, height, opts = {}) {
 }
 function mipCount(w, h) { return 1 + Math.floor(Math.log2(Math.max(w, h))); }
 
-function buffer(label, sizeOrData, usage) {
-  const isData = typeof sizeOrData !== 'number';
-  const size = isData ? sizeOrData.byteLength : sizeOrData;
-  const buf = gpu.device.createBuffer({ label, size: Math.max(16, Math.ceil(size / 4) * 4), usage, mappedAtCreation: isData });
-  if (isData) {
-    const src = sizeOrData instanceof ArrayBuffer ? new Uint8Array(sizeOrData) : new Uint8Array(sizeOrData.buffer, sizeOrData.byteOffset, sizeOrData.byteLength);
-    new Uint8Array(buf.getMappedRange()).set(src);
-    buf.unmap();
+// A writer can populate a large allocation in place, avoiding a second contiguous copy.
+function buffer(label, data, usage, write) {
+  const size = typeof data === 'number' ? data : data.byteLength;
+  const mappedAtCreation = !!write || typeof data !== 'number';
+  const buf = gpu.device.createBuffer({ label, size: Math.max(16, Math.ceil(size / 4) * 4), usage, mappedAtCreation });
+  if (mappedAtCreation) {
+    try {
+      const dest = buf.getMappedRange();
+      if (write) write(dest);
+      else new Uint8Array(dest).set(data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+      buf.unmap();
+    } catch (error) {
+      buf.destroy();
+      throw error;
+    }
   }
   return buf;
 }
 const vertexBuffer = (label, data) => buffer(label, data, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST);
 const indexBuffer = (label, data) => buffer(label, data, GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST);
 const uniformBuffer = (label, size) => buffer(label, size, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
-const storageBuffer = (label, sizeOrData) => buffer(label, sizeOrData, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC);
+const storageBuffer = (label, data, write) => buffer(label, data, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC, write);
 
 function sampler(key) {
   ensureCache();
@@ -160,102 +249,85 @@ function sampler(key) {
 // ---- fullscreen passes -------------------------------------------------------------------------
 const FULLSCREEN_VS = /* wgsl */`
 struct FsOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
-@vertex fn vs_full(@builtin(vertex_index) i: u32) -> FsOut {
+fn fullscreenVertex(i: u32) -> FsOut {
   var o: FsOut;
   let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
   o.pos = vec4f(p * 2.0 - 1.0, 0.0, 1.0);
   o.uv = vec2f(p.x, 1.0 - p.y);
   return o;
-}`;
+}
+@vertex fn vs_full(@builtin(vertex_index) i: u32) -> FsOut { return fullscreenVertex(i); }`;
 
-// One-off or per-frame fullscreen fragment pass. `fragment` WGSL must define `fs_main(in: FsOut)`.
-// targets: [{ format, blend? }], bindGroupLayouts inferred ('auto').
-// (memoised on source, entry point and targets: identical passes, and every world rebuilt on a circuit switch, reuse
-// the compiled pipeline)
-async function fullscreenPipeline(label, fragment, targets, entry = 'fs_main') {
-  ensureCache();
-  const key = fragment + '\u0000' + entry + JSON.stringify(targets);
-  let p = fsPipelines.get(key);
-  if (!p) {
-    const module = shader(label, FULLSCREEN_VS + '\n' + fragment);
-    p = renderPipeline({
-      label, layout: 'auto',
-      vertex: { module, entryPoint: 'vs_full' },
-      fragment: { module, entryPoint: entry, targets },
-      primitive: { topology: 'triangle-list' },
-    });
-    fsPipelines.set(key, p); p.catch(() => fsPipelines.delete(key));
-  }
-  return p;
+function fullscreenPipeline(label, fragment, targets, entryPoint = 'fs_main', vertex = 'vs_full') {
+  const module = shader(label, FULLSCREEN_VS + '\n' + fragment);
+  return renderPipeline({
+    label, layout: 'auto', vertex: { module, entryPoint: vertex }, fragment: { module, entryPoint, targets },
+  });
 }
 
 const asResource = (r) => r instanceof GPUBuffer ? { buffer: r } : r instanceof GPUTexture ? r.createView() : r;
-function bindGroup(pipeline, index, entries, label) {
-  return gpu.device.createBindGroup({
-    label, layout: pipeline.getBindGroupLayout(index),
-    entries: entries.map((resource, binding) => ({ binding, resource: asResource(resource) })),
-  });
+// Resources are indexed by binding. Use null for an unused slot in an
+// explicit layout. Automatic layouts take only the slots reached by the pass.
+function layoutGroup(layout, resources, label, used) {
+  const entries = [];
+  const add = binding => {
+    const r = resources[binding];
+    if (r == null) throw new Error(`${label || 'GPU bind group'} needs binding ${binding}`);
+    entries.push({ binding, resource: asResource(r) });
+  };
+  if (used) used.forEach(add);
+  else resources.forEach((r, i) => { if (r !== null) add(i); });
+  return gpu.device.createBindGroup({ label, layout, entries });
 }
-
-// Bindings of the given group that an entry point statically reaches (its call graph, comments stripped): with layout 'auto'
-// a pipeline's bind group layout holds exactly these, so several entry points can share one module's declarations
-// and each still stays within the per-stage limits.
-function usedBindings(code, entry, group) {
-  code = code.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
-  const res = new Map();
-  for (const m of code.matchAll(/@group\((\d+)\)\s*@binding\((\d+)\)\s*var(?:<[^>]*>)?\s+(\w+)/g)) {
-    if (+m[1] === group) res.set(m[3], +m[2]);
-  }
-  const fns = new Map(), re = /\bfn\s+(\w+)\s*\(/g;
-  let m;
-  while ((m = re.exec(code))) {
-    const i = code.indexOf('{', re.lastIndex);
-    let depth = 0, j = i;
-    for (; j < code.length; j++) { const c = code[j]; if (c === '{') depth++; else if (c === '}' && --depth === 0) break; }
-    fns.set(m[1], code.slice(i, j + 1));
-  }
-  const seen = new Set(), used = new Set(), stack = [entry];
-  while (stack.length) {
-    const f = stack.pop();
-    if (seen.has(f)) continue;
-    seen.add(f);
-    for (const w of (fns.get(f) || '').match(/\b\w+\b/g) || []) {
-      if (res.has(w)) used.add(res.get(w));
-      else if (fns.has(w) && !seen.has(w)) stack.push(w);
-    }
-  }
-  return used;
+function bindGroup(pipeline, index, resources, label) {
+  return layoutGroup(pipeline.getBindGroupLayout(index), resources, label);
 }
-// A bind group holding only the bindings `entry` uses; resources[i] is the resource at binding i.
-function entryBindGroup(pipeline, code, entry, resources, label, group = 0) {
-  const sets = pipeline._used || (pipeline._used = []);
-  const used = sets[group] || (sets[group] = usedBindings(code, entry, group));
-  return gpu.device.createBindGroup({
-    label, layout: pipeline.getBindGroupLayout(group),
-    entries: [...used].sort((a, b) => a - b).map((binding) => ({ binding, resource: asResource(resources[binding]) })),
-  });
+function entryBindGroup(pipeline, resources, label, group = 0) {
+  return layoutGroup(pipeline.getBindGroupLayout(group), resources, label, pipelineBindings.get(pipeline)[group] || []);
 }
 
 // Draws a fullscreen triangle with `pipeline` into the given colour views.
-function drawFullscreen(encoder, pipeline, views, groups, label, clear = null) {
+function drawFullscreen(encoder, pipeline, views, groups, label, clear = null, firstInstance = 0) {
   const pass = encoder.beginRenderPass({
     label,
     colorAttachments: views.map((view) => ({ view, loadOp: clear ? 'clear' : 'load', storeOp: 'store', clearValue: clear || [0, 0, 0, 0] })),
   });
   pass.setPipeline(pipeline);
   for (let i = 0; i < groups.length; i++) pass.setBindGroup(i, groups[i]);
-  pass.draw(3);
+  pass.draw(3, 1, 0, firstInstance);
   pass.end();
 }
 
 const WGSL_DOWN_COLOR = /* wgsl */`
 @group(0) @binding(0) var samp: sampler;
 @group(0) @binding(1) var src: texture_2d<f32>;
-@fragment fn fs_main(in: FsOut) -> @location(0) vec4f { return textureSampleLevel(src, samp, in.uv, 0.0); }`;
+@fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
+  let size = textureDimensions(src);
+  let odd = size & vec2u(1u);
+  if (all(odd == vec2u(0u))) { return textureSampleLevel(src, samp, in.uv, 0.0); }
+  // With 2n+1 texels, output i spans [2i+i/n, 2i+2+(i+1)/n].
+  // Weight the third texel separately so a small lamp cannot vanish.
+  let p = floor(in.pos.xy);
+  let extra = vec2f(odd) / max(floor(vec2f(size) * 0.5), vec2f(1.0));
+  let t = p * extra;
+  let w = (t + extra) / (2.0 + extra);
+  let centre = 2.0 * p + 0.5;
+  let a = (centre + 1.0 / (2.0 - t)) / vec2f(size);
+  let b = (centre + 2.0) / vec2f(size);
+  var c = textureSampleLevel(src, samp, a, 0.0) * ((1.0 - w.x) * (1.0 - w.y));
+  if (odd.x != 0u) { c += textureSampleLevel(src, samp, vec2f(b.x, a.y), 0.0) * (w.x * (1.0 - w.y)); }
+  if (odd.y != 0u) { c += textureSampleLevel(src, samp, vec2f(a.x, b.y), 0.0) * ((1.0 - w.x) * w.y); }
+  if (all(odd != vec2u(0u))) { c += textureSampleLevel(src, samp, b, 0.0) * (w.x * w.y); }
+  return c;
+}`;
+
+function layerView(tex, layer = 0, mip = 0) {
+  return tex.createView({ dimension: '2d', baseArrayLayer: layer, arrayLayerCount: 1, baseMipLevel: mip, mipLevelCount: 1 });
+}
 
 function downsampleMips(enc, tex, pipeline, layer = 0, label = 'mip') {
   const lin = sampler('linear');
-  const view = (mip) => tex.createView({ dimension: '2d', baseArrayLayer: layer, arrayLayerCount: 1, baseMipLevel: mip, mipLevelCount: 1 });
+  const view = (mip) => layerView(tex, layer, mip);
   for (let m = 1; m < tex.mipLevelCount; m++) drawFullscreen(enc, pipeline, [view(m)], [bindGroup(pipeline, 0, [lin, view(m - 1)])], label);
 }
 
@@ -344,4 +416,4 @@ async function imageTexture(label, format, image, fallback) {
   return tex;
 }
 
-export { gpu, unscoped, imageTexture, GpuUnsupportedError, MAX_TEXTURE_2D, initGPU, shader, renderPipeline, computePipeline, texture, mipCount, buffer, vertexBuffer, indexBuffer, uniformBuffer, storageBuffer, sampler, FULLSCREEN_VS, fullscreenPipeline, bindGroup, entryBindGroup, drawFullscreen, WGSL_DOWN_COLOR, downsampleMips, computePassPipeline, dispatch2D, clearTextures, readTexture, fromHalf, halfArray, dataTexture };
+export { gpu, unscoped, imageTexture, layerView, GpuUnsupportedError, MAX_TEXTURE_2D, initGPU, shader, bindLayout, pipelineLayout, renderPipeline, computePipeline, texture, mipCount, buffer, vertexBuffer, indexBuffer, uniformBuffer, storageBuffer, sampler, FULLSCREEN_VS, fullscreenPipeline, layoutGroup, bindGroup, entryBindGroup, drawFullscreen, WGSL_DOWN_COLOR, downsampleMips, computePassPipeline, dispatch2D, clearTextures, readTexture, toHalf, fromHalf, halfArray, dataTexture };

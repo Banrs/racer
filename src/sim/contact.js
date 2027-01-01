@@ -1,13 +1,29 @@
-// Car-to-car contact: two boxes in plan with round corners, resolved with one impulse (rebound, friction) and a push
-// apart. race: { cars, h, acc, tick, control, ghostHumans, events } (sim/race.js).
-import { clamp, saturate } from '../core/math.js';
+// Planar contacts. Cars have rounded corners. A surveyed rail is a
+// finite segment of zero radius. Impulses act at the height of the CG.
+import { clamp } from '../core/math.js';
 
-const SAT_AXES = new Float64Array(8);
-const SAT_DEPTH = new Float64Array(8);  // per axis of SAT_AXES: how deep the two boxes overlap along it (m), and the side B is on (+-1)
 const CORNER_R = 0.2;                   // radius of a car's corners in plan (m; the bodies' own are 0.2 to 0.5)
 // How much of the closing speed vn (m/s) two cars part with again: about a quarter in a nudge, where the bodywork
 // springs back, under a tenth in a crash, which crushes it, and nothing while they lean on each other.
 const rebound = (vn) => Math.min(1, vn / 0.3) * (0.07 + 0.18 * Math.exp(-vn / 5));
+
+// Planar Routh construction. Per unit normal impulse the relative
+// velocity falls by K * (1, slope), with K the inverse effective mass
+// at the patch. Follow sliding friction until the slip stops, then
+// stick, or reverse if the impulse to stick lies outside the cone.
+function contactImpulse(vn, vt, kn, kt, cross, mu, soft = false) {
+  const slide = vt < 0 ? -mu : mu;
+  const normal = kn + cross * slide, tangential = cross + kt * slide;
+  const stop = vt === 0 ? 0 : vt * tangential > 0 ? vt / tangential : Infinity;
+  const target = vn * (1 + (soft ? 0.3 : 1) * rebound(vn));
+  if (target <= normal * stop) {
+    const jn = target / normal;
+    return { jn, jt: jn * slide };
+  }
+  const hold = clamp(-cross / kt, -mu, mu);
+  const rest = (target - normal * stop) / (kn + cross * hold);
+  return { jn: stop + rest, jt: slide * stop + hold * rest };
+}
 
 function collideCars(race) {
   const cars = race.cars, n = cars.length;
@@ -41,55 +57,90 @@ function inside(race, c) {
   return race.cars.some((o) => { centre(race, o); return near(race, c, o) && boxContact(race, c, o, true); });
 }
 
-// Resolves the contact of two boxes, or with test only says whether they overlap.
+// The two cores dilated by their corner radii. A wall has zero width
+// and radius. The contact patch is scratch, valid until the next pair.
+const shape = () => ({ x: 0, z: 0, fx: 0, fz: 0, width: 0, length: 0, radius: 0 });
+const a = shape(), b = shape(), patch = { x: 0, z: 0, nx: 0, nz: 0, depth: 0 };
+
+function carBox(out, car, x, z) {
+  const f = car.fwd, l = Math.sqrt(f[0] ** 2 + f[2] ** 2);
+  out.x = x; out.z = z; out.fx = l ? f[0] / l : 0; out.fz = l ? f[2] / l : -1;
+  out.width = car.p.halfExtents[0] - CORNER_R;
+  out.length = car.p.halfExtents[2] - CORNER_R;
+  out.radius = CORNER_R;
+}
+
+// SAT over the four axes of the Minkowski difference, then the
+// circular arc joining the nearest two. No iteration or angle cutoff.
+function overlap(seg) {
+  const dx = b.x - a.x, dz = b.z - a.z, skin = a.radius + b.radius;
+  const co = Math.abs(a.fx*b.fx + a.fz*b.fz), si = Math.abs(a.fz*b.fx - a.fx*b.fz);
+  const aF = Math.abs(dx*a.fx + dz*a.fz) - a.length - co*b.length - si*b.width;
+  const aR = Math.abs(dz*a.fx - dx*a.fz) - a.width - co*b.width - si*b.length;
+  if (aF >= skin || aR >= skin) return false;
+  const axis = dx*b.fx + dz*b.fz;
+  const bF = Math.abs(axis) - b.length - co*a.length - si*a.width;
+  const bR = Math.abs(dz*b.fx - dx*b.fz) - b.width - co*a.width - si*a.length;
+  if (bF >= skin || bR >= skin) return false;
+  // At a shared seam the rail continues beyond the joint. Keep the
+  // finite overlap tests above but snap to its face (Catto, Ghost
+  // Collisions). Only a genuinely exposed end has a corner region.
+  const joint = seg && !(axis > 0 ? seg.head : seg.tail);
+  const gap = joint ? bR : Math.max(aF, aR, bF, bR);
+  const first = !joint && (gap === aF || gap === aR);
+  const ref = first ? a : b, inc = first ? b : a;
+  const end = !joint && gap === (first ? aF : bF);
+  const span = end ? ref.width : ref.length, depth = end ? ref.length : ref.width;
+  const x = end ? ref.fx : -ref.fz, z = end ? ref.fz : ref.fx;
+  const sign = (dx * x + dz * z >= 0) === first ? 1 : -1;
+  // n points from reference face to incident box, t=(-nz,nx) along
+  // the face. Project the incident support vertex or edge onto t.
+  const nx = x * sign, nz = z * sign;
+  const offset = (dz * nx - dx * nz) * (first ? 1 : -1);
+  const c = nx * inc.fx + nz * inc.fz, s = nz * inc.fx - nx * inc.fz;
+  const u = (c > 0 ? inc.length : -inc.length) * s, v = (s > 0 ? -inc.width : inc.width) * c;
+  const tip = offset + u + v;
+  const nearest = Math.abs(c) < 1e-12 ? offset - clamp(offset, -inc.length, inc.length)
+    : Math.abs(s) < 1e-12 ? offset - clamp(offset, -inc.width, inc.width) : tip;
+  const across = gap > 0 && !joint ? nearest - clamp(nearest, -span, span) : 0;
+  const d = across ? Math.sqrt(gap * gap + across * across) : gap;
+  if (d >= skin) return false;
+  patch.depth = skin - d;
+  let along = nearest - 0.5 * across;
+  if (!across) {
+    // Clip the incident edges to the overlap. An impulse at its midpoint
+    // keeps a near-square shunt from spinning either car.
+    const p = 2 * u * Math.min(1, patch.depth / (2 * inc.length * Math.abs(c)));
+    const q = 2 * v * Math.min(1, patch.depth / (2 * inc.width * Math.abs(s)));
+    along = 0.5 * (clamp(tip - p, -span, span) + clamp(tip - q, -span, span));
+  }
+  const mx = across ? (nx * gap - nz * across) / d : nx;
+  const mz = across ? (nz * gap + nx * across) / d : nz;
+  patch.x = ref.x + nx * (depth + gap * 0.5) - nz * along;
+  patch.z = ref.z + nz * (depth + gap * 0.5) + nx * along;
+  patch.nx = first ? mx : -mx; patch.nz = first ? mz : -mz;
+  return true;
+}
+
+function collideSegments(car, segments, contact) {
+  const pos = car.pos, zc = car.p.cgLocal[2];
+  carBox(a, car, pos[0] + car.fwd[0]*zc, pos[2] + car.fwd[2]*zc);
+  b.width = b.radius = 0;
+  for (const seg of segments) {
+    b.x = seg.x + 0.5*seg.dx; b.z = seg.z + 0.5*seg.dz;
+    b.fx = seg.dx * seg.inv; b.fz = seg.dz * seg.inv; b.length = 0.5 / seg.inv;
+    if (!overlap(seg)) continue;
+    const u = clamp((patch.x - b.x)*b.fx + (patch.z - b.z)*b.fz, -b.length, b.length);
+    const x = b.x + u*b.fx, z = b.z + u*b.fz;
+    contact(x - pos[0], z - pos[2], x, z, -patch.nx, -patch.nz, patch.depth, seg.kind === 3, seg.side);
+  }
+}
+
 function boxContact(race, A, B, test = false) {
-  const dx = B.bcx - A.bcx, dz = B.bcz - A.bcz;
-  const hx = A.p.halfExtents[0], hz = A.p.halfExtents[2], bx = B.p.halfExtents[0], bz = B.p.halfExtents[2];
-  // horizontal axes of both boxes
-  let l = Math.sqrt(A.fwd[0] ** 2 + A.fwd[2] ** 2) || 1;
-  const afx = A.fwd[0] / l, afz = A.fwd[2] / l, arx = -afz, arz = afx;
-  l = Math.sqrt(B.fwd[0] ** 2 + B.fwd[2] ** 2) || 1;
-  const bfx = B.fwd[0] / l, bfz = B.fwd[2] / l, brx = -bfz, brz = bfx;
-  // separating axis test over the four face normals
-  let minO = 1e9, nx = 0, nz = 0, kf = 0;
-  SAT_AXES[0] = afx; SAT_AXES[1] = afz; SAT_AXES[2] = arx; SAT_AXES[3] = arz;
-  SAT_AXES[4] = bfx; SAT_AXES[5] = bfz; SAT_AXES[6] = brx; SAT_AXES[7] = brz;
-  for (let k = 0; k < 8; k += 2) {
-    const ax = SAT_AXES[k], az = SAT_AXES[k + 1];
-    const ra = hz * Math.abs(afx * ax + afz * az) + hx * Math.abs(arx * ax + arz * az);
-    const rb = bz * Math.abs(bfx * ax + bfz * az) + bx * Math.abs(brx * ax + brz * az);
-    const dist = dx * ax + dz * az;
-    const o = ra + rb - Math.abs(dist);
-    if (o <= 0) return false;
-    const sgn = dist >= 0 ? 1 : -1;
-    SAT_DEPTH[k] = o; SAT_DEPTH[k + 1] = sgn;
-    if (o < minO) { minO = o; nx = sgn * ax; nz = sgn * az; kf = k & 4; }
-  }
-  // corner on corner, the cars about parallel or square to each other: the corners are round, so a few centimetres
-  // of overlap glance off (or miss) where two sharp boxes would meet head on. (kf: the axes of the box whose face it is)
-  const square = Math.max(Math.abs(afx * bfx + afz * bfz), Math.abs(afx * brx + afz * brz));
-  const r2 = 2 * CORNER_R * saturate((square - 0.94) / 0.04), qf = r2 - SAT_DEPTH[kf], qr = r2 - SAT_DEPTH[kf + 2];
-  if (qf > 0 && qr > 0) {
-    const q = Math.sqrt(qf * qf + qr * qr);
-    if (q >= r2) return false;
-    const f = qf * SAT_DEPTH[kf + 1] / q, g = qr * SAT_DEPTH[kf + 3] / q;
-    nx = f * SAT_AXES[kf] + g * SAT_AXES[kf + 2]; nz = f * SAT_AXES[kf + 1] + g * SAT_AXES[kf + 3];
-    minO = r2 - q;
-  }
+  carBox(a, A, A.bcx, A.bcz); carBox(b, B, B.bcx, B.bcz);
+  if (!overlap(null)) return false;
   if (test) return true;
-  // contact point: mean of the corners of each box that lie inside the other
-  let cx = 0, cz = 0, cnt = 0;
-  for (let k = 0; k < 4; k++) {
-    const sx = (k & 1) ? hx : -hx, sz = (k & 2) ? hz : -hz;
-    let vx = A.bcx + arx * sx + afx * sz, vz = A.bcz + arz * sx + afz * sz;
-    let rx = vx - B.bcx, rz = vz - B.bcz;
-    if (Math.abs(rx * bfx + rz * bfz) <= bz + 0.02 && Math.abs(rx * brx + rz * brz) <= bx + 0.02) { cx += vx; cz += vz; cnt++; }
-    const sbx = (k & 1) ? bx : -bx, sbz = (k & 2) ? bz : -bz;
-    vx = B.bcx + brx * sbx + bfx * sbz; vz = B.bcz + brz * sbx + bfz * sbz;
-    rx = vx - A.bcx; rz = vz - A.bcz;
-    if (Math.abs(rx * afx + rz * afz) <= hz + 0.02 && Math.abs(rx * arx + rz * arz) <= hx + 0.02) { cx += vx; cz += vz; cnt++; }
-  }
-  if (cnt > 0) { cx /= cnt; cz /= cnt; } else { cx = A.bcx + dx * 0.5; cz = A.bcz + dz * 0.5; }
+  const { x: cx, z: cz, nx, nz, depth: minO } = patch;
   // impulses in the yaw plane (n points from A to B)
   const mA = A.p.mass, mB = B.p.mass, IA = A.p.inertia[1], IB = B.p.inertia[1];
   const rAx = cx - A.pos[0] + A.vel[0] * A._lag, rAz = cz - A.pos[2] + A.vel[2] * A._lag;
@@ -105,14 +156,10 @@ function boxContact(race, A, B, test = false) {
   if (vn > 0) {
     const rnA = rAz * nx - rAx * nz, rnB = rBz * nx - rBx * nz;
     const kn = 1 / mA + 1 / mB + rnA * rnA / IA + rnB * rnB / IB;
-    const jn = (1 + rebound(vn)) * vn / kn;
     const tx = -nz, tz = nx;
     const rtA = rAz * tx - rAx * tz, rtB = rBz * tx - rBx * tz;
     const kt = 1 / mA + 1 / mB + rtA * rtA / IA + rtB * rtB / IB;
-    // (the sliding speed the normal impulse leaves, which turns both cars: friction stops that at most, so the pair
-    // never adds energy)
-    const vt = rvx * tx + rvz * tz - jn * (rnA * rtA / IA + rnB * rtB / IB);
-    const mu = 0.3, jt = clamp(vt / kt, -mu * jn, mu * jn);
+    const { jn, jt } = contactImpulse(vn, rvx * tx + rvz * tz, kn, kt, rnA * rtA / IA + rnB * rtB / IB, 0.3);
     const jx = nx * jn + tx * jt, jz = nz * jn + tz * jt;
     if (!A.remote) { A.vel[0] -= jx / mA; A.vel[2] -= jz / mA; A._yawImpulse(-(rnA * jn + rtA * jt) / IA); }
     else owe(A, -jx / mA, -jz / mA, -(rnA * jn + rtA * jt) / IA);
@@ -129,8 +176,8 @@ function boxContact(race, A, B, test = false) {
   }
   // push apart
   const pushA = minO * 0.85 * mB / (mA + mB), pushB = minO * 0.85 * mA / (mA + mB);
-  if (!A.remote) { A.pos[0] -= nx * pushA; A.pos[2] -= nz * pushA; }
-  if (!B.remote) { B.pos[0] += nx * pushB; B.pos[2] += nz * pushB; }
+  if (!A.remote) { A.pos[0] -= nx * pushA; A.pos[2] -= nz * pushA; centre(race, A); }
+  if (!B.remote) { B.pos[0] += nx * pushB; B.pos[2] += nz * pushB; centre(race, B); }
 }
 
 // Notes the change of velocity (x, z) and yaw rate (w) a hit gave remote car c, for as long as its answer may take.
@@ -139,4 +186,4 @@ function owe(c, x, z, w) {
   c._hitX += x; c._hitZ += z; c._hitW += w; c._hitT = 0.25;
 }
 
-export { collideCars, inside, centre, boxContact };
+export { rebound, contactImpulse, collideSegments, collideCars, inside, centre, boxContact };

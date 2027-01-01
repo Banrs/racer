@@ -198,6 +198,21 @@ test('a fitted wiper clears the pane only while its blade is drawn sweeping', ()
   }
 });
 
+test('a fitted blade and its cleared band have identical endpoints even through a wet-to-dry return stroke', () => {
+  const water = new Windscreen(), frame = water.frame;
+  frame[0] = frame[5] = frame[10] = 1;
+  frame.set([0.38, 0.925, -0.45, 0.45, 0.95, 1, 0, -0.05, 0.6, 1.2, -0.13, 1], 14);
+  const angle = phase => frame[24] + frame[23] * Math.asin(0.9 * Math.sin(phase)) / Math.asin(0.9);
+  for (const [start, end, rain] of [[1, 1.2, 0.34], [3.05, 0, 0], [0, 0, 0]]) {
+    frame[27] = start; frame[26] = end;
+    water.set(frame, rain, 65, 1 / 30, 'fitted');
+    assert.ok(Math.abs(water.u[16] - angle(frame[27])) < 1e-6);
+    assert.ok(Math.abs(water.u[17] - angle(frame[26])) < 1e-6);
+    assert.equal(water.u[15], Number(start !== end));
+    water.reset = false;
+  }
+});
+
 test('pane airflow uses wind relative to the car, including sideslip', () => {
   const water = new Windscreen(), frame = water.frame;
   frame[0] = frame[5] = frame[10] = 1;

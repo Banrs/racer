@@ -1,13 +1,8 @@
-// Network messages between the race server and the browsers. Every WebSocket message is binary; its first byte
-// is the kind.
-//   JSON      control: lobby, race setup, events, timing (rare or small)       { type, ... }
-//   CAR       browser -> server, once per frame up to 120 Hz: the state of the car it drives       { t (race time), rec }
-//   SNAPSHOT  server -> browsers, 60 Hz (10 Hz for cars over 500 m away): the cars the server drives, and the race
-//             clock; a car its driver has comes alone, as its state arrives (a one-car snapshot)
-//             { clock (server ms), time (race s), phase, startLights, timeToGreen, cars: [{ slot, age, rec }] }
-//             clock is the moment the race state is for; each car's own state is age ms older than that (a human
-//             car's state is its driver's, as stamped on their machine, so it is as old as it took to arrive)
-// Timing (laps, sectors, gaps, order) changes slowly and goes as JSON (timingOf / applyTiming).
+// Binary WebSockets use a leading kind byte. JSON carries controls and timing.
+// CAR sends the driver's record at up to 120 Hz. SNAPSHOT carries server cars
+// at 60 Hz (10 Hz beyond 500 m) or a single relayed driver on arrival.
+// Snapshot time is in race seconds. Subtract each car's age from the server
+// clock in milliseconds to recover the timestamp of that car's pose.
 import { makeRecord, encodeCar, decodeCar } from './carstate.js';
 
 const PROTOCOL = 6;

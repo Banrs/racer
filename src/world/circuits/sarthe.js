@@ -55,7 +55,7 @@ const SARTHE = {
   // WEC 2026, timekeeping map v3. The 3D offsets from the control
   // stripe (1900.70, 7672.13 and 144.86 m) projected into plan view.
   sectors: [1899.73,7670.75],
-  formationDistance: 560,
+  formationDistance: 560, flyingDistance: 730,
   // the start gantry where the LiDAR shows it (sarthe_overhead.js)
   startGrid: { start: 144.85, poleBar: 134.55, rowGap: 16, poleSide: 1, gantry: SARTHE_OVERHEAD.start },
 

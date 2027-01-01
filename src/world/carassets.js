@@ -2,7 +2,7 @@
 // writes: its meshes and all that would otherwise be worked out from them at every start.
 import { assetBytes } from '../core/assets.js';
 import { inflateRaw } from '../core/binary.js';
-import { readLevel, readMesh, readSlid } from '../core/mesh.js';
+import { readLevel, readMesh } from '../core/mesh.js';
 import { CAR_FERRARI_SF26 } from './cars/ferrari_sf26.js';
 import { CAR_FERRARI_499P } from './cars/ferrari_499p.js';
 import { CAR_FERRARI_296GT3 } from './cars/ferrari_296gt3.js';
@@ -22,7 +22,7 @@ async function decodeCarGeometry(car, raw) {
   for (const [name, { levels, ...head }] of Object.entries(meshes)) {
     const mesh = model[name] = readMesh(head, take);
     // (null: the level is the one before it)
-    if (levels) mesh.levels = levels.map((level) => level && (level.slides ? readSlid(level, take, mesh) : readLevel(level, take)));
+    if (levels) mesh.levels = levels.map((level) => level && readLevel(level, take));
   }
   model.tree = take(tree).slice();
   const low = take(shade), high = take(shade);

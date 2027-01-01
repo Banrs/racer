@@ -17,14 +17,7 @@ const TYRE_COLORS = {
   hard: srgbHex('#f3f5fc'), inter: srgbHex('#24c254'), wet: srgbHex('#2a7df0'),
 };
 
-// The sidewall marking of a car's tyres: its compound's (sim/compound.js ids) in a race with tyres that wear;
-// otherwise a field that looks the part.
-function tyreColor(slot, isPlayer, weather, compound) {
-  if (TYRE_COLORS[compound]) return TYRE_COLORS[compound];
-  if (weather === 'rain' || weather === 'storm') return TYRE_COLORS.inter;
-  if (isPlayer || slot < 5) return TYRE_COLORS.soft;
-  return slot % 2 === 0 ? TYRE_COLORS.medium : TYRE_COLORS.hard;
-}
+const tyreColor = tyres => TYRE_COLORS[tyres?.compound.id || 'soft'];
 
 // Paints car i of the renderer's cars: a team's colours, or the works livery of the model itself (factory).
 function paintCar(cars, i, model, { color, accent, pattern, factory, number }, tyre) {

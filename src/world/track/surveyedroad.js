@@ -15,96 +15,292 @@ const terrain = new Map();
 const packed = new Map();
 const bytesOf = (asset) => { if (!packed.has(asset)) packed.set(asset, assetBytes(asset)); return packed.get(asset); };
 
-function landscape(asset, stride, nx) {
-  if (!terrain.has(asset)) terrain.set(asset, (async () => {
-    const bytes = await inflateRaw(await bytesOf(asset));
-    if (stride === 1) return bytes;
-    const out = new Uint8Array(bytes.length), n = bytes.length / stride;
-    if (stride === 2) {
-      // uint16: zigzag residuals (mod 2^16) of west + south - south-west
-      const q = new Uint16Array(out.buffer);
-      for (let i = 0; i < n; i++) {
-        const z = bytes[i] | bytes[n + i] << 8, x = i % nx;
-        q[i] = ((z >>> 1) ^ -(z & 1)) + (x ? q[i-1] : 0) + (i >= nx ? q[i-nx] - (x ? q[i-nx-1] : 0) : 0);
-      }
-      return out;
-    }
-    for (let k = 0; k < stride; k++) {
-      for (let i = 0; i < n; i++) out[i*stride+k] = bytes[k*n+i];
-    }
+// Packed heights stay exact to their survey step. Neighbouring prediction
+// errors select a stream by bit length (tools/reconstruction/heights.py).
+function landscape(bytes, nx) {
+  if (!nx) {
+    // Spa uses IEEE float32 byte planes.
+    const out = new Uint8Array(bytes.length), n = bytes.length/4;
+    for (let k = 0; k < 4; k++) for (let i = 0; i < n; i++) out[4*i+k] = bytes[k*n+i];
     return out;
-  })().catch(e => { terrain.delete(asset); throw e; }));
-  return terrain.get(asset);
+  }
+  const n = (bytes.length-132)/2, q = new Uint16Array(n), err = new Uint16Array(nx+1);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), cursor = new Uint32Array(33);
+  let end = 132;
+  for (let j = 0; j < cursor.length; j++) {
+    cursor[j] = end;
+    end += view.getUint32(4*j, true);
+  }
+  if (end !== 132+n || n%nx) throw new Error('Invalid heightfield');
+  for (let base = 0; base < n; base += nx) {
+    let left = 0, corner = 0;
+    for (let x = 0, i = base; x < nx; x++, i++) {
+      const above = err[x], j = cursor[32-Math.clz32(left+corner+above+err[x+1])]++;
+      const z = bytes[j] | bytes[n+j]<<8;
+      corner = above;
+      left = err[x] = z;
+      const t = i-nx;
+      const pred = base >= 2*nx && x >= 2 && x+1 < nx
+        ? (14*q[i-1]+9*q[t]-4*q[t-1]+4*q[t+1]-3*q[i-2]-4*q[t-nx]+8)>>4
+        : (x ? q[i-1] : 0) + (base ? q[t]-(x ? q[t-1] : 0) : 0);
+      q[i] = pred + ((z>>>1) ^ -(z&1));
+    }
+  }
+  return new Uint8Array(q.buffer);
+}
+
+// Each fan starts with the same minimum index a. Recover the b offsets
+// first so that c can refer forward or back within the fan. Its opposite
+// edge predicts one b or c for a later fan (pack.py, face_codes).
+function unfoldFaces(tri, base, apron) {
+  // Each edge entry points to the previous face's first offset. Save
+  // that reference for the fourth corner opposite this edge as well.
+  const n = apron.length/3, edge = new Int32Array(2*(base+n)), parent = new Int32Array(n);
+  const gap = k => tri[k] - tri[k+1];
+  for (let i = 0; i < tri.length;) {
+    const a = tri[i];
+    let end = i, b = 0;
+    for (; end < tri.length && tri[end] === a; end += 3) {
+      const code = tri[end+1];
+      b = tri[end+1] = code < 0 ? gap(edge[2*a]) : b + code;
+    }
+    for (; i < end; i += 3) {
+      b = tri[i+1];
+      let c = tri[i+2];
+      if (c < 0) c = tri[i+1 + 3 * (c & 1 ? (1-c)/2 : c/2)];
+      else if (c === 0) c = -gap(edge[2*a+1]);
+      tri[i+2] = c;
+      if (a >= base) {
+        const lo = Math.min(b,c), hi = Math.max(b,c), p = edge[2*a + (b>c)], j = a-base;
+        if (parent[j+lo] <= 0) parent[j+lo] = -1-j;
+        if (p && tri[p-1] >= base && Math.abs(gap(p)) === lo) parent[j+hi] = p;
+        else if (parent[j+hi] <= 0) parent[j+hi] = -1-j;
+      }
+      edge[2*(a+Math.min(b,c)) + (b<c)] = i+1;
+    }
+  }
+  // A shared edge predicts a parallelogram. Otherwise use the latest
+  // fan's first vertex, falling back to the previous point on islands.
+  for (let j = 1; j < n; j++) {
+    const p = parent[j];
+    if (p > 0) {
+      const k = 3*(tri[p-1]-base), u = 3*tri[p], v = 3*tri[p+1];
+      for (let c = 0; c < 3; c++) apron[3*j+c] += apron[k+u+c]+apron[k+v+c]-apron[k+c];
+    } else {
+      const k = 3*(p ? -1-p : j-1);
+      for (let c = 0; c < 3; c++) apron[3*j+c] += apron[k+c];
+    }
+  }
+}
+
+function restoreApron({axis, left, width, where, apron, fix, grid, length}) {
+  const n = axis.length/2, ds = length/n, scale2 = grid[1][0]**2 + grid[1][1]**2;
+  for (let k = 0; k < apron.length; k += 3) {
+    // Local cubic between the survey lattice and the game projection.
+    // Follow pack.py's arithmetic order before each integer correction.
+    const u = 1.2*apron[k]+.6*apron[k+1], v = 1.03923048*apron[k+1];
+    let a = grid[3][0], b = grid[3][1];
+    for (let i = 2; i >= 0; i--) {
+      const x = a*u-b*v+grid[i][0];
+      b = a*v+b*u+grid[i][1];
+      a = x;
+    }
+    const x = (apron[k] = Math.floor(a*1000+.5)+fix[k])/1000;
+    const z = (apron[k+1] = Math.floor(-b*1000+.5)+fix[k+1])/1000;
+    // Project onto the nearer edge of this segment to recover the
+    // distance along and across the road, including any pit offsets.
+    const s = where[k], i = 2*(s%n), j = (i+2)%(2*n);
+    const nx = left[i]/1e6, nz = left[i+1]/1e6, cx = axis[i]/1e4, cz = axis[i+1]/1e4;
+    const side = +((x-cx)*nx+(z-cz)*nz < 0), sign = 1-2*side;
+    const wi = width[i+side]/1000, wj = width[j+side]/1000;
+    const ax = cx+nx*(sign*wi), az = cz+nz*(sign*wi);
+    const dx = axis[j]/1e4+left[j]/1e6*(sign*wj)-ax, dz = axis[j+1]/1e4+left[j+1]/1e6*(sign*wj)-az;
+    const t = Math.min(1, Math.max(0, ((x-ax)*dx+(z-az)*dz)/(dx*dx+dz*dz)));
+    const ex = x-ax-dx*t, ez = z-az-dz*t;
+    where[k] = Math.floor(100*((s+t)*ds)+.5)+fix[k+2];
+    where[k+1] += Math.floor(sign*100*(wi+(wj-wi)*t+Math.sqrt((ex*ex+ez*ez)/scale2))+.5);
+  }
+}
+
+// 240 is turf well inside its patch. The top four bits of the group tell
+// which neighbours touch a boundary. The bottom three compare materials.
+function coverGroup(left, above, corner, right) {
+  const edges = (left < 240) << 3 | (above < 240) << 4 | (corner < 240) << 5 | (right < 240) << 6;
+  const x = left & 15, y = above & 15, z = corner & 15;
+  return edges | (x === y) | (x === z) << 1 | (y === z) << 2;
 }
 
 function unpack(bytes) {
-  const n = new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true);
-  let at = 4 + n;
+  const stream = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let at = 4 + stream.getUint32(0, true);
   const data = JSON.parse(new TextDecoder().decode(bytes.subarray(4, at)));
-  if (data.version !== 3) throw new Error('Unsupported circuit version');
-  // Each column: zigzag first or second differences in `code >> 1` byte planes (tools/reconstruction/pack.py).
-  const ints = {}, kept = ['axis', 'left', 'where', 'apron'];
-  const scaled = (key, values) => {
-    const scale = data.arrays[key][2];
-    const out = data[key] = scale === 1 ? new Int32Array(values.length) : new Float32Array(values.length);
-    for (let i = 0; i < out.length; i++) out[i] = values[i] / scale;
-  };
-  for (const [key, [rows, cols, , codes]] of Object.entries(data.arrays)) {
-    const dst = new Float64Array(rows * cols);
-    for (let j = 0; j < cols; at += rows * (codes[j] >> 1), j++) {
+  if (data.version !== 7) throw new Error('Unsupported circuit version');
+  // Low bits count integrations (0, 1 or 2), high bits count zigzag byte planes.
+  const arrays = Object.entries(data.arrays);
+  for (const [key, [rows, cols, , codes]] of arrays) {
+    const dst = data[key] = new Int32Array(rows * cols);
+    for (let j = 0; j < cols; j++) {
+      const planes = codes[j] >> 2;
+      if (!planes) continue;
+      const order = codes[j] & 3;
       let v = 0, d = 0;
-      for (let i = 0; i < rows; i++) {
-        let z = 0;
-        for (let k = 0; k < codes[j] >> 1; k++) z |= bytes[at + k*rows + i] << 8*k;
-        d = (codes[j] & 1 ? d : 0) + ((z >>> 1) ^ -(z & 1));
-        dst[i*cols+j] = v += d;
+      for (let k = j, i = at; i < at+rows; i++, k += cols) {
+        let z = bytes[i];
+        if (planes > 1) z |= bytes[i+rows]<<8;
+        if (planes > 2) z |= bytes[i+rows*2]<<16;
+        if (planes > 3) z |= bytes[i+rows*3]<<24;
+        d = (order === 2 ? d : 0) + ((z >>> 1) ^ -(z & 1));
+        v = order ? v+d : d;
+        dst[k] = v;
       }
-    }
-    if (kept.includes(key)) ints[key] = dst; else scaled(key, dst);
-  }
-  // Apron x and z (mm) are stored less their place on the centreline at the vertex's station and lateral offset:
-  // pack.py's predict, in the same float64 steps from the same integers.
-  const { axis, left, where, apron } = ints, stations = axis.length/2, ds = data.length/stations;
-  const [ax, lf, wh] = ['axis', 'left', 'where'].map((key) => data.arrays[key][2]);
-  for (let k = 0; k < apron.length/3; k++) {
-    const u = where[3*k]/wh/ds, i = Math.floor(u) % stations, j = (i+1) % stations, t = u - Math.floor(u);
-    const lat = where[3*k+1]/wh;
-    for (let c = 0; c < 2; c++) {
-      apron[3*k+c] += Math.floor(1000*(axis[2*i+c]/ax*(1-t) + axis[2*j+c]/ax*t
-        + lat*(left[2*i+c]/lf*(1-t) + left[2*j+c]/lf*t)) + .5);
+      at += rows * planes;
     }
   }
-  for (const key of kept) scaled(key, ints[key]);
+  const { axis, left, turn, marks, apron, height } = data;
+  // Curvature at the middle station gives the rotation between two
+  // normals. Their fixed-point residuals keep the prediction lossless.
+  const step = data.length / turn.length, scale = step / 200;
+  for (let i = 2; i < axis.length; i += 2) {
+    if (i >= 4) {
+      const a = turn[i/2-1] * (-2*step/1e7), aa = a*a;
+      const s = a*(1-aa/6), c = 1-aa*(.5-aa/24), x = left[i-4], y = left[i-3];
+      left[i] += Math.round(c*x-s*y);
+      left[i+1] += Math.round(s*x+c*y);
+    }
+    axis[i] += axis[i-2] + Math.round(-(left[i-1]+left[i+1])*scale);
+    axis[i+1] += axis[i-1] + Math.round((left[i-2]+left[i])*scale);
+  }
+  // A paint stroke often starts at another stroke's end.
+  for (let i = 0; i < marks.length; i += 12) {
+    if (marks[i] === 0) {
+      const k = i + 12*marks[i+1];
+      marks[i] = marks[k+2]; marks[i+1] = marks[k+3];
+    } else if (marks[i] > 0) marks[i]--;
+  }
+  unfoldFaces(data.tri, axis.length, apron);
+  restoreApron(data);
+  delete data.grid;
+  delete data.fix;
+  for (let i = 0; i < height.length; i += 21) {
+    for (let j = 1; j < 21; j++) height[i+j] += height[i+j-1];
+  }
+  // Keep prediction exact until all corrections are in, then convert in place.
+  for (const [key, [, , scale]] of arrays) {
+    if (scale === 1) continue;
+    const src = data[key], out = data[key] = new Float32Array(src.buffer);
+    for (let i = 0; i < out.length; i++) out[i] = src[i] / scale;
+  }
   // The 32x32 page cores, then the overlap: two +z rows and two +x columns, from the neighbour or stored.
   const pages = data.tiles.length/2, field = data.field = new Uint8Array(pages*1156);
+  const spans = new DataView(field.buffer);
   const id = new Map(), row = (p, r) => p*1156 + r*34;
   for (let p = 0; p < pages; p++) id.set(pairKey(data.tiles[2*p], data.tiles[2*p+1]), p);
-  for (let p = 0; p < pages; p++) for (let r = 0; r < 32; r++) field.set(bytes.subarray(at, at += 32), row(p, r));
-  for (let p = 0; p < pages; p++) for (let r = 32; r < 34; r++) {
-    const q = id.get(pairKey(data.tiles[2*p], data.tiles[2*p+1] + 1)), from = q === undefined ? -1 : row(q, r-32);
-    field.set(from < 0 ? bytes.subarray(at, at += 32) : field.subarray(from, from + 32), row(p, r));
+  // Scan in the same order as pack.py. Choose the next stream entirely
+  // from decoded neighbours. An isolated page starts with a turf border.
+  const sizes = at, cursor = new Uint32Array(128);
+  at += 512;
+  for (let k = 0; k < 128; k++) { cursor[k] = at; at += stream.getUint32(sizes+k*4, true); }
+  const interiorEnd = cursor[8];
+  for (let p = 0; p < pages; p++) for (let r = 0; r < 32; r++) {
+    const dst = row(p,r);
+    let left = 240, corner = 240, above = r ? field[dst-34] : 240;
+    for (let j = 0; j < 32; j++) {
+      // Stream 7 continues a flat patch of interior cells. With four
+      // zero residuals and a flat row above, all four outputs equal left.
+      if (j <= 27 && above === left && left >= 240 && corner === left && cursor[7]+4 <= interiorEnd) {
+        const fill = (left*0x01010101)>>>0;
+        if ((!r || spans.getUint32(dst+j-33) === fill) && stream.getUint32(cursor[7]) === 0) {
+          spans.setUint32(dst+j,fill);
+          cursor[7] += 4;
+          j += 3;
+          continue;
+        }
+      }
+      const right = r && j < 31 ? field[dst+j-33] : 240;
+      const k = coverGroup(left, above, corner, right);
+      left = field[dst+j] = bytes[cursor[k]++] ^ (240 | (k & 2 ? above : left));
+      corner = above; above = right;
+    }
   }
-  for (let p = 0; p < pages; p++) for (let r = 0; r < 34; r++) {
-    const q = id.get(pairKey(data.tiles[2*p] + 1, data.tiles[2*p+1])), from = q === undefined ? -1 : row(q, r);
-    field.set(from < 0 ? bytes.subarray(at, at += 2) : field.subarray(from, from + 2), row(p, r) + 32);
+  for (let k = 127, end = at; k >= 0; k--) {
+    if (cursor[k] !== end) throw new Error('Invalid ground cover');
+    end -= stream.getUint32(sizes+k*4, true);
+  }
+  for (let p = 0; p < pages; p++) {
+    const q = id.get(pairKey(data.tiles[2*p], data.tiles[2*p+1] + 1));
+    for (let r = 0; r < 2; r++) {
+      const dst = row(p,r+32);
+      if (q === undefined) field.set(bytes.subarray(at, at += 32), dst);
+      else field.copyWithin(dst, row(q,r), row(q,r)+32);
+    }
+  }
+  for (let p = 0; p < pages; p++) {
+    const q = id.get(pairKey(data.tiles[2*p] + 1, data.tiles[2*p+1]));
+    for (let r = 0; r < 34; r++) {
+      const dst = row(p,r) + 32;
+      if (q === undefined) { field[dst] = bytes[at++]; field[dst+1] = bytes[at++]; }
+      else { const from = row(q,r); field[dst] = field[from]; field[dst+1] = field[from+1]; }
+    }
   }
   if (at !== bytes.length) throw new Error('Incomplete circuit');
   return data;
 }
 
-const preparing = new WeakMap();
+// A long survey can contain over a million triangles. Inflate it, rebuild
+// the mesh and index tyre contacts away from the title and drive-out animation.
+// Keep compressed bytes for a circuit change. Transfer the large outputs once.
+const surfaces = new WeakMap(), preparing = new WeakMap();
+async function decode({ files, nx }) {
+  const [road, height, forestBytes, pavedBytes] = await Promise.all(files.map(f => f && inflateRaw(f)));
+  const land = height && { dataBytes: landscape(height, nx), forestBytes, pavedBytes };
+  return { course: unpack(road), land };
+}
+
+async function decodeCourse(asset, h) {
+  const names = h ? [asset, h.asset, h.forestAsset, h.paved?.asset] : [asset];
+  const input = { files: await Promise.all(names.map(n => n && bytesOf(n))), nx: h?.encoding === 'uint16' ? h.nx : 0 };
+  if (typeof Worker === 'function') {
+    // The offline page has no worker URL to fetch. These functions depend
+    // only on one another and the two constants below.
+    const run = async ({ data }) => {
+      try {
+        const { course, land } = await decode(data), surface = new TriangleSurface(deck(course));
+        const views = [...Object.values(course), ...Object.values(surface), ...Object.values(land || {})];
+        self.postMessage({ course, land, surface }, views.filter(ArrayBuffer.isView).map(v => v.buffer));
+      } catch (e) { self.postMessage({ error: e.message }); }
+    };
+    const source = [`const COLS = ${COLS}, pairKey = ${pairKey};`, inflateRaw, coverGroup, unfoldFaces, restoreApron,
+      unpack, landscape, decode, deck, TriangleSurface, `self.onmessage = ${run};`].join('\n');
+    const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+    let worker;
+    try {
+      worker = new Worker(url, { name: 'circuit' });
+      const result = await new Promise((resolve, reject) => {
+        worker.onmessage = e => resolve(e.data);
+        worker.onmessageerror = worker.onerror = e => { e.preventDefault(); reject(e); };
+        worker.postMessage(input);
+      });
+      if (result.error) throw new Error(result.error);
+      surfaces.set(result.course, result.surface);
+      return result;
+    } catch (error) {
+      console.warn('Circuit worker unavailable, preparing locally', error);
+    } finally { worker?.terminate(); URL.revokeObjectURL(url); }
+  }
+  return decode(input);
+}
+
 async function prepareCircuit(def) {
   const asset = assets[def.id];
   if (!asset || def.course) return;
   if (!preparing.has(def)) preparing.set(def,(async () => {
-    const h = def.env.heightfield;
-    const [data, forest, paved, course] = await Promise.all([
-      landscape(h.asset, h.encoding === 'float32' ? 4 : 2, h.nx),
-      h.forestAsset && landscape(h.forestAsset,1),
-      h.paved && landscape(h.paved.asset,1),
-      Promise.resolve(bytesOf(asset)).then(inflateRaw).then(unpack),
-    ]);
-    def.env.heightfield = { ...h, plain: h, offset: course.origin, dataBytes: data, forestBytes: forest, pavedBytes: paved };
+    // The 24h and Nordschleife layouts share one landscape. Concurrent
+    // preparations share the decode as well as its transferred arrays.
+    const h = def.env.heightfield, cached = terrain.get(h.asset);
+    const task = decodeCourse(asset, cached ? null : h);
+    if (!cached) terrain.set(h.asset, task.then(r => r.land).catch(error => { terrain.delete(h.asset); throw error; }));
+    const [{ course }, land] = await Promise.all([task, terrain.get(h.asset)]);
+    def.env.heightfield = { ...h, plain: h, offset: course.origin, ...land };
     def.course = course;
   })().finally(() => preparing.delete(def)));
   return preparing.get(def);
@@ -114,7 +310,7 @@ async function prepareCircuit(def) {
 function releaseCircuit(def) {
   if (!def.course) return;
   const h = def.env.heightfield;
-  for (const asset of [h.asset, h.forestAsset, h.paved?.asset]) terrain.delete(asset);
+  terrain.delete(h.asset);
   def.env.heightfield = h.plain; delete def.course;
 }
 
@@ -128,11 +324,9 @@ function surveyHeights(h) {
 
 // The same triangle lookup is used for the generated driving surface and offline reference measurements.
 class TriangleSurface {
-  constructor(xyz, faces, material) {
-    this.xyz = xyz;
-    this.faces = faces;
-    this.material = material;
-    this.indexFaces();
+  constructor(mesh) {
+    Object.assign(this, mesh);
+    if (!this.list) this.indexFaces();
   }
 
   // A small spatial bin (2 m) contains every triangle whose horizontal bounds touch it. Bins lie in pages of 32 x 32, made
@@ -140,26 +334,64 @@ class TriangleSurface {
   // be a pause in a race each time the collector walks them.
   indexFaces() {
     const { faces, xyz: v } = this, n = faces.length/3, box = new Int32Array(4*n);
+    // Each 2 m bin also holds a 4 x 4 conservative footprint for each
+    // face. Pack the x and z spans above the face number. The four tyres
+    // can reject most candidates without fetching any vertices.
+    if (n > 1 << 24) throw new Error('Road index exceeds 24 bits');
+    const range = (k, a, b, c) => {
+      const lo = 2*Math.min(a,b,c), hi = 2*Math.max(a,b,c);
+      const e = (hi-lo)*2e-6; // barycentric tolerance, inside the original bin
+      box[k] = Math.max(Math.floor(lo/4)*4, Math.floor(lo-e));
+      box[k+2] = Math.min(Math.floor(hi/4)*4+3, Math.floor(hi+e));
+    };
     let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
     for (let t = 0; t < n; t++) {
       const a = faces[3*t]*3, b = faces[3*t+1]*3, c = faces[3*t+2]*3;
-      box[4*t] = Math.floor(Math.min(v[a],v[b],v[c])/2); box[4*t+1] = Math.floor(Math.min(v[a+2],v[b+2],v[c+2])/2);
-      box[4*t+2] = Math.floor(Math.max(v[a],v[b],v[c])/2); box[4*t+3] = Math.floor(Math.max(v[a+2],v[b+2],v[c+2])/2);
-      x0 = Math.min(x0,box[4*t]); z0 = Math.min(z0,box[4*t+1]); x1 = Math.max(x1,box[4*t+2]); z1 = Math.max(z1,box[4*t+3]);
+      range(4*t,v[a],v[b],v[c]); range(4*t+1,v[a+2],v[b+2],v[c+2]);
+      x0 = Math.min(x0,box[4*t]>>2); z0 = Math.min(z0,box[4*t+1]>>2);
+      x1 = Math.max(x1,box[4*t+2]>>2); z1 = Math.max(z1,box[4*t+3]>>2);
     }
     this.binX = x0; this.binZ = z0; this.pagesX = n ? (x1-x0>>5)+1 : 0; this.pagesZ = n ? (z1-z0>>5)+1 : 0;
     const page = this.page = new Int32Array(this.pagesX*this.pagesZ).fill(-1);
     let pages = 0;
-    const each = (visit) => {
-      for (let t = 0; t < n; t++) for (let z = box[4*t+1]-z0; z <= box[4*t+3]-z0; z++) for (let x = box[4*t]-x0; x <= box[4*t+2]-x0; x++) visit(t,x,z);
-    };
-    const bin = (x,z) => page[(z>>5)*this.pagesX+(x>>5)]*1024+(z&31)*32+(x&31);
-    each((t,x,z) => { const p = (z>>5)*this.pagesX+(x>>5); if (page[p] < 0) page[p] = pages++; });
+    for (let k = 0; k < box.length; k += 4) {
+      const u = ((box[k]>>2)-x0)>>5, v = ((box[k+2]>>2)-x0)>>5;
+      for (let z = ((box[k+1]>>2)-z0)>>5; z <= ((box[k+3]>>2)-z0)>>5; z++) {
+        for (let p = z*this.pagesX+u; p <= z*this.pagesX+v; p++) if (page[p] < 0) page[p] = pages++;
+      }
+    }
     const start = this.start = new Uint32Array(pages*1024+2);
-    each((t,x,z) => { start[bin(x,z)+2]++; });
+    const span = (lo,hi,p) => (15 << Math.max(0,lo-p)) & (15 >> Math.max(0,p+3-hi));
+    const fill = (list) => {
+      for (let k = 0; k < box.length; k += 4) {
+        const xLo = box[k]-4*x0, zLo = box[k+1]-4*z0, xHi = box[k+2]-4*x0, zHi = box[k+3]-4*z0;
+        for (let z = zLo>>2; z <= zHi>>2; z++) {
+          const row = (z>>5)*this.pagesX, face = (k>>2) | span(zLo,zHi,z*4)<<28;
+          for (let x = xLo>>2; x <= xHi>>2; x++) {
+            const bin = page[row+(x>>5)]*1024+(z&31)*32+(x&31);
+            if (list) list[start[bin+1]++] = face | span(xLo,xHi,x*4)<<24;
+            else start[bin+2]++;
+          }
+        }
+      }
+    };
+    fill(null);
     for (let i = 2; i < start.length; i++) start[i] += start[i-1];
-    const list = this.list = new Uint32Array(start[start.length-1]);
-    each((t,x,z) => { list[start[bin(x,z)+1]++] = 3*t; });
+    fill(this.list = new Uint32Array(start[start.length-1]));
+  }
+
+  // Runs of occupied 64 m pages, clipped to the texel centres of a square map.
+  *surfaceTiles([x0,z0], step, size) {
+    const edge = x => clamp(Math.ceil(x / step - 0.5), 0, size);
+    for (let k=0; k<this.page.length; k++) {
+      if (this.page[k]<0) continue;
+      const row=Math.floor(k/this.pagesX), end=(row+1)*this.pagesX;
+      const x=2*this.binX+64*(k%this.pagesX)-x0, z=2*this.binZ+64*row-z0;
+      const start=k;
+      while (k+1<end && this.page[k+1]>=0) k++;
+      const left=edge(x), right=edge(x+64*(k-start+1)), top=edge(z), bottom=edge(z+64);
+      if (left<right && top<bottom) yield [left,right,top,bottom];
+    }
   }
 
   // Vertical intersection and exact face normal.
@@ -169,9 +401,12 @@ class TriangleSurface {
     const id = this.page[pz*this.pagesX+px];
     if (id < 0) return false;
     const v = this.xyz, faces = this.faces, list = this.list, bin = id*1024+(j&31)*32+(i&31);
+    const mask = (1 << (24+(Math.floor(x*2)&3))) | (1 << (28+(Math.floor(z*2)&3)));
     let highest = -Infinity;
     for (let i = this.start[bin], end = this.start[bin+1]; i < end; i++) {
-      const k = list[i], a = faces[k]*3, b = faces[k+1]*3, c = faces[k+2]*3;
+      const face = list[i];
+      if ((face & mask) !== mask) continue;
+      const k = (face & 0xffffff)*3, a = faces[k]*3, b = faces[k+1]*3, c = faces[k+2]*3;
       const ax = v[a], az = v[a+2], bx = v[b]-ax, bz = v[b+2]-az, cx = v[c]-ax, cz = v[c+2]-az;
       const dx = x-ax, dz = z-az, det = bx*cz-bz*cx, area = Math.abs(det), sign = det < 0 ? -1 : 1;
       // (most of a bin's triangles miss the point: nothing is divided until one holds it)
@@ -217,19 +452,19 @@ function insert(grid, x0,z0,x1,z1,value) {
 
 // Each kerb has a toe, a ramp, a crown and a return. Dormant kerb rows
 // become the first four pieces of a level shoulder, keeping every triangle.
-function deck(track,data,terrainHeight) {
-  const n = track.n, base = n*COLS, total = base+data.apron.length/3;
+function deck(data) {
+  const n = data.axis.length/2, ds = data.length/n, base = n*COLS, total = base+data.apron.length/3;
   const xyz = new Float32Array(total*3), offsets = new Float32Array(total), stations = new Float32Array(total);
   const faces = new Uint32Array(120*n+data.tri.length), material = new Uint8Array(faces.length/3);
-  const steps = [.22,.8,1,1], sample = {};
+  const steps = [.22,.8,1,1];
   for (let i=0; i<n; i++) {
     const l=data.width[2*i], r=data.width[2*i+1], j=(i+1)%n;
     for (let k=0;k<COLS;k++) {
       const a=i*COLS+k, b=j*COLS+k, side=Number(k<4), band=side ? 3-k : k-17;
       const d = band>=0 ? (side ? -1 : 1)*((side ? r : l) + steps[band]*data.span[2*i+side]+(band===3 ? .115 : 0))
                         : (l+r)*(k-4)/12-r;
-      xyz[3*a]=track.px[i]+d*track.lx[i]; xyz[3*a+1]=data.height[a]; xyz[3*a+2]=track.pz[i]+d*track.lz[i];
-      stations[a]=i*track.ds; offsets[a]=d;
+      xyz[3*a]=data.axis[2*i]+d*data.left[2*i]; xyz[3*a+1]=data.height[a]; xyz[3*a+2]=data.axis[2*i+1]+d*data.left[2*i+1];
+      stations[a]=i*ds; offsets[a]=d;
       if (k===20) continue;
       const f=120*i+6*k;
       faces[f]=a; faces[f+1]=b; faces[f+2]=b+1;
@@ -241,14 +476,10 @@ function deck(track,data,terrainHeight) {
     }
   }
   const id = v => v<n ? v*COLS : v<2*n ? (v-n)*COLS+20 : base+v-2*n;
+  // Stored survey triplets are horizontal x,z followed by height.
   for (let i=base; i<total; i++) {
-    const k=3*(i-base), a=3*i, x=data.apron[k], z=data.apron[k+1], mix=data.where[k+2];
-    xyz[a]=x; xyz[a+2]=z;
-    let y=data.apron[k+2];
-    // Match the far bank before turning just the last row underneath
-    // it. A metres-deep skirt made a visible scallop in shallow verges.
-    if (mix>0) y=lerp(y,terrainHeight(x,z,sample).y,mix)-.24*mix**4;
-    xyz[a+1]=y;
+    const k=3*(i-base), v=3*i;
+    xyz[v]=data.apron[k]; xyz[v+1]=data.apron[k+2]; xyz[v+2]=data.apron[k+1];
     stations[i]=data.where[k]; offsets[i]=data.where[k+1];
   }
   const shelf = v => v>=base && data.where[(v-base)*3+2]>.01;
@@ -263,10 +494,19 @@ function deck(track,data,terrainHeight) {
 class SurveyRoad extends TriangleSurface {
   constructor(track,data) {
     const h=track.def.env.heightfield, heights=surveyHeights(h), datum=data.datum;
-    const model=deck(track,data,(x,z,out)=>landAt(h,heights,datum,x,z,out));
-    super(model.xyz,model.faces,model.material);
-    this.datum=datum; this.landscape=h; this.heights=heights;
-    this.columns=COLS; this.stations=model.stations; this.offsets=model.offsets;
+    super(surfaces.get(data) || deck(data));
+    surfaces.delete(data);
+    this.datum=datum; this.landscape=h; this.heights=heights; this.columns=COLS;
+    // The contact index depends only on x and z. Finish the last few
+    // rows here once the independent elevation map has arrived.
+    const vtx = this.xyz, sample = {}, base = 3*track.n*COLS;
+    for (let k = 2; k < data.where.length; k += 3) {
+      const mix = data.where[k];
+      if (mix <= 0) continue;
+      const i = base+k-1;
+      const y = landAt(h, heights, datum, vtx[i-1], vtx[i+1], sample).y;
+      vtx[i] = lerp(vtx[i], y, mix) - .24*mix**4;
+    }
     this.edges=data.width; this.kerbReach=data.kerb;
     this.data=data;
     this.pages=new Map();
@@ -274,15 +514,28 @@ class SurveyRoad extends TriangleSurface {
     this.barriers=new Map();
     this.runs=[];
     let first=0;
-    const v=data.walls;
+    const v=data.walls, heads=[];
     for (const [size,side,kind] of data.runs) {
       this.runs.push({first,size,side,kind});
       for (let i=first;i<first+size-1;i++) {
         const x=v[2*i], z=v[2*i+1], u=v[2*i+2], w=v[2*i+3];
-        insert(this.barriers,(Math.min(x,u)-4)/8,(Math.min(z,w)-4)/8,(Math.max(x,u)+4)/8,(Math.max(z,w)+4)/8,
-               {x,z,dx:u-x,dz:w-z,side,kind,run:first,head:i===first,tail:i===first+size-2});
+        const seg = {x,z,dx:u-x,dz:w-z,inv:1/Math.hypot(u-x,w-z),side,kind,run:first,head:i===first,tail:i===first+size-2};
+        if (seg.head) heads.push(seg);
+        insert(this.barriers,(Math.min(x,u)-4)/8,(Math.min(z,w)-4)/8,(Math.max(x,u)+4)/8,(Math.max(z,w)+4)/8,seg);
       }
       first+=size;
+    }
+    // Survey runs split at material changes and at short seams. A car
+    // sliding past two aligned pieces sees the rail face, never a stop
+    // across the lane (Catto, Ghost Collisions). Keep the segments finite.
+    // A real step, sharp turn or access still exposes both end caps.
+    for (const a of heads) for (const b of this.nearWalls(a.x,a.z)) {
+      if (!b.tail || a.run === b.run || a.side !== b.side) continue;
+      const x = a.x - b.x - b.dx, z = a.z - b.z - b.dz;
+      if (x*x + z*z > 1.1*1.1 || (a.dx*b.dx + a.dz*b.dz)*a.inv*b.inv < 0.95) continue;
+      if (Math.abs(x*a.dz-z*a.dx)*a.inv > 0.2 || Math.abs(x*b.dz-z*b.dx)*b.inv > 0.2) continue;
+      a.head = b.tail = false;
+      break;
     }
     if (data.garage) {
       const { run, level, grade } = data.garage;
@@ -452,17 +705,22 @@ class SurveyRoad extends TriangleSurface {
   *terrainFootprint(origin, size, resolution) {
     const step = size/resolution, v=this.xyz, faces=this.faces;
     const data = new Float32Array(resolution*resolution).fill(1e6);
+    const base = 3*COLS*this.data.axis.length/2;
+    const shelf = p => p < base ? 0 : this.data.where[p-base+2];
     // the triangle's three sides, each moved out by a texel: a point is inside where nx*x + nz*z >= min
     const side=new Float64Array(9);
     const place=(k,x,z,nx,nz)=>{ side[k]=nx; side[k+1]=nz; side[k+2]=nx*x+nz*z-step*(Math.abs(nx)+Math.abs(nz)); };
     for (let i=0; i<faces.length; i+=3) {
       if (i%1536===1533) yield;
-      // The outer shelf connects to the original hillside beyond this cut.
-      if (this.material[i/3]===2) continue;
+      const rim=this.material[i/3]===2;
       const a=3*faces[i], b=3*faces[i+1], c=3*faces[i+2];
       const ax=v[a], az=v[a+2], bx=v[b], bz=v[b+2], cx=v[c], cz=v[c+2];
       const ex=bx-ax, ez=bz-az, fx=cx-ax, fz=cz-az, det=ex*fz-ez*fx;
       if (Math.abs(det)<1e-9) continue;
+      // Beyond the collision corridor, follow the actual bank at each
+      // texel centre. The last row turns 24 cm under the hillside. Give
+      // that row back its clearance as well as the 35 cm render gap.
+      if (rim && shelf(a)===1 && shelf(b)===1 && shelf(c)===1) continue;
       const dx=((v[b+1]-v[a+1])*fz-(v[c+1]-v[a+1])*ez)/det;
       const dz=((v[c+1]-v[a+1])*ex-(v[b+1]-v[a+1])*fx)/det;
       const allowance=step*(Math.abs(dx)+Math.abs(dz)), minY=Math.min(v[a+1],v[b+1],v[c+1]);
@@ -475,8 +733,14 @@ class SurveyRoad extends TriangleSurface {
       for (let row=row0;row<=row1;row++) for (let col=col0;col<=col1;col++) {
         const x=origin[0]+(col+.5)*step, z=origin[1]+(row+.5)*step;
         if (side[0]*x+side[1]*z<side[2] || side[3]*x+side[4]*z<side[5] || side[6]*x+side[7]*z<side[8]) continue;
-        const low=Math.max(minY,v[a+1]+dx*(x-ax)+dz*(z-az)-allowance);
         const k=row*resolution+col;
+        let low=v[a+1]+dx*(x-ax)+dz*(z-az);
+        if (rim) {
+          const u=((x-ax)*fz-(z-az)*fx)/det, t=(ex*(z-az)-ez*(x-ax))/det;
+          if (u<0 || t<0 || u+t>1) continue;
+          const w=(1-u-t)*shelf(a)+u*shelf(b)+t*shelf(c);
+          low += .85*w**4;
+        } else low=Math.max(minY,low-allowance);
         if (low<data[k]) data[k]=low;
       }
     }
@@ -484,4 +748,4 @@ class SurveyRoad extends TriangleSurface {
   }
 }
 
-export { SurveyRoad, prepareCircuit, releaseCircuit };
+export { SurveyRoad, prepareCircuit, releaseCircuit, coverGroup };

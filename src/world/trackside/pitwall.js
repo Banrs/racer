@@ -9,68 +9,68 @@ import { UP, DOWN, lin, pt } from '../geom.js';
 import { SIGNS } from './signs.js';
 import { TEAMS } from '../../game/teams.js';
 import { perchCrew } from './crew.js';
-import { wingStyle, wrapSign } from './kit.js';
+import { wingStyle, wrapSign, taper, ring } from './kit.js';
 
 const GRAPHITE = [0.03, 0.033, 0.038], ALLOY = [0.42, 0.43, 0.45];
 const STEP = 3.75;                                          // metres between the canopy's cross-sections
 
 // The canopy's section over a strip `w` deep: [l from its front, h over the deck], from the ribbon's foot up its face,
 // over the roof to its thin rear edge, and back underneath. k: 1, less toward an end, where the roof draws in.
-const over = (w, k) => [[-0.02, 2.56], [-0.2, 2.98], [-0.14, 3.05], [w * 0.42, 3.0], [w * 0.42 + (w * 0.58 + 1.0) * k, 3.0 + 0.34 * k]];
-const under = (w, k) => [[w * 0.42 + (w * 0.58 + 1.0) * k, 2.96 + 0.33 * k], [w * 0.42, 2.84], [0.1, 2.8], [0.06, 2.56], [-0.02, 2.56]];
+const LIP = [[-0.02, 2.56], [-0.2, 2.98]];
+function canopy(w, k) {
+  const ridge = w * 0.42, edge = ridge + (w * 0.58 + 1) * k;
+  return [...LIP, [-0.14, 3.05], [ridge, 3], [edge, 3 + 0.34 * k], [edge, 2.96 + 0.33 * k],
+    [ridge, 2.84], [0.1, 2.8], [0.06, 2.56], LIP[0]];
+}
 
 // shell: always drawn, detail: near only, glass: see-through. o: { id: circuit, display: the ribbon's material, bays, bw,
 // clear: [a, metres] kept free (a gantry's foot), flush(): called between lengths of the wall }.
 function commandWall(F, at, a0, a1, B, o) {
   const style = wingStyle(o.id), n = [-F.lx, 0, -F.lz], lane = [F.lx, 0, F.lz];
   // cross-sections, the strip's edges smoothed over some 20 m: the canopy is one straight line where the wall is nearly so
-  const raw = [];
-  for (let a = a0; a <= a1 + 0.01; a += STEP) { const s = at(a); raw.push(s && s.back - s.front > 1.7 && !(o.clear && Math.abs(a - o.clear[0]) < o.clear[1]) ? { ...s, a } : null); }
-  const runs = [];
-  for (const s of raw) { if (!s) runs.push([]); else (runs.at(-1) || runs[runs.push([]) - 1]).push(s); }
+  const runs = [[]];
+  for (let a = a0; a <= a1 + 0.01; a += STEP) {
+    const s = at(a);
+    if (s && s.back - s.front > 1.7 && !(o.clear && Math.abs(a - o.clear[0]) < o.clear[1])) runs.at(-1).push({ ...s, a });
+    else if (runs.at(-1).length) runs.push([]);
+  }
   for (const run of runs) {
     if (run.length < 4) continue;
     const m = run.length, R = run.map((s, i) => {
       const near = run.slice(Math.max(0, i - 3), i + 4), avg = (k) => near.reduce((t, q) => t + q[k], 0) / near.length;
       const end = Math.min(i, m - 1 - i), k = Math.min(1, 0.3 + 0.35 * end);
-      return { a: s.a, front: avg('front') + 0.36, w: Math.min(2.6, avg('back') - avg('front') - 0.5), y: avg('y'), k, deck: s };
+      const f = avg('front'), front = f + 0.36, w = Math.min(2.6, avg('back') - f - 0.5);
+      const frame = { ...F, y: avg('y'), gy: 0 };
+      const section = canopy(w, k).map(([l, h]) => pt(frame, s.a, front + l, h));
+      return { a: s.a, front, w, frame, section, deck: s };
     });
-    // a point on the canopy's section of station i, its deck level read along the strip
-    const P = (i, l, h) => { const q = R[i]; return pt({ ...F, y: q.y, gy: 0 }, q.a, q.front + l, h); };
-    const face = (pts, i, mat, col, hint) => {
-      // one strip of the section over the whole run: rows across, so that each long edge stays crisp
-      B.shell.skin(R.map((q, j) => pts(q.w, q.k).slice(i, i + 2).map(([l, h]) => P(j, l, h))), mat, col, hint);
-    };
-    face(over, 0, SM.PAINT, GRAPHITE, n);
-    face(over, 1, SM.PAINT, style.shell, [n[0], 1, n[2]]);
-    face(over, 2, SM.WING, style.shell, UP);
-    face(over, 3, SM.WING, style.shell, UP);
-    face(under, 0, style.mat, style.soffit, DOWN);
-    face(under, 1, style.mat, style.soffit, DOWN);
-    face(under, 2, SM.PAINT, GRAPHITE, lane);
-    face(under, 3, SM.PAINT, GRAPHITE, DOWN);
-    // the rear edge, a hand's breadth of light metal, and the two ends
-    B.shell.skin(R.map((q, j) => [over(q.w, q.k)[4], under(q.w, q.k)[0]].map(([l, h]) => P(j, l, h))), SM.PAINT, style.shell, lane);
+    // Each skin follows one fold along the run to keep the long edges sharp.
+    const face = (i, mat, col, hint) => B.shell.skin(R.map(q => [q.section[i], q.section[i + 1]]), mat, col, hint);
+    face(0, SM.PAINT, GRAPHITE, n);
+    face(1, SM.PAINT, style.shell, [n[0], 1, n[2]]);
+    for (const i of [2, 3]) face(i, SM.WING, style.shell, UP);
+    for (const i of [5, 6]) face(i, style.mat, style.soffit, DOWN);
+    face(7, SM.PAINT, GRAPHITE, lane);
+    face(8, SM.PAINT, GRAPHITE, DOWN);
+    face(4, SM.PAINT, style.shell, lane);
     for (const [j, sg] of [[0, -1], [m - 1, 1]]) {
-      const sec = [...over(R[j].w, R[j].k), ...under(R[j].w, R[j].k)].map(([l, h]) => P(j, l, h));
+      const sec = R[j].section;
       for (let i = 1; i + 1 < sec.length; i++) B.shell.tri(sec[2], sec[i], sec[i + 1], SM.PAINT, style.shell, [F.tx * sg, 0, F.tz * sg]);
     }
     // the blades that carry it: from the back of the deck up and forward to the fold, leaning along the wall in pairs
     for (let j = 1; j + 1 < m; j += 2) {
       const q = R[j], w = q.w, foot = Math.max(q.deck.back - q.front - 0.42, w * 0.7), lean = (j >> 1) % 2 ? 0.7 : -0.7;
-      const G = { ...F, y: q.y, gy: 0 }, X = (a, l, h) => pt(G, q.a + a, q.front + l, h);
-      const low = [[-0.05, foot - 0.17], [0.05, foot - 0.17], [0.05, foot + 0.17], [-0.05, foot + 0.17]], top = [[-0.04, w * 0.42 - 0.32], [0.04, w * 0.42 - 0.32], [0.04, w * 0.42 + 0.3], [-0.04, w * 0.42 + 0.3]];
-      for (let i = 0; i < 4; i++) {
-        const [p, r] = [low[i], low[(i + 1) & 3]], [s, t] = [top[i], top[(i + 1) & 3]], h = [(p[0] + r[0]) / 2 / 0.05, (p[1] + r[1]) / 2 - foot];
-        B.shell.quad(X(...p, 0.02), X(...r, 0.02), X(lean + t[0], t[1], 2.93), X(lean + s[0], s[1], 2.93), SM.PAINT, style.strut, [F.tx * h[0] + F.lx * h[1] * 6, 0, F.tz * h[0] + F.lz * h[1] * 6]);
-      }
+      const l = q.front + foot, ridge = q.front + w * 0.42;
+      const low = ring(q.a - 0.05, q.a + 0.05, l - 0.17, l + 0.17, 0.02);
+      const high = ring(q.a + lean - 0.04, q.a + lean + 0.04, ridge - 0.32, ridge + 0.3, 2.93);
+      taper(B.shell, q.frame, low, high, SM.PAINT, style.strut, 'bt');
     }
     // a team to every second garage: its name on the ribbon, its console and screens in the middle of its length
     for (let k = 0; k + 1 < o.bays; k += 2) {
       const a = (k + 1) * o.bw + o.start, j = Math.round((a - R[0].a) / STEP);
       if (j < 1 || j > m - 2) continue;
-      const q = R[j], id = (k >> 1) % TEAMS.length, G = { ...F, y: q.y, gy: 0 }, c = pt(G, q.a, q.front, 0), S = { ...G, x: c[0], z: c[2] };
-      wrapSign(B.shell, (x, l, h) => pt(S, x, l, h), over(q.w, 1).slice(0, 2), 2.58, 2.96, 3.2, SIGNS.team(id), o.display, 1, n);
+      const q = R[j], id = (k >> 1) % TEAMS.length, G = q.frame, c = pt(G, q.a, q.front, 0), S = { ...G, x: c[0], z: c[2] };
+      wrapSign(B.shell, (x, l, h) => pt(S, x, l, h), LIP, 2.58, 2.96, 3.2, SIGNS.team(id), o.display, 1, n);
       console_(B.shell, B.detail, S, id, style);
       perchCrew(B.detail, S, Math.min(1.32, q.w - 0.42), 0.02, id, k);
       if (k % 8 === 6) o.flush();

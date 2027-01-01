@@ -28,6 +28,19 @@ function menuCheck({ which, paths }) {
       target.click();
     }
     const before = layout(), problem = message => problems.add([which, innerWidth, innerHeight, path.join('/'), message].join(' '));
+    if (which === 'title') {
+      const card = document.querySelector('.ap-course').getBoundingClientRect();
+      for (const s of document.querySelectorAll('.ag-title .ag-help span')) {
+        const b = s.getBoundingClientRect();
+        if (b.right > card.left && b.bottom > card.top && card.width && b.width) problem('Track over prompt');
+      }
+      let bottom = 0;
+      for (const r of host.querySelectorAll('[data-page="main"] .ag-row:not(.quick)')) {
+        const b = r.getBoundingClientRect();
+        if (b.top < bottom - .1) problem('Main menu rows overlap');
+        bottom = b.bottom;
+      }
+    }
     if (host.scrollWidth > host.clientWidth + 1) problem('Horizontal overflow');
     if (host.querySelector('.ag-model-credits') && !path.includes('Credits')) problem('Credits visible');
     if (path.includes('Credits')) {
@@ -262,7 +275,7 @@ try {
       ...['Race format', 'Grid & rivals'].map(k => [...single, k]),
       [...single, 'Race format', 'Start'], ['Season'], ['Season', 'Rivals'], ['Time trial'], ['Driver'],
       ...(mainCount === 8 ? [['Multiplayer']] : [])];
-    for (const [width, height] of sizes) {
+    for (const [width, height] of which === 'title' ? [...sizes, [1024, 880], [640, 360]] : sizes) {
       await page.setViewportSize({ width, height });
       const { movement, count, problems } = await page.evaluate(menuCheck, { which, paths });
       if (problems.length) { console.log(problems.join('\n')); errors.push(...problems); }

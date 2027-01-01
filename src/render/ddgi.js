@@ -1,30 +1,12 @@
-// Diffuse light from a probe volume around the camera (Low, Medium and High; Ultra keeps it as the multi-bounce cache
-// for ssr.js shadeHit): sky, its occlusion by the venue and the light bounced off the venue and the ground, as Dynamic
-// Diffuse Global Illumination builds it (Majercik, Guertin, Nowrouzezahrai & McGuire, "Dynamic Diffuse Global
-// Illumination with Ray-Traced Irradiance Fields", JCGT 2019; and the clipmap of "Scaling Probe-Based Real-Time Dynamic
-// Global Illumination for Production", Majercik, Marrs, Spjut & McGuire, JCGT 2021).
-//
-// Probes stand on a grid of columns that follows the camera: three nested cascades on High and Ultra, two on Medium,
-// one on Low, each 32 x 32 columns of 8 probes, 1.5, 4.5 and 13.5 m apart (the finest reaches 24 m around the camera,
-// the coarsest 216 m). A column's probes follow the land: the lowest stands half a metre above the ground (or the
-// lake), the rest one spacing above each other, so no probe is buried in the hillside and the few levels are spent
-// where the venue stands. The grid scrolls with the camera in whole columns; a column that wraps around to the leading
-// edge is new and is not used until it has been traced (Majercik et al. 2021, infinite scrolling).
-// Each probe keeps, in octahedral maps, the irradiance / pi it receives from every direction (6 x 6 texels) and the
-// mean and mean square of the distance to the nearest surface in every direction (10 x 10). Each frame a band of each
-// cascade's 32 rows (TIER_ROWS, finest first: 2 on Low; 4 and 2 on Medium; 8, 4 and 2 on High and Ultra) updates visible and
-// newly exposed probes, with a slower turn for settled offscreen probes. Each update shoots 64 rays through the venue's bounding-volume hierarchy and
-// the land, a spherical Fibonacci set turned at random every frame, and blends what they bring back into its maps.
-// What a ray meets is shaded with the sun (the shadow cascades where they reach, else a shadow ray through the
-// venue), the floodlights and the probe volume's own light there: the probes light each other, so every update
-// carries the light one bounce further (DDGI's multi-bounce feedback). The lamps' own emitters are left out: their
-// light already reaches every surface through the lamp list. The forest crossed on the way dims a ray as the
-// ray-traced diffuse light of Ultra does (rtscene.js canopyPass).
-// A surface reads the eight probes around it: trilinear weights, a wrap term that turns away probes behind the
-// surface, and Chebyshev's inequality on the distance moments, which drops a probe that cannot see the point (the
-// far side of a garage wall or a stand's roof), so the light does not leak through thin walls.
+// Camera-relative irradiance fields and scrolling cascades (Majercik et al., JCGT 2019 and 2021).
+// TIER_ROWS budgets each cascade. Columns wrap as units, starting 0.5 m above land or water.
+// Reject wrapped probes until retraced. Visible and newly exposed probes take priority.
+// Rotated Fibonacci rays see shadowed sun, static lamps, canopy attenuation and previous irradiance.
+// Feedback adds one bounce per update. Ultra also uses this cache at secondary hits in ssr.js.
+// Blend the eight neighbours by position, normal wrap and Chebyshev visibility from distance moments.
+import { bindings, tex2d, texCube, out16, uniform, read, readWrite, shadowSlots, lightSlots } from './bindings.js';
 import { gpu, texture, uniformBuffer, storageBuffer, sampler, entryBindGroup, computePassPipeline } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON } from './common.js';
+import { WGSL_SHARED } from './common.js';
 import { WGSL_SHADOW_U, WGSL_SHADOW_TAP } from './shadows.js';
 import { WGSL_ATMO, WGSL_DOME_UV, WGSL_SKY_RAD } from './atmosphere.js';
 import { WGSL_FAR_U, WGSL_TERRAIN_SUN } from './farfield.js';
@@ -44,7 +26,7 @@ const WGSL_DDGI_U = /* wgsl */`
 struct DdgiU {
   grid: vec4f,                 // x = columns per side, y = probes per column, z = cascades
   upd: vec4f,                  // x = band counter, y = per-cascade replace bitmask (bit c: no history),
-                               // z = first venue triangle in rtScene (vec4s), w = staging row stride (maxRows)
+                               // z = first venue triangle in rtScene (vec4s)
   rot0: vec4f, rot1: vec4f, rot2: vec4f,   // xyz = this frame's random rotation; w = rows traced this frame for cascades 0, 1, 2
   cas: array<vec4f, ${MAX_CASCADES}>,      // per cascade: xy = world column index of its first column (x, z), z = spacing (m), w = first atlas row traced
 }`;
@@ -52,16 +34,10 @@ struct DdgiU {
 // A probe's index in ddMeta (cascade c, column x, z, level y), and the atlas uv of direction d in the map of the probe
 // whose tile is tile (maps of size texels, border included). Shared by WGSL_DDGI_SAMPLE and WGSL_DDGI_FAST.
 const WGSL_DDGI_ADDR = /* wgsl */`
-fn ddIndex(c: i32, x: i32, y: i32, z: i32) -> i32 { return ((c * ${N} + z) * ${NY} + y) * ${N} + x; }
-fn ddUV(tile: vec2i, d: vec3f, size: f32, dims: vec2f) -> vec2f {
-  let o = octEncode(normalize(d)) * 0.5 + 0.5;
-  return (vec2f(tile) * size + 1.0 + o * (size - 2.0)) / dims;
-}`;
+fn ddIndex(c: i32, x: i32, y: i32, z: i32) -> i32 { return ((c * ${N} + z) * ${NY} + y) * ${N} + x; }`;
 
-// The probe volume's irradiance at a surface. The including shader declares ddU (DdgiU), ddIrr and ddDep
-// (texture_2d_array<f32>: one layer per cascade), ddMeta (storage array<vec4f>: two per probe, first its column's world
-// index (xy), the column's base height (z) and w = the updates it has had, 0 before the first; then the probe's
-// relocation offset from its grid point (xyz, m)) and the linear clamp sampler lin.
+// Bindings: ddU, lin, ddIrr and ddDep (one layer per cascade). Each ddMeta pair stores
+// [column xy, base height, updates] then the relocation in metres. Zero updates invalidates the probe.
 const WGSL_DDGI_SAMPLE = /* wgsl */`
 ${WGSL_DDGI_ADDR}
 // One cascade: rgb = irradiance / pi (the probes' normalised blend), a = how much of the point the cascade answers
@@ -188,41 +164,21 @@ fn ddgiBounceAt(p: vec3f, n: vec3f) -> vec4f {
 }`;
 
 const UPDATE_CS = /* wgsl */`
-${WGSL_VIEW}
-${WGSL_COMMON}
+${WGSL_SHARED}
 ${WGSL_ATMO}
 ${WGSL_DDGI_U}
 ${WGSL_SHADOW_U}
 ${WGSL_FAR_U}
 ${WGSL_LIGHTS_DIFFUSE}
-@group(0) @binding(0) var<uniform> view: View;
-@group(0) @binding(1) var<uniform> ddU: DdgiU;
-@group(0) @binding(2) var ddIrr: texture_2d_array<f32>;
-@group(0) @binding(3) var ddDep: texture_2d_array<f32>;
-@group(0) @binding(4) var<storage, read> ddMeta: array<vec4f>;
-@group(0) @binding(5) var lin: sampler;
-@group(0) @binding(6) var stIrr: texture_storage_2d_array<rgba16float, write>;
-@group(0) @binding(7) var stDep: texture_storage_2d_array<rgba16float, write>;
-@group(0) @binding(8) var<storage, read_write> stMeta: array<vec4f>;
-@group(0) @binding(9) var<storage, read> rtScene: array<vec4f>;
-@group(0) @binding(10) var signTex: texture_2d<f32>;
-@group(0) @binding(11) var heightNear: texture_2d<f32>;
-@group(0) @binding(12) var nearInfo: texture_2d<f32>;
-@group(0) @binding(13) var forestMask: texture_2d<f32>;
-@group(0) @binding(14) var<uniform> ff: FarU;
-@group(0) @binding(15) var horizonTex: texture_2d<f32>;
-@group(0) @binding(16) var<uniform> shadowU: ShadowU;
-@group(0) @binding(17) var shadowTex: texture_depth_2d_array;
-@group(0) @binding(18) var shadowCmp: sampler_comparison;
-@group(0) @binding(19) var irrSky: texture_cube<f32>;
-@group(0) @binding(20) var<uniform> au: AtmoU;
-@group(0) @binding(21) var skyTex: texture_2d<f32>;
-@group(0) @binding(22) var domeTex: texture_2d<f32>;
-@group(0) @binding(23) var rep: sampler;
-@group(0) @binding(24) var<uniform> lightU: LightU;
-@group(0) @binding(25) var<storage, read> staticLights: array<Light>;
-@group(0) @binding(26) var<storage, read> lightCells: array<vec4u>;
-@group(0) @binding(27) var pavingTex: texture_2d<f32>;    // share paved, 1 where with slabs (grounds.js)
+${bindings({
+  view: uniform('View'), ddU: uniform('DdgiU'), ddIrr: 'texture_2d_array<f32>',
+  ddDep: 'texture_2d_array<f32>', ddMeta: read('array<vec4f>'), lin: 'sampler', stIrr: out16,
+  stDep: readWrite('array<u32>'), stMeta: readWrite('array<vec4f>'),
+  rtScene: read('array<vec4f>'), signTex: tex2d, heightNear: tex2d, nearInfo: tex2d,
+  forestMask: tex2d, ff: uniform('FarU'), horizonTex: tex2d, ...shadowSlots, irrSky: texCube,
+  au: uniform('AtmoU'), skyTex: tex2d, domeTex: tex2d, rep: 'sampler', ...lightSlots,
+  pavingTex: tex2d,  // share paved, 1 where with slabs (grounds.js)
+})}
 ${WGSL_SHADOW_TAP}
 ${WGSL_DOME_UV}
 ${WGSL_SKY_RAD}
@@ -245,10 +201,8 @@ fn sunVis(q: vec3f) -> f32 {
   let h = occVenue(q, view.sunDir.xyz, 400.0, 0u, u32(ddU.upd.z));
   return select(ts.x, 0.0, h.tri >= 0);
 }
-// Radiance leaving a surface the rays met: the sun, the lamps and the probes' own light there (where the volume
-// does not answer yet, the sky over an open site and a tenth of the ground's light for what faces down). The lamps:
-// the static ones that burn now (lights.js staticLightsDiffuse); the headlamps stay out, they move faster than the
-// probes follow.
+// Shade hits with sun, fixed lights and cached indirect. Until valid use open sky
+// and 10% ground return. Moving headlamps would outrun the cache.
 fn shade(p: vec3f, N: vec3f, alb: vec3f, emis: vec3f, rd: vec3f, up: vec3f, nUp: bool) -> vec3f {
   let L = view.sunDir.xyz;
   let ndl = dot(N, L);
@@ -262,10 +216,8 @@ fn shade(p: vec3f, N: vec3f, alb: vec3f, emis: vec3f, rd: vec3f, up: vec3f, nUp:
   return alb * (sun / PI + ind) + emis + staticLightsDiffuse(p, N, alb);
 }
 struct ProbeGround { alb: vec3f, n: vec3f }
-// The land where a probe's ray meets it. Beyond the barriers the paddocks, aprons and promenades have the tone of
-// their paving (terrain.js lays it by the same maps), else the stands and garages on them were lit green from below,
-// and a bank faces the light by its own slope. (Not within 6 m of the barrier: there the height map steps down under
-// the corridor's mesh.)
+// Match paved aprons and paddocks in terrain.js to avoid a green bounce.
+// Ignore terrain slopes within 6 m of the barrier where the surface drops below the road mesh.
 fn probeGround(hp: vec3f) -> ProbeGround {
   var g = ProbeGround(groundAlbedo(hp), vec3f(0.0, 1.0, 0.0));
   let uv = nearUV(hp.xz);
@@ -311,17 +263,11 @@ fn traceProbe(ro: vec3f, rd: vec3f, reach: f32, up: vec3f, h0: f32) -> vec4f {
     if (hp.y < ff.lake) { Lr = lakeRad(rd, up); }
     else { let g = probeGround(hp); Lr = shade(hp, g.n, g.alb, vec3f(0.0), rd, up, true); }
   } else {
-    // a venue triangle: the average colour and glow of its material (rtscene.js venueMaterial)
-    let tb = u32(ddU.upd.z) + u32(vh.tri) * 4u;
-    let t0 = rtScene[tb]; let t1 = rtScene[tb + 1u]; let t2 = rtScene[tb + 2u]; let t3 = rtScene[tb + 3u];
-    var Nh = normalize(cross(t1.xyz, t2.xyz));
-    if (dot(Nh, rd) > 0.0) { Nh = -Nh; }
-    let uv = vec2f(t1.w, t2.w) * (1.0 - vh.u - vh.v) + t3.xy * vh.u + t3.zw * vh.v;
-    let vm = venueMaterial(bitcast<u32>(t0.w), uv, false);
+    let vm = venueMaterial(u32(ddU.upd.z), vh, rd, false);
     // (a probe takes the sheen as spread light: bare zinc has little other, and sends back about half in all. A metal's
     // sheen has the metal's own tint, which venueMaterial keeps in alb, 0.3 for untinted zinc)
     let sheen = select(vec3f(vm.f0), vm.alb * (vm.f0 / 0.3), vm.f0 > 0.3);
-    Lr = shade(hp, Nh, vm.alb * (1.0 - vm.f0) + 0.75 * sheen, vm.emis, rd, up, false);
+    Lr = shade(hp, vm.n, vm.alb * (1.0 - vm.f0) + 0.75 * sheen, vm.emis, rd, up, false);
   }
   // the forest on the way, in its own light
   let T = canopyPass(ro, rd, t);
@@ -387,18 +333,22 @@ fn visibleProbe(p: vec3f, s: f32) -> bool {
   return all(side <= (2.1 * s) * sqrt(1.0 + tanHalf * tanHalf));
 }
 var<workgroup> reuseProbe: bool;
+var<workgroup> nearby: atomic<u32>;
 
-// The entire band is copied back together after tracing. Reused tiles must
-// carry both borders, both metadata entries and the original pre-exposure.
-fn carryProbe(tile: i32, z: i32, c: i32, row: i32, li: u32, old: vec4f, old1: vec4f) {
+// Copy the whole band back. Reuse preserves borders, metadata and exposure.
+// Pack RG16F moments by aligned rows since RG16F storage is optional.
+fn storeDistance(p: vec2i, moments: vec2f) {
+  stDep[p.y * ${N * NY * DEP} + p.x] = pack2x16float(moments);
+}
+fn carryProbe(tile: i32, z: i32, c: i32, band: i32, li: u32, old: vec4f, old1: vec4f) {
   let it = vec2i(i32(li) % ${IRR}, i32(li) / ${IRR});
-  textureStore(stIrr, vec2i(tile, row) * ${IRR} + it, c, textureLoad(ddIrr, vec2i(tile, z) * ${IRR} + it, c, 0));
+  textureStore(stIrr, vec2i(tile, band) * ${IRR} + it, textureLoad(ddIrr, vec2i(tile, z) * ${IRR} + it, c, 0));
   for (var k = i32(li); k < ${DEP * DEP}; k += ${RAYS}) {
     let dt = vec2i(k % ${DEP}, k / ${DEP});
-    textureStore(stDep, vec2i(tile, row) * ${DEP} + dt, c, textureLoad(ddDep, vec2i(tile, z) * ${DEP} + dt, c, 0));
+    storeDistance(vec2i(tile, band) * ${DEP} + dt, textureLoad(ddDep, vec2i(tile, z) * ${DEP} + dt, c, 0).rg);
   }
   if (li == 0u) {
-    let mi = ((c * i32(ddU.upd.w) + row) * ${N * NY} + tile) * 2;
+    let mi = (band * ${N * NY} + tile) * 2;
     stMeta[mi] = old;
     stMeta[mi + 1] = old1;
   }
@@ -455,7 +405,7 @@ fn carryProbe(tile: i32, z: i32, c: i32, row: i32, li: u32, old: vec4f, old1: ve
     }
   }
   if (workgroupUniformLoad(&reuseProbe)) {
-    carryProbe(tile, z, c, row, li, ddOld[0], ddOld[1]);
+    carryProbe(tile, z, c, band, li, ddOld[0], ddOld[1]);
     return;
   }
   let pp = ddPp;
@@ -471,6 +421,7 @@ fn carryProbe(tile: i32, z: i32, c: i32, row: i32, li: u32, old: vec4f, old1: ve
   rays[li] = ray;
   dirs[li] = vec4f(dir, venueT);
   let rd0 = min(ray.w, 2.0 * s);
+  if (ray.w < 2.0 * s) { atomicStore(&nearby, 1u); }
   ddRayD[li] = vec2f(rd0, rd0 * rd0);
   workgroupBarrier();
   let pu = priorUsed;
@@ -499,25 +450,30 @@ fn carryProbe(tile: i32, z: i32, c: i32, row: i32, li: u32, old: vec4f, old1: ve
     workgroupBarrier();
     let q = borderSrc(t, ${IRR});
     let val = shIrr[(q.y - 1) * ${IRR - 2} + (q.x - 1)];
-    textureStore(stIrr, vec2i(tile * ${IRR}, row * ${IRR}) + t, c, vec4f(val, 1.0));
+    textureStore(stIrr, vec2i(tile * ${IRR}, band * ${IRR}) + t, vec4f(val, 1.0));
   }
   // distance moments: integrate interior 10x10 texels only (100 of 144), then copy borders from shared memory (-31% pow(,50))
   let dMax = 2.0 * s;
+  // All directions see the same moments if every ray reached
+  // the distance cap. Keep the history blend in either case.
+  let integrate = atomicLoad(&nearby) != 0u;
   for (var k = i32(li); k < ${(DEP - 2) * (DEP - 2)}; k += ${RAYS}) {
     let ix = k % ${DEP - 2}; let iy = k / ${DEP - 2};
     let t = vec2i(ix + 1, iy + 1);
-    let td = octDecode((vec2f(f32(ix), f32(iy)) + 0.5) / f32(${DEP - 2}) * 2.0 - 1.0);
-    var acc = vec2f(0.0); var wa = 0.0;
-    for (var r = 0; r < ${RAYS}; r++) {
-      let x = max(dot(td, dirs[r].xyz), 0.0);
-      let x2 = x * x; let x4 = x2 * x2; let x8 = x4 * x4; let x16 = x8 * x8;
-      let w = (x16 * x16) * x16 * x2;
-      acc += ddRayD[r] * w; wa += w;
-    }
     let at = vec2i(tile * ${DEP}, z * ${DEP}) + t;
     let prev = textureLoad(ddDep, at, c, 0).rg;
-    let fb = select(prev, vec2f(dMax, dMax * dMax), fresh);
-    let cur = select(fb, acc / max(wa, 1e-6), wa > 1e-6);
+    var cur = vec2f(dMax, dMax * dMax);
+    if (integrate) {
+      let td = octDecode((vec2f(f32(ix), f32(iy)) + 0.5) / f32(${DEP - 2}) * 2.0 - 1.0);
+      var acc = vec2f(0.0); var wa = 0.0;
+      for (var r = 0; r < ${RAYS}; r++) {
+        let x = max(dot(td, dirs[r].xyz), 0.0);
+        let x2 = x * x; let x4 = x2 * x2; let x8 = x4 * x4; let x16 = x8 * x8;
+        let w = (x16 * x16) * x16 * x2;
+        acc += ddRayD[r] * w; wa += w;
+      }
+      cur = select(select(prev, cur, fresh), acc / max(wa, 1e-6), wa > 1e-6);
+    }
     shDep[k] = mix(cur, prev, select(hist, 0.0, fresh));
   }
   workgroupBarrier();
@@ -525,7 +481,7 @@ fn carryProbe(tile: i32, z: i32, c: i32, row: i32, li: u32, old: vec4f, old1: ve
     let t = vec2i(k % ${DEP}, k / ${DEP});
     let q = borderSrc(t, ${DEP});
     let val = shDep[(q.y - 1) * ${DEP - 2} + (q.x - 1)];
-    textureStore(stDep, vec2i(tile * ${DEP}, row * ${DEP}) + t, c, vec4f(val, 0.0, 0.0));
+    storeDistance(vec2i(tile * ${DEP}, band * ${DEP}) + t, val);
   }
   if (li == 0u) {
     // Probe relocation with smooth hysteresis so probes near walls do not jitter on single-frame ray variance.
@@ -543,7 +499,7 @@ fn carryProbe(tile: i32, z: i32, c: i32, row: i32, li: u32, old: vec4f, old1: ve
       noff = mix(off, goal, select(0.25, 1.0, fresh));
     }
     let cb = ddColBase;
-    let mi = ((c * i32(ddU.upd.w) + row) * ${N * NY} + tile) * 2;
+    let mi = (band * ${N * NY} + tile) * 2;
     stMeta[mi] = vec4f(cb.xy, cb.z, min(pn + 1.0, 64.0));
     stMeta[mi + 1] = vec4f(noff, max(view.preExp.x, 1e-12));
   }
@@ -563,7 +519,7 @@ const TIER_ROWS = { low: [2], medium: [4, 2], high: [8, 4, 2], ultra: [8, 4, 2] 
 
 class DDGI {
   constructor() {
-    this.enabled = false; this.cascades = 0; this.maxRows = 0;
+    this.enabled = false; this.cascades = 0; this.bands = 0;
     this.rowCounts = [2, 0, 0];
     this.rows = [0, 0, 0];
     this.replace = [0, 0, 0];
@@ -580,22 +536,23 @@ class DDGI {
     const plan = TIER_ROWS[t] || null;
     const on = !!plan;
     const cascades = on ? plan.length : 0;
-    const maxRows = on ? plan[0] : 0;
+    const bands = on ? plan.reduce((n, r) => n + r, 0) : 0;
     this.enabled = on;
     for (let c = 0; c < MAX_CASCADES; c++) this.rowCounts[c] = plan && c < plan.length ? plan[c] : 0;
-    if (cascades === this.cascades && maxRows === this.maxRows) return false;
+    if (cascades === this.cascades && bands === this.bands) return false;
     this.cascades = cascades;
-    this.maxRows = maxRows;
+    this.bands = bands;
     if (this.tex) { for (const x of Object.values(this.tex)) x.destroy(); this.tex = null; }
     this.group = null;
     if (on) {
       const U = GPUTextureUsage;
-      const atlas = (label, size) => texture(label, 'rgba16float', N * NY * size, N * size, { layers: cascades, usage: U.TEXTURE_BINDING | U.COPY_DST });
-      const stage = (label, size) => texture(label, 'rgba16float', N * NY * size, maxRows * size, { layers: cascades, usage: U.STORAGE_BINDING | U.COPY_SRC });
+      const atlas = (label, size, format) => texture(label, format, N * NY * size, N * size, { layers: cascades, usage: U.TEXTURE_BINDING | U.COPY_DST });
+      const probes = N * NY * bands;
       this.tex = {
-        irr: atlas('ddgi-irradiance', IRR), dep: atlas('ddgi-distance', DEP),
-        stIrr: stage('ddgi-stage-irradiance', IRR), stDep: stage('ddgi-stage-distance', DEP),
-        meta: storageBuffer('ddgi-meta', cascades * PROBES * 32), stMeta: storageBuffer('ddgi-stage-meta', cascades * maxRows * N * NY * 32),
+        irr: atlas('ddgi-irradiance', IRR, 'rgba16float'), dep: atlas('ddgi-distance', DEP, 'rg16float'),
+        stIrr: texture('ddgi-stage-irradiance', 'rgba16float', N * NY * IRR, bands * IRR, { usage: U.STORAGE_BINDING | U.COPY_SRC }),
+        stDep: storageBuffer('ddgi-stage-distance', probes * DEP * DEP * 4),
+        meta: storageBuffer('ddgi-meta', cascades * PROBES * 32), stMeta: storageBuffer('ddgi-stage-meta', probes * 32),
       };
       this.irrView = this.tex.irr.createView({ dimension: '2d-array' });
       this.depView = this.tex.dep.createView({ dimension: '2d-array' });
@@ -612,9 +569,9 @@ class DDGI {
     const T = this.tex, L = res.lights, A = res.atmosphere;
     if (!T || !res.rt || !res.rt.scene || !res.signTex || !L.cellBuf) { this.group = null; return; }
     this.triBase = res.rt.triBase;
-    this.group = entryBindGroup(this.pUpdate, UPDATE_CS, 'update', [
-      res.viewUbo, this.ubo, this.irrView, this.depView, T.meta, sampler('linear'), T.stIrr.createView({ dimension: '2d-array' }),
-      T.stDep.createView({ dimension: '2d-array' }), T.stMeta, res.rt.scene, res.signTex, res.terrain.heightNear, res.terrain.nearInfo,
+    this.group = entryBindGroup(this.pUpdate, [
+      res.viewUbo, this.ubo, this.irrView, this.depView, T.meta, sampler('linear'), T.stIrr.createView(),
+      T.stDep, T.stMeta, res.rt.scene, res.signTex, res.terrain.heightNear, res.terrain.nearInfo,
       res.terrain.forest, res.farfield.ubo, res.farfield.horizonView, res.shadows.ubo, res.shadows.arrayView, sampler('shadow'),
       A.irrSkyView, A.ubo, A.skyTex, res.clouds.domeView, sampler('linearRepeat'), L.ubo, L.staticBuf, L.cellBuf,
       res.terrain.paving,
@@ -640,7 +597,7 @@ class DDGI {
     u[0] = N; u[1] = NY; u[2] = C;
     u[4] = this.band;
     this.band = (this.band + 1) % (4 * N);
-    u[5] = repMask; u[6] = this.triBase; u[7] = this.maxRows;
+    u[5] = repMask; u[6] = this.triBase;
     writeRandomRotation(u, 8);
     u[11] = this.rowCounts[0]; u[15] = this.rowCounts[1]; u[19] = this.rowCounts[2];
     for (let c = 0; c < C; c++) {
@@ -654,15 +611,16 @@ class DDGI {
     const T = this.tex;
     const pass = enc.beginComputePass({ label: 'ddgi' });
     pass.setPipeline(this.pUpdate); pass.setBindGroup(0, this.group);
-    pass.dispatchWorkgroups(N * NY, this.rowCounts[0] + this.rowCounts[1] + this.rowCounts[2]);
+    pass.dispatchWorkgroups(N * NY, this.bands);
     pass.end();
-    const stride = this.maxRows * N * NY * 32;
+    const stride = N * NY * 32, bytesPerRow = N * NY * DEP * 4;
+    let band = 0;
     for (let c = 0; c < C; c++) {
       const r0 = this.rows[c], rc = this.rowCounts[c];
-      if (rc <= 0) continue;
-      enc.copyTextureToTexture({ texture: T.stIrr, origin: [0, 0, c] }, { texture: T.irr, origin: [0, r0 * IRR, c] }, [N * NY * IRR, rc * IRR, 1]);
-      enc.copyTextureToTexture({ texture: T.stDep, origin: [0, 0, c] }, { texture: T.dep, origin: [0, r0 * DEP, c] }, [N * NY * DEP, rc * DEP, 1]);
-      enc.copyBufferToBuffer(T.stMeta, c * stride, T.meta, (c * PROBES + r0 * N * NY) * 32, rc * N * NY * 32);
+      enc.copyTextureToTexture({ texture: T.stIrr, origin: [0, band * IRR] }, { texture: T.irr, origin: [0, r0 * IRR, c] }, [N * NY * IRR, rc * IRR, 1]);
+      enc.copyBufferToTexture({ buffer: T.stDep, bytesPerRow, offset: band * DEP * bytesPerRow }, { texture: T.dep, origin: [0, r0 * DEP, c] }, [N * NY * DEP, rc * DEP, 1]);
+      enc.copyBufferToBuffer(T.stMeta, band * stride, T.meta, (c * N + r0) * stride, rc * stride);
+      band += rc;
       this.rows[c] = (r0 + rc) % N;
       if (this.replace[c] > 0) this.replace[c]--;
     }

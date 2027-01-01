@@ -1,11 +1,8 @@
-// Racing liveries laid out in metres on the car (x right, y up, z behind the centre). A model whose paint map is blank gets
-// its colours here too, from regions; one that has a map of its own keeps it, and only the marks are laid over it.
-// Regions are convex: each is a list of planes [x, y, z, d], inside where |x| x + y y + z z + d > 0 for all of them, and a
-// later one covers an earlier one. `ink` is one of the car's four colours (cars.js setLiveryColors): 0 the dark parts,
-// 1 the body, 2 a second dark, 3 the band. Marks are numbers, words and discs on a flat projection: `side` is read
-// from either side, `front` from ahead and `back` from behind, both on what faces up.
-// Ink `plain` is white over a dark paint and black over a light one.
-// A region may carry a `lattice`: thin lines in triangles over it, seen from the `side` or the `top`, in another ink.
+// Convex paint regions use model-space metres with mirrored X. Test all planes
+// against [abs(x), y, z, 1]. Positive is inside and later regions win. Inks are
+// dark, body, second dark and band. Plain contrasts with the base. Project decals
+// over existing paint maps too. carbonFrom starts wing lettering at a given Z.
+// A lattice overlays triangles in side or top projection.
 const above = (y) => [0, 1, 0, -y], below = (y) => [0, -1, 0, y], behind = (z) => [0, 0, 1, -z], ahead = (z) => [0, 0, -1, z];
 const within = (x) => [-1, 0, 0, x], outside = (x) => [1, 0, 0, -x];
 // behind the line up from (z0, y0) to (z1, y1), moved back by `by`; `flip` for the side ahead of it
@@ -24,53 +21,52 @@ const rear = (by, flip) => slant(0.62, 0.6, 0.05, 1.02, by, flip);
 // The 499P as it raced in 2026: red, with a yellow band round the cockpit, a dark engine cover, wing and sills.
 const LIVERIES = {
   ferrari_499p: {
+    carbonFrom: 1.8,
     regions: [
       { ink: 3, planes: [above(0.6), within(0.62), slant(-1, 0.6, -0.62, 1), rear(0, true)] },
       { ink: 3, planes: [above(0.6), within(0.62), rear(0.05), rear(0.066, true)] },
-      { ink: 3, planes: [above(0.77), outside(0.74), behind(-1.06), ahead(-0.78)] },
+      { ink: 3, planes: [above(0.75), outside(0.78), behind(-1.06), ahead(-0.78)] },
       { ink: 0, planes: [below(0.195)] },
       { ink: 0, planes: [below(0.225), ahead(-1.85)] },
       { ink: 0, planes: [above(1.035), behind(-0.5), within(0.5)] },
       { ink: 0, planes: [[0, 0.9835, 0.181, -0.9905], behind(-0.07), ahead(2.1), within(0.5)] },
-      { ink: 0, planes: [above(0.825), behind(1.3)] },
-      { ink: 0, planes: [outside(0.86), behind(1.95)] },
+      { ink: 0, planes: [within(0.015), above(0.607), behind(1.74)] },
     ],
     marks: [
       { disc: true, on: 'front', at: [0, -2.03], height: 0.46, ink: 'white', box: [[0, 0.35, -2.5], [0.5, 0.8, -1.6]] },
       { number: true, on: 'front', at: [0, -2.03], height: 0.25, ink: 'body', box: [[0, 0.35, -2.5], [0.5, 0.8, -1.6]] },
-      { number: true, on: 'side', at: [0.93, 0.53], height: 0.17, ink: 'white', box: [[0.5, 0.3, 0.6], [1.1, 0.7, 1.3]] },
-      { word: 'VELANT', on: 'side', at: [0.32, 0.51], height: 0.085, ink: 'white', box: [[0.5, 0.4, -0.3], [1.1, 0.6, 0.8]] },
-      { word: 'KRISTALP', on: 'side', at: [-0.66, 0.49], height: 0.062, ink: 'white', box: [[0.5, 0.4, -1.1], [1.1, 0.6, -0.2]] },
-      { word: 'NIVALIS', on: 'side', at: [1.6, 0.71], height: 0.06, ink: 'white', box: [[0.6, 0.6, 1.2], [1.1, 0.82, 2]] },
-      { word: 'ALTIVO', on: 'side', at: [2.17, 1.07], height: 0.065, ink: 'white', box: [[0.84, 0.9, 1.7], [1.1, 1.3, 2.6]] },
-      { word: 'QUARZA', on: 'side', at: [2.2, 0.4], height: 0.055, ink: 'white', box: [[0.84, 0.2, 1.95], [1.1, 0.6, 2.6]] },
-      { word: 'VELANT', on: 'back', at: [0, 2.31], height: 0.105, ink: 'white', box: [[0, 0.88, 2.1], [0.86, 1.02, 2.6]] },
-      { word: 'ALTIVO', on: 'back', at: [0.58, 2.31], height: 0.06, ink: 'white', box: [[0, 0.88, 2.1], [0.86, 1.02, 2.6]] },
-      { word: 'LUMIVA', on: 'back', at: [-0.58, 2.31], height: 0.06, ink: 'white', box: [[0, 0.88, 2.1], [0.86, 1.02, 2.6]] },
-      { word: 'KRISTALP', on: 'back', at: [0, 2.31], height: 0.07, ink: 'white', box: [[0, 0.55, 2.16], [0.95, 0.75, 2.6]] },
+      { number: true, on: 'side', at: [0.925, 0.505], height: 0.16, ink: 'plain', box: [[0.5, 0.3, 0.6], [1.1, 0.7, 1.3]] },
+      { word: 'VELANT', on: 'side', at: [0.32, 0.51], height: 0.085, ink: 'plain', box: [[0.5, 0.4, -0.3], [1.1, 0.6, 0.8]] },
+      { word: 'KRISTALP', on: 'side', at: [-0.65, 0.45], height: 0.06, ink: 'plain', box: [[0.5, 0.4, -1.1], [1.1, 0.6, -0.2]] },
+      { word: 'NIVALIS', on: 'side', at: [1.605, 0.744], height: 0.056, ink: 'plain', box: [[0.6, 0.6, 1.2], [1.1, 0.82, 2]] },
+      { word: 'ALTIVO', on: 'side', at: [2.17, 1.07], height: 0.065, ink: 'plain', box: [[0.84, 0.9, 1.7], [1.1, 1.3, 2.6]] },
+      { word: 'QUARZA', on: 'side', at: [2.2, 0.4], height: 0.055, ink: 'plain', box: [[0.84, 0.2, 1.95], [1.1, 0.6, 2.6]] },
+      { word: 'VELANT', on: 'back', at: [0, 2.402], height: 0.076, ink: 'plain', box: [[0, 0.88, 2.1], [0.86, 1.02, 2.6]] },
+      { word: 'ALTIVO', on: 'back', at: [0.45, 2.402], height: 0.056, ink: 'plain', box: [[0, 0.88, 2.1], [0.86, 1.02, 2.6]] },
+      { word: 'LUMIVA', on: 'back', at: [-0.45, 2.402], height: 0.056, ink: 'plain', box: [[0, 0.88, 2.1], [0.86, 1.02, 2.6]] },
+      { word: 'KRISTALP', on: 'back', at: [0, 2.31], height: 0.07, ink: 'plain', box: [[0, 0.637, 2.16], [0.95, 0.75, 2.6]] },
     ],
   },
   ferrari_sf26: {
-    carbon: true,       // (the wing's end plates are bare laminate, and lettered)
+    carbonFrom: 1.8,       // (the wing's end plates are bare laminate, and lettered)
     marks: [
       { number: true, on: 'front', at: [0, -1.62], height: 0.17, ink: 'plain', box: [[0, 0.55, -1.75], [0.2, 0.8, -1.45]] },
-      { number: true, on: 'side', at: [1.17, 0.86], height: 0.13, ink: 'plain', box: [[0, 0.75, 0.95], [0.12, 1, 1.45]] },
+      { number: true, on: 'side', at: [1.3, 0.842], height: 0.13, ink: 'plain', box: [[0, 0.75, 0.95], [0.12, 1, 1.45]] },
       { word: 'VELANT', on: 'side', at: [0.02, 0.52], height: 0.125, ink: 'plain', box: [[0.3, 0.4, -0.3], [0.8, 0.62, 0.5]] },
-      { word: 'KRISTALP', on: 'side', at: [0.62, 0.8], height: 0.07, ink: 'plain', box: [[0, 0.72, 0.3], [0.4, 0.9, 0.95]] },
+      { word: 'KRISTALP', on: 'side', at: [0.625, 0.816], height: 0.07, ink: 'plain', box: [[0, 0.72, 0.3], [0.4, 0.9, 0.95]] },
       { word: 'NIVALIS', on: 'side', at: [-1.2, 0.665], height: 0.055, ink: 'plain', box: [[0.05, 0.6, -1.45], [0.32, 0.75, -0.95]] },
-      { word: 'ALTIVO', on: 'side', at: [2.08, 0.87], height: 0.07, ink: 'plain', box: [[0.5, 0.7, 1.8], [0.62, 1, 2.4]] },
+      { word: 'ALTIVO', on: 'side', at: [2.08, 0.87], height: 0.07, ink: 'plain', box: [[0.576, 0.7, 1.8], [0.62, 1, 2.4]] },
     ],
   },
   // The 296 GT3 as it raced in 2025: a blue car with white sills, cabin and engine deck, and red panels in a lattice.
   ferrari_296gt3: {
     regions: [
-      // ---- white: the nose's lower half, the splitter and its fins, the sills and the fin ahead of the rear wheel
-      { ink: 2, planes: [ahead(-2.12), below(0.36)] },
-      { ink: 2, planes: [ahead(-1.6), below(0.2)] },
-      { ink: 2, planes: [behind(-1), ahead(1.1), under(-0.83, 0.205, 0.49, 0.353)] },
-      { ink: 2, planes: [behind(0.4), ahead(1.1), under(0.4, 0.343, 0.75, 0.467), under(0.75, 0.467, 0.96, 0.287)], lattice: { on: 'side', ink: 3 } },
-      { ink: 2, planes: [behind(-2.2), ahead(-1.66), outside(0.6), above(0.15), under(-2.05, 0.305, -1.69, 0.445)] },
-      { ink: 3, planes: [behind(-2.2), ahead(-1.66), outside(0.6), above(0.15), under(-2.05, 0.27, -1.69, 0.41)], lattice: { on: 'side', ink: 1 } },
+      // ---- white sills, a lattice ahead of the rear wheel and below the front lamps
+      { ink: 2, planes: [behind(-1.18), ahead(1.06), under(-0.83, 0.205, 0.49, 0.353)] },
+      { ink: 2, planes: [behind(0.4), ahead(1.06), under(0.4, 0.343, 0.75, 0.467), under(0.75, 0.467, 0.96, 0.287)], lattice: { on: 'side', ink: 3 } },
+      { ink: 2, planes: [ahead(-1.5), below(0.36)] },
+      { ink: 2, planes: [ahead(-1.5), under(-2.1, 0.36, -1.7, 0.455)] },
+      { ink: 3, planes: [ahead(-1.5), outside(0.68), under(-2.1, 0.32, -1.7, 0.415)], lattice: { on: 'side', ink: 1 } },
       // ---- the front fender: red from the lamp to the door, white louvres outside it
       { ink: 3, planes: [ahead(-1.715), above(0.5), plan(-2.09, 0.478, -1.81, 0.53, true), plan(-1.81, 0.53, -1.715, 0.633, true), plan(-2.09, 0.478, -1.95, 0.65), plan(-1.95, 0.65, -1.78, 0.8)], lattice: { on: 'top', ink: 1 } },
       { ink: 3, planes: [behind(-1.717), ahead(-0.83), above(0.6), plan(-1.715, 0.633, -0.83, 0.8, true), plan(-1.76, 0.82, -0.83, 0.905)], lattice: { on: 'top', ink: 1 } },
@@ -87,26 +83,23 @@ const LIVERIES = {
       // ---- the engine deck, and the red patch behind the roof
       { ink: 2, planes: [behind(0.66), ahead(1.77), above(0.72), plan(0.42, 0.76, 1.14, 0.55), plan(1.14, 0.55, 1.55, 0.36), plan(1.55, 0.36, 1.77, 0.12)] },
       { ink: 3, planes: [behind(0.457), ahead(0.65), above(0.99), within(0.22)] },
-      // ---- the tail: white corners and lamp panel with a red line, dark diffuser
-      { ink: 2, planes: [behind(1.6), ahead(1.93), outside(0.6), above(0.26), below(0.655)] },
-      { ink: 2, planes: [behind(1.9), above(0.475), below(0.79), within(0.83)] },
-      { ink: 3, planes: [behind(1.9), above(0.7), below(0.735), within(0.83)] },
-      { ink: 0, planes: [behind(1.03), under(1.03, 0.09, 1.7, 0.29), below(0.29)] },
-      // ---- mirrors and rear wing
-      { ink: 2, planes: [behind(-0.8), ahead(-0.45), outside(0.93), above(0.68)] },
-      { ink: 3, planes: [behind(-0.8), ahead(-0.45), outside(0.93), above(0.835)] },
-      { ink: 2, planes: [behind(1.7), above(0.83)] },
-      { ink: 3, planes: [behind(1.7), above(0.95), outside(0.91)] },
+      // ---- the upper edge of the lamp band continues around the vents to each rear arch
+      { ink: 3, planes: [behind(1.36), above(0.45), under(1.4, 0.6, 1.94, 0.735), below(0.735)] },
+      { ink: 2, planes: [behind(1.36), above(0.42), under(1.4, 0.565, 1.94, 0.7), below(0.7)] },
+      // ---- mirror caps and rear wing
+      { ink: 3, planes: [behind(-0.8), ahead(-0.45), outside(0.93), above(0.82)] },
+      { ink: 2, planes: [behind(1.7), above(0.95)] },
+      { ink: 3, planes: [behind(1.7), above(0.95), outside(0.919)] },
       // ---- the number's board on the door
       { ink: 2, planes: [behind(-0.735), ahead(-0.355), outside(0.6), above(0.285), below(0.605)] },
     ],
     marks: [
       { number: true, on: 'side', at: [-0.545, 0.445], height: 0.21, ink: 'plain', box: [[0.6, 0.28, -0.74], [1.1, 0.61, -0.35]] },
-      { word: 'VELANT', on: 'side', at: [0.1, 0.51], height: 0.125, ink: 'white', box: [[0.5, 0.4, -0.35], [1.1, 0.62, 0.6]] },
+      { word: 'VELANT', on: 'side', at: [0.1, 0.51], height: 0.125, ink: 'plain', box: [[0.5, 0.4, -0.35], [1.1, 0.62, 0.6]] },
       { word: 'ALTIVO', on: 'side', at: [-0.02, 0.245], height: 0.055, ink: 'plain', box: [[0.5, 0.2, -0.3], [1.1, 0.3, 0.3]] },
-      { word: 'NIVALIS', on: 'side', at: [1.22, 0.79], height: 0.05, ink: 'white', box: [[0.6, 0.72, 0.9], [1.1, 0.87, 1.6]] },
-      { word: 'VELANT', on: 'front', at: [0, -2.15], height: 0.1, ink: 'white', box: [[0, 0.4, -2.32], [0.4, 0.75, -2.0]] },
-      { word: 'ALPENGLOW', on: 'front', at: [0, 0.02], height: 0.15, ink: 'white', box: [[0, 1, -0.4], [0.42, 1.3, 0.4]] },
+      { word: 'NIVALIS', on: 'side', at: [1.22, 0.79], height: 0.05, ink: 'plain', box: [[0.6, 0.72, 0.9], [1.1, 0.87, 1.6]] },
+      { word: 'VELANT', on: 'front', at: [0, -2.15], height: 0.1, ink: 'plain', box: [[0, 0.4, -2.32], [0.4, 0.75, -2.0]] },
+      { word: 'ALPENGLOW', on: 'front', at: [0, 0.02], height: 0.15, ink: 'plain', box: [[0, 1, -0.4], [0.42, 1.3, 0.4]] },
       { word: 'KRISTALP', on: 'back', at: [0, 2.08], height: 0.13, ink: 'plain', box: [[0, 0.95, 1.8], [0.9, 1.3, 2.4]] },
     ],
   },
@@ -177,7 +170,9 @@ struct Paintwork { ink: vec4f, white: f32, body: f32, plain: f32 }
 // the paint under the marks, and what they are in: white, the body's colour, or whichever of black and white stands out
 fn lettered(under: vec3f, art: Paintwork, body: vec3f) -> vec3f {
   let plain = mix(vec3f(0.72, 0.72, 0.71), vec3f(0.018), step(0.3, luma(under)));
-  return mix(mix(mix(under, vec3f(0.72, 0.72, 0.71), art.white), body, art.body), plain, art.plain);
+  // Leave a legible number on the white roundel of a pale team car.
+  let number = select(body, vec3f(0.018), luma(body) > 0.3);
+  return mix(mix(mix(under, vec3f(0.72, 0.72, 0.71), art.white), number, art.body), plain, art.plain);
 }
 // How much of the pixel at q (metres) the lines of a lattice of triangles cover: 8 mm wide, ${f(LATTICE)} m apart.
 fn latticeOn(q: vec2f, w: f32) -> f32 {

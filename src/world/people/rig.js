@@ -11,7 +11,7 @@
 // Conventions: right-handed metres, +X right, +Y up, -Z forward. Rotations (m3euler) are (pitch, yaw, roll): pitch > 0
 // leans back, yaw > 0 turns left, roll > 0 leans left.
 import { DEG, clamp, lerp, smoothstep } from '../../core/math.js';
-import { v3set, v3copy, v3add, v3sub, v3dot, v3len, v3dist, v3norm, v3cross, m3id, m3copy, m3mul, m3mulT, m3Tmul, m3vec, m3euler, m3fromQuat, m3fromAxisAngle, m3turn, m3fromCols, m3frame, m3blend, solveTwoBoneIK, twistAbout } from './rigmath.js';
+import { v3set, v3copy, v3add, v3sub, v3dot, v3len, v3dist, v3norm, v3cross, m3copy, m3mul, m3mulT, m3Tmul, m3vec, m3euler, m3fromQuat, m3fromAxisAngle, m3turn, m3fromCols, m3frame, m3blend, solveTwoBoneIK, twistAbout } from './rigmath.js';
 import { BONE_COUNT, BONE_NAMES, BONE, DIGITS, HELMET_SLOT, FLEX_AT, PALETTE_FLOATS } from './skeleton.js';
 import { Goal, Trail } from './goal.js';
 import { REST_CURL } from './hands.js';
@@ -34,6 +34,7 @@ const HELMET_MOUNT = [0, 0.0097, 0.008];                  // from the head centr
 
 class DriverRig {
   constructor({ bones, anchors }) {
+    this.eyes = new WeakMap();
     this.anchors = anchors;
     this.parent = bones.map((b) => b.parent);
     this.restHead = bones.map((b) => Float64Array.from(b.head));
@@ -61,6 +62,7 @@ class DriverRig {
       const hinge = v3norm([0, 0, 0], v3cross([0, 0, 0], v3sub([0, 0, 0], P[1], P[0]), v3sub([0, 0, 0], tail, P[1])));
       return { j, hinge, side: [F[1], F[4], F[7]], face: [F[0], F[3], F[6]] };
     }));
+    this.grips = [0, 1].map(() => ({ last: new Float64Array(20).fill(NaN), turn: mat((BONE_COUNT - ring0L) / 2) }));
     const from = (p) => v3sub([0, 0, 0], p, this.restHead[head]);
     this.eyeRelHead = from(anchors.eye); this.helmetRelHead = from(anchors.headCentre.map((x, k) => x + HELMET_MOUNT[k]));
     this.goal = new Goal(); this.last = new Goal();
@@ -178,7 +180,7 @@ class DriverRig {
   _roll(out, b, turn, share) { v3copy(this._posePos[out], this._posePos[b]); const a = this.axis[b]; m3mul(this._poseRot[out], this._poseRot[b], m3turn(this._m[0], a[0], a[1], a[2], turn * share)); }
 
   _arm(G, i) {
-    const { at, turn, elbow, loose, grasp } = G.hand[i], R = this._poseRot, P = this._posePos, a = upperArmL + i, f = forearmL + i, h = handL + i, hs = this.hs, M = this._m[1], Q = this._m[2];
+    const { at, turn, elbow, loose, grasp } = G.hand[i], R = this._poseRot, a = upperArmL + i, f = forearmL + i, h = handL + i, hs = this.hs, M = this._m[1], Q = this._m[2];
     this._limb(a, at, loose < 1 ? this._easy(i, G) : elbow, hs);
     // the hand as asked, or loose: as it hangs on the forearm; and never past its wrist
     if (loose >= 1) m3copy(R[h], R[f]); else if (loose > 0) m3blend(R[h], turn, R[f], loose); else m3copy(R[h], turn);
@@ -187,17 +189,29 @@ class DriverRig {
     const turned = twistAbout(m3Tmul(M, R[f], R[h]), this.axis[f]), swung = twistAbout(m3Tmul(M, R[clavicleL + i], R[a]), this.axis[a]);
     this._roll(foreMidL + i, f, turned, 0.5); this._roll(foreWristL + i, f, turned, 1);
     this._roll(armRollL + i, a, swung, -1); this._roll(armMidL + i, a, swung, -0.5);
-    // the fingers: [knuckle, middle, end, spread] each from straight (degrees; the thumb's last turns it across the palm)
-    m3id(M);
-    for (const k of [0, 2]) {                             // the palm cups as the ring and little fingers close
-      const { hinge } = this.fingers[i][3 + k / 2], cup = Math.max(0, grasp[12 + k * 2] - 20) * (k ? 0.16 : 0.09) * DEG;
-      this._child(ring0L + k + i, m3turn(M, hinge[0], hinge[1], hinge[2], cup));
+    const grip = this.grips[i], local = grip.turn;
+    for (let k = 0; k < grasp.length; k++) if (grasp[k] !== grip.last[k]) {
+      grip.last.set(grasp);
+      this._grasp(i, grasp, local);
+      break;
     }
+    for (let k = 0; k < local.length; k++) this._child(ring0L + 2 * k + i, local[k]);
+  }
+
+  // A grip fixes a hand's local joint rotations, shared across drivers.
+  // The wrist and each finger's position still follow the wheel every frame.
+  _grasp(i, grasp, local) {
+    const s = i ? 1 : -1;
     for (let d = 0; d < 5; d++) {
-      const { j, hinge, side, face } = this.fingers[i][d], ax = d ? face : side, o = d * 4, s = i ? 1 : -1;
+      const { hinge, side, face } = this.fingers[i][d], ax = d ? face : side, o = d * 4;
+      if (d >= 3) {        // the palm cups as the ring and little fingers close
+        const cup = Math.max(0, grasp[o] - 20) * (d === 3 ? 0.09 : 0.16) * DEG;
+        m3turn(local[d - 3], hinge[0], hinge[1], hinge[2], cup);
+      }
       for (let k = 0; k < 3; k++) {
+        const M = local[2 + 3 * d + k];
         m3turn(M, hinge[0], hinge[1], hinge[2], (grasp[o + k] - REST_CURL[d ? 1 : 0][k]) * DEG);
-        if (k === 0 && grasp[o + 3]) { m3mul(Q, m3turn(this._m[0], ax[0], ax[1], ax[2], s * grasp[o + 3] * DEG), M); this._child(j, Q); } else this._child(j + k * 2, M);
+        if (k === 0 && grasp[o + 3]) m3mul(M, m3turn(this._m[0], ax[0], ax[1], ax[2], s * grasp[o + 3] * DEG), M);
       }
     }
   }
@@ -289,10 +303,10 @@ class DriverRig {
   pose(out, state) {
     const { profile, mode = 'drive', time = 0, car, runner, groundY } = state, G = this.goal;
     m3fromQuat(this._rootR, car.quat); v3copy(this._rootP, car.pos);
-    this.fit(profile);
     if (mode === 'enter' || mode === 'fire') this.solve(G, poseBoarding(this, G, state, out.trail));
     else if (mode === 'drive' || mode === 'away') { poseSeated(this, G, profile, car); this.solve(G, 1); }
     else {
+      this.fit(profile);
       const y = groundY ? groundY(runner.x, runner.z) : car.pos[1];
       m3fromQuat(this._m[3], car.quat); m3euler(this._rootR, 0, runner.yaw, 0); v3set(this._rootP, runner.x, y, runner.z);
       poseOnFoot(this, G, state, this._m[3], out.steps ||= makeSteps()); this.solve(G);
@@ -304,7 +318,7 @@ class DriverRig {
 }
 
 function makeDriverPose() {
-  const bones = new Float32Array(PALETTE_FLOATS), v3 = () => new Float32Array(3);
+  const bones = new Float64Array(PALETTE_FLOATS), v3 = () => new Float64Array(3);
   return { bones, helmet: bones.subarray(HELMET_SLOT * 12, FLEX_AT), flex: bones.subarray(FLEX_AT, FLEX_AT + 8), root: v3(), eye: v3(), headFwd: v3(), headUp: v3() };
 }
 

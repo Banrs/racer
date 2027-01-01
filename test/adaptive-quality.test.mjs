@@ -1,6 +1,62 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { AutoQuality, configureScale, sceneScale, outputRatio } from '../src/render/quality.js';
+import { AutoQuality, FramePacer, applyTier, configureScale, sceneScale, outputRatio } from '../src/render/quality.js';
+import { Studio } from '../src/game/studio.js';
+
+test('the drive out keeps changes to motion blur and the graphics preset made in the garage', () => {
+  const renderer = { setQuality() {}, setRoom() {}, post: {} };
+  const app = { renderer, cars: {}, ui: { settings: {} } };
+  const studio = app.studio = new Studio(app);
+  for (const [tier, motionBlur, expected] of [['low', true, false], ['medium', true, true], ['high', false, false]]) {
+    studio.on = true; studio.kept = { blur: !expected };
+    app.ui.settings.motionBlur = motionBlur;
+    applyTier(app, tier);
+    studio.hide();
+    assert.equal(renderer.post.motionBlur, expected);
+  }
+});
+
+test('fixed scales honour the selection exactly within the preset budget', () => {
+  const app = { ui: { settings: { quality: 'medium', renderScale: 0.67 } } };
+  configureScale(app);
+  assert.equal(sceneScale(app, 1920, 1080), 0.67);
+  assert.equal(sceneScale(app, 3840, 2160), 0.6 * 0.67);
+  app.ui.settings.quality = 'low';
+  configureScale(app);
+  assert.equal(sceneScale(app, 1920, 1080), 0.75 * 0.67);
+  app.ui.settings.quality = 'auto';
+  configureScale(app);
+  assert.equal(sceneScale(app, 1920, 1080), 0.65);
+});
+
+test('queue service excludes the time waiting for an older frame', () => {
+  const pacer = new FramePacer();
+  pacer.submit(100, 102);
+  pacer.submit(108, 110);
+  assert.equal(pacer.complete(102, 119), 17);
+  assert.equal(pacer.inflight, 1);
+  assert.equal(pacer.complete(110, 136), 17);
+  assert.equal(pacer.inflight, 0);
+  pacer.submit(144, 146);
+  assert.equal(pacer.complete(146, 163), 17);
+  assert.equal(pacer.service, 17);
+});
+
+test('frame launches drain excess overlap and advance on an empty queue or late timer', () => {
+  const pacer = new FramePacer();
+  pacer.submit(100, 102);
+  pacer.submit(107, 109);
+  pacer.complete(102, 118);
+  assert.ok(pacer.due() > 107 + 16 && pacer.due() < 134 - 2);
+  pacer.complete(109, 134);
+  pacer.submit(135, 137);
+  const due = pacer.due();
+  assert.ok(due < 135 + 16 && due > 135 + 7);
+  for (let i = 0; i < 100; i++) pacer.woke(due, due + 700);
+  assert.ok(due - pacer.due() <= 4 && pacer.due() < due - 3);
+  pacer.complete(137, 1200);
+  assert.ok(pacer.service < 30 && pacer.deviation < 3);
+});
 
 function setup({ hz = 60, target = 60, scale = 1, tier = 'high', phone = false } = {}) {
   const app = { autoTier: tier, refreshHz: hz,

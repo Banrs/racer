@@ -2,4 +2,5 @@
 Alpenglow.html -text
 src/assets/** binary
 tools/cars/** binary
+src/world/cars/rb17/panelNets.json.br binary
 tools/driver/** binary

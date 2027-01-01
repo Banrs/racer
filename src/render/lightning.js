@@ -1,18 +1,11 @@
-// Lightning: what a strike (sim/weather.js) does to the picture.
-//
-// A flash is a train of return strokes, typically three to five some 40-100 ms apart, the first the strongest, each
-// a current pulse of tens of microseconds whose channel and the cloud around it glow for some tens of milliseconds
-// (Rakov & Uman 2003, "Lightning: physics and effects"), with a faint stepped leader before the first. The lamp the
-// scene sees is the cloud deck lit from within: a bright dome toward the strike. Its illuminance at the ground and
-// its bearing go to the View (prevDt.z, prevDt.w), and lighting.js adds that dome over every surface, as the sky's own
-// light is added (occluded as it is), over the sky and over the rain-laden air.
-//
-// A strike to ground also shows its channel: a tortuous, branching path from the cloud base down to the ground,
-// drawn here as camera-facing ribbons over the lit scene with its real depth tested (a hill or a tree in front hides
-// it), a white-hot core a pixel or two wide and a halo of the rain scattering its light, both dimmed by the air
-// between. The channel keeps a dull glow between strokes (continuing current) and goes out with the last.
+// Rakov & Uman (2003), Lightning, Physics and Effects. A stepped leader
+// precedes 3–5 return strokes spaced 40–100 ms apart. The first is strongest.
+// Each current pulse lasts microseconds and lights the cloud for tens of ms.
+// View.prevDt.zw gives ground illuminance and bearing to lighting.js for
+// the occluded sky, surfaces and rain. Depth-tested branching ribbons carry
+// the hot core, scattered halo and continuing current between strokes.
 import { gpu, renderPipeline, shader, uniformBuffer, buffer, bindGroup } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, transparentTargets, DEPTH_READ } from './common.js';
+import { transparentTargets, DEPTH_READ, WGSL_SHARED } from './common.js';
 import { mulberry32 } from '../core/math.js';
 
 // A sub-frame stroke can exceed a dark-adapted road by four orders of
@@ -27,8 +20,7 @@ const SEGS = 320;                  // channel segments the buffer holds (a main 
 const CORE_NITS = 2.5e5;           // the core's radiance at the peak of the first stroke (it saturates and blooms)
 
 const WGSL = /* wgsl */`
-${WGSL_VIEW}
-${WGSL_COMMON}
+${WGSL_SHARED}
 struct BoltU { glow: vec4f, tint: vec4f }   // glow: x = stroke envelope, y = visibility (m), z = halo share, w = core nits
 struct Seg { a: vec4f, b: vec4f }            // a.xyz, a.w = width (m); b.xyz, b.w = brightness (0..1)
 @group(0) @binding(0) var<uniform> view: View;

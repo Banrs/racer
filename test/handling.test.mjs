@@ -4,10 +4,11 @@ import assert from 'node:assert/strict';
 import { mulberry32 } from '../src/core/math.js';
 import { Race } from '../src/sim/race.js';
 import { Car } from '../src/sim/vehicle.js';
-import { centre, boxContact } from '../src/sim/contact.js';
+import { centre, boxContact, collideSegments, contactImpulse, rebound } from '../src/sim/contact.js';
 import { COMPOUNDS, fitTyres } from '../src/sim/compound.js';
 import { makeCarParams, classParams, G, SIM_HZ } from '../src/sim/params.js';
 import { makeTire, tireForce, wetRoadGrip } from '../src/sim/tire.js';
+import { REFERENCE_FILM } from '../src/world/track/drainage.js';
 import { course } from './helpers.mjs';
 
 const track = await course('arvenne');
@@ -40,6 +41,58 @@ test('a contact between two cars never adds energy and keeps their momentum', ()
     assert.ok(Math.abs(mom(0) - mx) < 1e-6 && Math.abs(mom(2) - mz) < 1e-6, `contact ${i}: momentum`);
   }
   assert.ok(hits > 500, `${hits} contacts`);
+});
+
+test('friction at an offset patch preserves the rebound speed without supplying energy', () => {
+  const random = mulberry32(16);
+  for (let i = 0; i < 12000; i++) {
+    const soft = i % 3 === 2, mu = [0.3, 0.32, 0.55][i % 3];
+    const vn = 0.001 + random() ** 3 * 90, vt = i % 5 ? (2 * random() - 1) * 80 : 0;
+    let kn = 0, kt = 0, cross = 0;
+    for (const p of i % 3 ? [LMH] : [LMH, F1]) {
+      const a = random() * 2 * Math.PI, r = random() * p.reach, rx = r * Math.sin(a), rz = r * Math.cos(a);
+      kn += 1 / p.mass + rx * rx / p.inertia[1];
+      kt += 1 / p.mass + rz * rz / p.inertia[1];
+      cross += rx * rz / p.inertia[1];
+    }
+    const { jn, jt } = contactImpulse(vn, vt, kn, kt, cross, mu, soft);
+    const normal = vn - kn * jn - cross * jt, slip = vt - cross * jn - kt * jt;
+    assert.ok(jn >= 0 && Math.abs(jt) <= mu * jn + 1e-8);
+    assert.ok(Math.abs(normal + vn * rebound(vn) * (soft ? 0.3 : 1)) < 1e-9);
+    assert.ok(jn * (vn + normal) + jt * (vt + slip) >= -1e-8);
+    if (Math.abs(cross) < mu * kt) assert.ok(vt * slip >= -1e-9, 'sticking friction holds after slip stops');
+  }
+});
+
+test('rounded corners just miss or touch at oblique angles in either car order', () => {
+  const r = 0.2, [hx,,hz] = LMH.halfExtents, x = hx - r, z = hz - r;
+  // From the core of the rear right corner to the opposing front left.
+  const n = Math.SQRT1_2;
+  for (const yaw of [-0.56, -0.38, 0, 0.18, 0.4, 0.57]) for (const gap of [0.01, -0.01]) {
+    const c = Math.cos(yaw), s = Math.sin(yaw);
+    const bx = x + x*c + z*s + n*(2*r + gap), bz = z + z*c - x*s + n*(2*r + gap);
+    const a = box(LMH, 0, LMH.cgLocal[2]), b = box(LMH, bx + s*LMH.cgLocal[2], bz + c*LMH.cgLocal[2], yaw);
+    centre({}, a); centre({}, b);
+    assert.equal(boxContact({}, a, b, true), gap < 0);
+    assert.equal(boxContact({}, b, a, true), gap < 0);
+    collide(a, b);
+    const push = -Math.max(0, -gap) * 0.85 * 0.5 * n;
+    assert.ok(Math.abs(a.bcx - push) < 1e-10 && Math.abs(a.bcz - push) < 1e-10);
+  }
+});
+
+test('exposed rail ends meet the rounded corner at the actual end of the rail', () => {
+  const [hx,,hz] = LMH.halfExtents, r = 0.2, a = box(LMH, 0, LMH.cgLocal[2]);
+  for (const gap of [0.01, -0.01]) {
+    const d = (r + gap) * Math.SQRT1_2, x = hx - r + d, z = hz - r + d;
+    const rail = { x, z, dx: 3, dz: 0, inv: 1/3, head: true, tail: true };
+    let hits = 0;
+    collideSegments(a, [rail], (rx, rz, px, pz, nx, nz, pen) => {
+      assert.ok(Math.hypot(px - x, pz - z, nx + Math.SQRT1_2, nz + Math.SQRT1_2, pen + gap) < 1e-10);
+      hits++;
+    });
+    assert.equal(hits, gap < 0 ? 1 : 0);
+  }
 });
 
 test('a tap off the centre turns the struck car the right way', () => {
@@ -143,6 +196,21 @@ test('standing water floats a slick first, then an Inter, then a Wet, and a worn
   assert.ok(grip('soft', 50) < 0.95 && grip('inter', 50) === 1 && grip('wet', 62) === 1);
   assert.ok(grip('soft', 80) < grip('inter', 80) && grip('inter', 80) < grip('wet', 80) && grip('wet', 80) < 1);
   assert.ok(grip('wet', 70, 0.8) < grip('wet', 70));
+});
+
+test('film shifts the onset of lift, preserving the tune at reference depth and both limits', () => {
+  for (const id of ['soft', 'inter', 'wet']) {
+    const compound = COMPOUNDS[id], set = { compound, wear: [0] };
+    const grip = (v, film) => wetRoadGrip(1, 1, set, 0, 0, v, film);
+    const onset = 30 + 70 * compound.squirm;
+    for (const film of [1e-5, 0.5 * REFERENCE_FILM, 2 * REFERENCE_FILM, 0.005]) {
+      assert.equal(grip(0.9 * onset, film), grip(0));
+      assert.ok(Math.abs(grip(1.1 * onset + 40, film) - grip(130)) < 1e-12);
+    }
+    const v = onset + 10;
+    assert.equal(grip(v), grip(v, REFERENCE_FILM));
+    assert.ok(grip(v, 1e-4) > grip(v) && grip(v) > grip(v, 0.002));
+  }
 });
 
 test('the same contact and the same race give the same numbers', () => {

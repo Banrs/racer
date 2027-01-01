@@ -55,3 +55,64 @@ test('a pad without motors, or one that refuses an order, does no harm', async (
   run(v, car({ kerbRumble: 1 }), pad(() => Promise.reject(new Error('gone'))), 0.2);
   await new Promise((r) => setTimeout(r, 5));
 });
+
+function triggers(answer) {
+  const p = pad(answer);
+  p.vibrationActuator.effects = ['dual-rumble', 'trigger-rumble'];
+  return p;
+}
+
+test('the corresponding pedal reports load-sensitive lock, wheelspin and intervention', () => {
+  const order = (c, w) => {
+    const p = triggers(), v = new Vibration();
+    v.update(1 / 60, car({ tire: { kPeak: 0.1 }, wheels: [wheel({ peak: 1, load: 3000, ...w })], ...c }), p);
+    return p.orders[0];
+  };
+  const locked = order({ brake: 1 }, { slipRatio: -0.15 });
+  assert.equal(locked.kind, 'trigger-rumble');
+  assert.ok(locked.leftTrigger > 0 && !locked.rightTrigger);
+  assert.ok(order({ brake: 1 }, { slipRatio: -0.15, load: 400 }).leftTrigger < locked.leftTrigger);
+  assert.equal(order({ brake: 1 }, { slipRatio: -0.15, peak: 2 }), undefined);
+  assert.ok(order({ brake: 1, absActive: true }, { absF: 0.45 }).leftTrigger > 0.4);
+  const spin = order({ throttle: 1 }, { slipRatio: 0.24 });
+  assert.ok(spin.rightTrigger > 0.5 && !spin.leftTrigger);
+  assert.ok(order({ throttle: 1, tcActive: true, tcF: 0.6 }).rightTrigger > 0.2);
+  const reverse = order({ gear: -1, assists: { autoGears: true }, throttle: 0.5 }, { vl: -6, slipRatio: -0.3 });
+  assert.ok(reverse.leftTrigger > 0 && !reverse.rightTrigger);
+  assert.equal(order({ throttle: 1 }, { contact: false, slipRatio: 1 }), undefined);
+});
+
+test('pad refresh follows time and holds transient damper impacts between orders', () => {
+  for (const hz of [30, 60, 90, 120, 144]) {
+    const v = new Vibration(), p = pad(), c = car({ kerbRumble: 0.4 });
+    runFor(hz, (dt) => v.update(dt, c, p));
+    assert.ok(Math.abs(p.orders.length - 20) <= 1, hz + ' Hz');
+    c.kerbRumble = 0;
+    Object.assign(c.p, { damperKnee: 0.09, damperHigh: 0.35 });
+    Object.assign(c.wheels[0], { damper: 16500, compVel: 0.4 });
+    v.update(1 / hz, c, p);
+    c.wheels[0].compVel = 0.01;
+    run(v, c, p, 0.2);
+    assert.ok(most(p, 'strongMagnitude') > 0.4);
+    assert.equal(p.stops, 1);
+  }
+  function runFor(hz, f) { for (let i = 0; i < hz; i++) f(1 / hz); }
+});
+
+test('rejected trigger effects fall back and replacing a live pad releases the old one', async () => {
+  for (const fail of [() => Promise.reject(new Error('unsupported')), () => { throw Error('gone'); }]) {
+    const v = new Vibration(), p = triggers(fail), q = triggers();
+    const c = car({ throttle: 1, wheels: [wheel({ slipRatio: 1 })] });
+    v.update(1 / 60, c, p);
+    await Promise.resolve();
+    v.update(1 / 60, c, p);
+    assert.deepEqual(p.orders.map(o => o.kind), ['trigger-rumble', 'dual-rumble']);
+    assert.ok(p.orders[1].weakMagnitude > 0);
+    v.update(1 / 60, c, q);
+    assert.equal(p.stops, 1);
+    assert.equal(q.orders[0].kind, 'trigger-rumble');
+    q.vibrationActuator.reset = fail;
+    v.stop();
+    assert.equal(v.strong + v.weak, 0);
+  }
+});

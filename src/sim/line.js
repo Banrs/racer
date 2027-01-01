@@ -215,6 +215,9 @@ class RacingLine {
     for (let i = 0, M = profile.length; i < M; i++) t += this.dl[i] / (0.5 * (profile[i] + profile[(i + 1) % M]));
     return t;
   }
+  // Allow for braking and turn-in losses between ideal profile samples
+  // (the Pro pace in game/trial.js). Used for stint and event duration.
+  plannedLap(profile) { return 1.09 * this.lapTime(profile); }
   runAt(s) { return this._lerp(this.run, s); }
   // Hybrid deployment: rank the full-throttle spots of the reference profile by the lap time a joule buys,
   // V = run / (m v^3), and take the best ones until the budget is committed. The marginal V is the map's threshold,
@@ -294,9 +297,9 @@ class RacingLine {
     return Math.max(2.5, gz + load * df / this.p.mass);
   }
 
-  _latAccel(v, i, grip, trim = 0, curvature = this.k[i], dfScale = 1) {
+  _latAccel(v, i, grip, trim = 0, curvature = this.k[i], dfScale = 1, slope = this.slope[i]) {
     // Bank angle signed against the queried curvature (not baked from the racing line) so off-line paths get true camber.
-    const bank = curvature ? -this.slope[i] * Math.sign(curvature) : 0;
+    const bank = curvature ? -slope * Math.sign(curvature) : 0;
     const ak = Math.abs(curvature);
     const p = this.p, load = aeroDownforce(p, v, trim), df = load * dfScale;
     const an = Math.max(2.5, this._normal(v, i, dfScale, load) + v * v * ak * bank);
@@ -313,16 +316,41 @@ class RacingLine {
     return (Math.min(front, rear) / p.mass + G * bank) * grip;
   }
 
-  _solveCornerSpeed(k, i, grip) {
+  _solveCornerSpeed(k, i, grip, slope = this.slope[i]) {
     // The wheel-speed range brackets the useful root of m v² |k| = available lateral force.
     const ak = Math.abs(k);
     let lo = 0, hi = this.speedRange;
     for (let it = 0; it < 14; it++) {
       const v = (lo + hi) / 2;
-      if (v * v * ak > this._latAccel(v, i, grip, 0, k)) hi = v;
+      if (v * v * ak > this._latAccel(v, i, grip, 0, k, 1, slope)) hi = v;
       else lo = v;
     }
     return lo;
+  }
+
+  // A flying lap can start halfway into a steep bank. Unlike a car arriving
+  // under brakes it has no entry history. Count only the banking available
+  // across its footprint and through the turn-in, with 5% lateral reserve.
+  flyingSpeed(s, profile) {
+    const speed = Math.min(this.speedAt(s, profile), 310 / 3.6), i = this.index(s);
+    // Braking zones assume pressure already at the callipers. Leave 80 ms
+    // for a driver update and pedal travel from rest (AIDriver._drive).
+    const v = Math.min(speed, this.speedAt(s + 0.08 * speed, profile));
+    const k = this.curvatureAt(s), sign = Math.sign(k), { p, track } = this;
+    let bank = -sign * this.slope[i];
+    if (bank < 0.09) return v;
+    const centre = track.frame(s), d = this.offsetAt(s), at = {}, ground = {};
+    for (const [x, , z] of p.wheelLocal) {
+      track.frame(s + p.cgLocal[2] - z, at);
+      track.ground(at.x + (d - x) * at.lx, at.z + (d - x) * at.lz, at.i, ground);
+      bank = Math.min(bank, sign * (ground.nx * centre.lx + ground.nz * centre.lz) / ground.ny);
+    }
+    let bend = Math.abs(k);
+    for (let ds = 2; ds < 0.45 * v; ds += 2) {
+      bank = Math.min(bank, Math.max(0, -sign * this.slope[this.index(s + ds)]));
+      if (ds < 0.4 * v) bend = Math.max(bend, sign * this.curvatureAt(s + ds));
+    }
+    return Math.min(v, this._solveCornerSpeed(sign * bend, i, 0.95, -sign * bank));
   }
 
   // The car's own low-drag rule (vehicle.js _activeAero): F1 in the FIA's straight-mode zones, the hypercar flat out

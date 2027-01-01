@@ -56,15 +56,15 @@ const BLUR_CS = /* wgsl */`
 }`;
 
 // For the final pass: localGain(colour, broad) is the factor that moves the region of an exposed colour toward middle
-// grey. broad: the exposed colour of the wide neighbourhood (the coarsest halo), which steadies thin slices.
+// grey. broad: the exposed luminance of the wide neighbourhood (the coarsest halo), which steadies thin slices.
 const wgslLocalExposure = (binding) => /* wgsl */`
 ${GRID_RANGE}
 @group(0) @binding(${binding}) var toneGrid: texture_3d<f32>;
-fn localGain(rgb: vec3f, broad: vec3f, uv: vec2f) -> f32 {
+fn localGain(rgb: vec3f, broad: f32, uv: vec2f) -> f32 {
   let l = log2(max(luma(rgb), 1e-5));
   let z = clamp((l - LOG_MIN) / LOG_RANGE, 0.0, 1.0) * ${SLICES - 1}.0;
   let g = textureSampleLevel(toneGrid, lin, vec3f(uv, (z + 0.5) / ${SLICES}.0), 0.0).xy;
-  let wide = log2(max(luma(broad), 1e-5));
+  let wide = log2(max(broad, 1e-5));
   let own = select(wide, g.x / max(g.y, 1e-7) * LOG_RANGE + LOG_MIN, g.y > 1e-6);
   // stops above (sky, clouds, a white wall in the sun) or below (under a car, a cabin) the exposure's middle grey
   let d = clamp(mix(own, wide, 0.3) - log2(0.18), -6.0, 6.0);

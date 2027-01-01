@@ -1,73 +1,51 @@
-// AMD FidelityFX Super Resolution 3.1 (the analytic upscaler, FSR 3.1.6), ported to WGSL, run in Native AA mode
-// (render size = display size) or as a temporal upscaler when the render scale drops below 1.
-//
-// Ported from the shader source of the AMD FidelityFX SDK 2.4.0 (GPUOpen-LibrariesAndSDKs/FidelityFX-SDK, tag v2.4.0,
-// commit 7539ae8b6568ad29ed78a753404351daf3b5cca7; Kits/FidelityFX/upscalers/fsr3/include/gpu/fsr3upscaler/*.h,
-// .../gpu/spd/ffx_spd.h, .../gpu/fsr1/ffx_fsr1.h and api/internal/gpu/ffx_core*.h; FFX_FSR3UPSCALER_VERSION 3.1.6),
-// under the licence below. The pass order, constants and arithmetic are AMD's; what differs is said where it differs.
-//
-// This file is part of the FidelityFX SDK.
-//
-// Copyright (C) 2026 Advanced Micro Devices, Inc.
-//
-// Permission is hereby granted, free of charge, to any person obtaining a copy
-// of this software and associated documentation files(the "Software"), to deal
-// in the Software without restriction, including without limitation the rights
-// to use, copy, modify, merge, publish, distribute, sublicense, and /or sell
-// copies of the Software, and to permit persons to whom the Software is
-// furnished to do so, subject to the following conditions :
-//
-// The above copyright notice and this permission notice shall be included in
-// all copies or substantial portions of the Software.
-//
-// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-// THE SOFTWARE.
-//
-// How the engine feeds it (the "callbacks" of ffx_fsr3upscaler_callbacks_hlsl.h):
-// - colour: the lit frame at render resolution, pre-exposed (common.js hdr3), with the HDR flag on. Exposure() is the
-//   metered exposure over the pre-exposure, the image as it will be shown; DeltaPreExposure() the change of
-//   pre-exposure since last frame.
-// - depth: reverse-Z with an infinite far plane (the inverted + infinite depth flags): view depth = near / d.
-// - motion: the engine's velocity holds uv now minus uv then; FSR's motion vector points from now to then, in uv
-//   units at render resolution (the low-resolution motion vector option), so it is the velocity negated. The sky has
-//   no velocity in the G-buffer: its vector is the camera's rotation, from the view direction at infinity.
-// - jitter: Halton(2, 3), phase count 8 x (display / render)^2 (ffxFsr3UpscalerGetJitterPhaseCount), in pixels;
-//   the image is shifted by +jitter, as FSR expects.
-// - reactive mask (r) and transparency & composition mask (g): written by the forward transparents (particles,
-//   rain, lamp lenses) into an rgba8unorm target with max blending (its b is the motion blur's: lighting.js gCarShade; its a marks a screen whose picture has just changed: gNewPicture); the composition mask also takes the reflections of
-//   moving things on the wet road (ssr.js alpha >= 2), which the motion vectors of the road cannot explain.
-//
-// Two additions. The whole resolve (the taps of this frame and of the history, the rectification box, the blend) runs on
-// tone-mapped colour, where AMD filters linear light and tone-maps the last blend alone: a white barrier in the sun is
-// five times white, so a tenth of a pixel of it already showed as white, and every such edge came out half a pixel too
-// wide and in steps. And light far above white (more than 199 times it, exposed) goes around the resolve as a linear
-// running mean: the tone map and the rectification box would take the energy of a floodlight head or the sun's disc
-// smaller than a pixel down with every jitter step that misses it, and that energy is what the bloom and the lens
-// ghosts spread.
-import { gpu, texture, sampler, shader, computePipeline, fullscreenPipeline, entryBindGroup, drawFullscreen, uniformBuffer, FULLSCREEN_VS } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY, WGSL_EXPO_STATE, WGSL_SHOWN_EXPO } from './common.js';
+// AMD FidelityFX Super Resolution 3.1.6 in WGSL. Native AA at scale 1, temporal upscale below.
+// Source: GPUOpen-LibrariesAndSDKs/FidelityFX-SDK v2.4.0, commit 7539ae8b6568ad29ed78a753404351daf3b5cca7.
+// Kits/FidelityFX/upscalers/fsr3/include/gpu/{fsr3upscaler/*.h,spd/ffx_spd.h,fsr1/ffx_fsr1.h}
+// and api/internal/gpu/ffx_core*.h. Deviations from AMD's passes are noted inline.
+/*! This file is part of the FidelityFX SDK.
 
-// The upsampling taps of the accumulate pass (ComputeUpsampledColorAndWeight), unrolled in AMD's order (row, column of
-// the flipped 3x3), each weighed as it is read. full: with the factor for taps off the screen, and the light above the
-// knee set aside; otherwise without those two steps, for the pixels where they change nothing.
+ Copyright (C) 2026 Advanced Micro Devices, Inc.
+
+ Permission is hereby granted, free of charge, to any person obtaining a copy
+ of this software and associated documentation files(the "Software"), to deal
+ in the Software without restriction, including without limitation the rights
+ to use, copy, modify, merge, publish, distribute, sublicense, and /or sell
+ copies of the Software, and to permit persons to whom the Software is
+ furnished to do so, subject to the following conditions :
+
+ The above copyright notice and this permission notice shall be included in
+ all copies or substantial portions of the Software.
+
+ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ THE SOFTWARE.
+*/
+// Inputs (ffx_fsr3upscaler_callbacks_hlsl.h): pre-exposed HDR, reverse Z (near/d), negated render UV velocity
+// and sky rotation at infinity. Halton (2,3), +jitter, 8 × (display/render)² phases.
+// RGBA carries reactivity, composition including reflections, car shade and display changes. Forward
+// transparency uses max. Clamp history in tone space, with a separate linear mean above 199× white to retain
+// glare.
+import { bindings, tex2d, depth2d, out16, uniform, read, readWrite } from './bindings.js';
+import { gpu, texture, sampler, shader, computePipeline, fullscreenPipeline, entryBindGroup, drawFullscreen, uniformBuffer, FULLSCREEN_VS } from '../gpu/device.js';
+import { WGSL_VIEW_RAY, WGSL_EXPO_STATE, WGSL_SHOWN_EXPO, WGSL_SHARED } from './common.js';
+
 // FindDepthExtents' offsets in AMD's order (the first nearest wins a tie), with their N3 fields
 const DEPTH_TAPS = [['zz', 0, 0], ['pz', 1, 0], ['zp', 0, 1], ['zm', 0, -1], ['mz', -1, 0], ['mp', -1, 1], ['pp', 1, 1], ['mm', -1, -1], ['pm', 1, -1]];
 const TAPS = ['00', '01', '02', '10', '11', '12', '20', '21', '22'];
+// Unroll the flipped 3×3 in AMD's order. Only the full path separates
+// excess above the HDR knee and excludes taps outside the viewport.
 function upsampleTaps(full, native) {
   return TAPS.map((k, i) => {
     const pair = `fsr.kernel[${i >> 1}].${i & 1 ? 'zw' : 'xy'}`;
-    const weight = native ? pair + '.x' : 'Lanczos2ApproxSq(dot(ob, ob))';
-    const box = native ? pair + '.y' : `ex${k[1]} * ey${k[0]}`;
-    const sampleOffset = native ? '' : `
-      let fSrcSampleOffset = fBaseSampleOffset + vec2f(s${k} - iSrcInputPos);
-      let ob = fSrcSampleOffset * fKernelBias;`;
-    return `    {` + sampleOffset + (full ? `
-      let fOnScreenFactor = f32(IsOnScreen(s${k}, lr));
+    const [y, x] = k;
+    const weight = native ? pair + '.x' : `Lanczos2ApproxSq(wx[${x}] + wy[${y}])`;
+    const box = native ? pair + '.y' : `ex[${x}] * ey[${y}]`;
+    return `    {` + (full ? `
+      let fOnScreenFactor = f32(insideX[${x}] && insideY[${y}]);
       let base = baseOf(c${k});
       let excess = c${k} - base;
       let fSample = RGBToYCoCg(Tonemap(base));
@@ -86,70 +64,40 @@ function upsampleTaps(full, native) {
 }
 
 const fsrShader = native => /* wgsl */`
-${WGSL_VIEW}
-${WGSL_COMMON}
+${WGSL_SHARED}
 struct FsrU {
   renderSize: vec2f, upscaleSize: vec2f,
-  deviceToViewDepth: vec4f,
-  frameIndex: f32, jitterSequenceLength: f32, rcasSharpness: f32, reactivenessScale: f32,
-  shadingChangeScale: f32, accumulationAddedPerFrame: f32, minDisocclusionAccumulation: f32, velocityFactor: f32,
+  deviceToViewDepth: vec2f, previousSize: vec2f,
+  frameIndex: f32, jitterSequenceLength: f32, rcasSharpness: f32,
   kernel: array<vec4f, 5>, // Native AA only, interleaved Lanczos and rectification weights
 }
 ${WGSL_EXPO_STATE}
-@group(0) @binding(0) var<uniform> view: View;
-@group(0) @binding(1) var<uniform> fsr: FsrU;
-@group(0) @binding(2) var<storage, read> expo: ExpoState;
-@group(0) @binding(3) var s_LinearClamp: sampler;
-@group(0) @binding(4) var r_input_color: texture_2d<f32>;
-@group(0) @binding(5) var r_input_velocity: texture_2d<f32>;
-@group(0) @binding(6) var r_input_depth: texture_depth_2d;
-@group(0) @binding(7) var r_input_masks: texture_2d<f32>;
-@group(0) @binding(9) var<storage, read_write> rw_reconstructed_previous_nearest_depth: array<atomic<u32>>;
-@group(0) @binding(10) var r_dilated_motion_vectors: texture_2d<f32>;
-@group(0) @binding(11) var r_dilated_depth: texture_2d<f32>;
-@group(0) @binding(12) var r_farthest_depth: texture_2d<f32>;
-@group(0) @binding(13) var r_current_luma: texture_2d<f32>;
-@group(0) @binding(14) var r_previous_luma: texture_2d<f32>;
-@group(0) @binding(15) var r_farthest_depth_mip1: texture_2d<f32>;
-@group(0) @binding(16) var r_spd_mips: texture_2d<f32>;
-@group(0) @binding(17) var rw_spd_mip0: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(18) var rw_spd_mip1: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(19) var rw_spd_mip2: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(20) var r_shading_change: texture_2d<f32>;
-@group(0) @binding(21) var r_accumulation: texture_2d<f32>;
-@group(0) @binding(22) var r_dilated_reactive_masks: texture_2d<f32>;
-@group(0) @binding(23) var r_luma_history: texture_2d<f32>;
-@group(0) @binding(24) var r_luma_instability: texture_2d<f32>;
-@group(0) @binding(25) var<storage, read_write> rw_new_locks: array<f32>;
-@group(0) @binding(26) var r_internal_upscaled_color: texture_2d<f32>;
-@group(0) @binding(27) var r_excess_history: texture_2d<f32>;
-@group(0) @binding(28) var r_rcas_input: texture_2d<f32>;
-@group(0) @binding(29) var r_rcas_excess: texture_2d<f32>;
-// (the reconstructed depth again, read-only for the passes that only read it: an atomic load compiles to an
-// interlocked read-modify-write in the D3D backend)
-@group(0) @binding(30) var<storage, read> r_reconstructed_previous_nearest_depth: array<u32>;
-// (a depth texture pairs with a non-filtering sampler)
-@group(0) @binding(31) var s_PointClamp: sampler;
+${bindings({
+  view: uniform('View'), fsr: uniform('FsrU'), expo: read('ExpoState'), s_LinearClamp: 'sampler',
+  r_input_color: tex2d, r_input_velocity: tex2d, r_input_depth: depth2d, r_input_masks: tex2d,
+  skip8: null, rw_reconstructed_previous_nearest_depth: readWrite('array<atomic<u32>>'),
+  r_dilated_motion_vectors: tex2d, r_dilated_depth: tex2d, skip12: null, r_current_luma: tex2d,
+  r_previous_luma: tex2d, r_farthest_depth_mip1: tex2d, r_spd_mips: tex2d, rw_spd_mip0: out16,
+  rw_spd_mip1: out16, rw_spd_mip2: out16, r_shading_change: tex2d, r_accumulation: tex2d,
+  r_dilated_reactive_masks: tex2d, r_luma_history: tex2d, r_luma_instability: tex2d,
+  // After reactivity, reuse the reconstructed depths for thin feature locks.
+  rw_locks: readWrite('array<f32>'), r_internal_upscaled_color: tex2d, r_excess_history: tex2d,
+  r_rcas_input: tex2d, r_rcas_excess: tex2d,
+  // A read-only alias avoids interlocked operations on D3D.
+  r_depth_or_lock: read('array<u32>'), s_PointClamp: 'sampler',
+})}
 ${WGSL_VIEW_RAY}
 
-// ---- constant buffer getters (ffx_fsr3upscaler_callbacks_hlsl.h) ----------------------------------------------------
+// All current and previous textures use their full extent. Linear
+// clamp-to-edge already replicates the outer texel at every mip.
+const ACCUMULATION_STEP: f32 = 1.0 / 3.0;
 fn RenderSize() -> vec2i { return vec2i(fsr.renderSize); }
-fn MaxRenderSize() -> vec2i { return vec2i(fsr.renderSize); }
-fn PreviousFrameRenderSize() -> vec2i { return vec2i(fsr.renderSize); }    // (a resize resets the history)
 fn UpscaleSize() -> vec2i { return vec2i(fsr.upscaleSize); }
-fn PreviousFrameUpscaleSize() -> vec2i { return vec2i(fsr.upscaleSize); }
 // the jitter in render pixels, from the engine's NDC offset (the image shifts by +jitter: y flips from NDC to pixels)
-fn Jitter() -> vec2f { return vec2f(view.jitter.x, -view.jitter.y) * 0.5 * fsr.renderSize; }
-fn PreviousFrameJitter() -> vec2f { return vec2f(view.jitter.z, -view.jitter.w) * 0.5 * fsr.renderSize; }
-fn DeviceToViewSpaceTransformFactors() -> vec4f { return fsr.deviceToViewDepth; }
+fn JitterUv() -> vec2f { return view.jitter.xy * vec2f(0.5, -0.5); }
+fn Jitter() -> vec2f { return JitterUv() * fsr.renderSize; }
+fn PreviousJitterUv() -> vec2f { return view.jitter.zw * vec2f(0.5, -0.5); }
 fn DownscaleFactor() -> vec2f { return fsr.renderSize / fsr.upscaleSize; }
-fn JitterSequenceLength() -> f32 { return fsr.jitterSequenceLength; }
-fn DeltaPreExposure() -> f32 { return view.preExp.z; }
-fn ViewSpaceToMetersFactor() -> f32 { return 1.0; }
-fn FrameIndex() -> f32 { return fsr.frameIndex; }
-fn VelocityFactor() -> f32 { return fsr.velocityFactor; }
-fn AccumulationAddedPerFrame() -> f32 { return fsr.accumulationAddedPerFrame; }
-fn MinDisocclusionAccumulation() -> f32 { return fsr.minDisocclusionAccumulation; }
 // the exposure that shows the pre-exposed frame: the meter's (last frame's), or the incident-light guide before the
 // meter has run; AMD's fallback to 1 below 2^-15
 ${WGSL_SHOWN_EXPO}
@@ -160,7 +108,6 @@ fn Exposure() -> f32 {
 }
 
 // ---- resource callbacks ---------------------------------------------------------------------------------------------
-fn LoadInputDepth(p: vec2i) -> f32 { return textureLoad(r_input_depth, clamp(p, vec2i(0), RenderSize() - 1), 0); }
 fn LoadInputColor(p: vec2i) -> vec3f { return textureLoad(r_input_color, p, 0).rgb; }
 // The engine's velocity is uv now minus uv then; FSR's vector goes from now to then. The sky's comes from the camera
 // alone: the view direction at infinity, through last frame's unjittered view-projection.
@@ -180,29 +127,21 @@ fn StoreReconstructedDepth(p: vec2i, uScore: u32) {
   atomicMax(&rw_reconstructed_previous_nearest_depth[p.y * RenderSize().x + p.x], uScore);
 }
 fn LoadReconstructedPrevDepthView(p: vec2i) -> f32 {
-  let sc = r_reconstructed_previous_nearest_depth[p.y * RenderSize().x + p.x];
+  let sc = r_depth_or_lock[p.y * RenderSize().x + p.x];
   if (sc == 0u) { return GetViewSpaceDepth(0.0); }
   return bitcast<f32>(0x7f800000u - sc);
 }
 fn LoadDilatedMotionVector(p: vec2i) -> vec2f { return textureLoad(r_dilated_motion_vectors, p, 0).xy; }
 fn LoadDilatedDepth(p: vec2i) -> f32 { return textureLoad(r_dilated_depth, p, 0).x; }
-fn LoadFarthestDepth(p: vec2i) -> f32 { return textureLoad(r_farthest_depth, p, 0).x; }
-fn LoadCurrentLuma(p: vec2i) -> f32 { return textureLoad(r_current_luma, p, 0).x; }
 fn SampleCurrentLuma(uv: vec2f) -> f32 { return textureSampleLevel(r_current_luma, s_LinearClamp, uv, 0.0).x; }
-fn LoadPreviousLuma(p: vec2i) -> f32 { return textureLoad(r_previous_luma, p, 0).x; }
 fn SampleFarthestDepthMip1(uv: vec2f) -> f32 { return textureSampleLevel(r_farthest_depth_mip1, s_LinearClamp, uv, 0.0).x; }
-fn GetFarthestDepthMip1ResourceDimensions() -> vec2i { return vec2i(textureDimensions(r_farthest_depth_mip1)); }
-fn GetSPDMipDimensions(mip: u32) -> vec2i { return vec2i(textureDimensions(r_spd_mips, mip)); }
 fn SampleSPDMipLevel(uv: vec2f, mip: u32) -> vec2f { return textureSampleLevel(r_spd_mips, s_LinearClamp, uv, f32(mip)).xy; }
-fn SampleShadingChange(uv: vec2f) -> f32 { return textureSampleLevel(r_shading_change, s_LinearClamp, uv, 0.0).x * fsr.shadingChangeScale; }
+fn SampleShadingChange(uv: vec2f) -> f32 { return textureSampleLevel(r_shading_change, s_LinearClamp, uv, 0.0).x; }
 fn SampleAccumulation(uv: vec2f) -> f32 { return textureSampleLevel(r_accumulation, s_LinearClamp, uv, 0.0).x; }
 fn SampleDilatedReactiveMasks(uv: vec2f) -> vec4f { return textureSampleLevel(r_dilated_reactive_masks, s_LinearClamp, uv, 0.0); }
 fn SampleLumaHistory(uv: vec2f) -> vec4f { return textureSampleLevel(r_luma_history, s_LinearClamp, uv, 0.0); }
 fn SampleLumaInstability(uv: vec2f) -> f32 { return textureSampleLevel(r_luma_instability, s_LinearClamp, uv, 0.0).x; }
 fn LoadHistory(p: vec2i) -> vec4f { return textureLoad(r_internal_upscaled_color, p, 0); }
-fn newLockIndex(p: vec2i) -> i32 { return p.y * UpscaleSize().x + p.x; }
-fn LoadRwNewLocks(p: vec2i) -> f32 { return rw_new_locks[newLockIndex(p)]; }
-fn StoreNewLocks(p: vec2i, v: f32) { if (IsOnScreen(p, UpscaleSize())) { rw_new_locks[newLockIndex(p)] = v; } }
 
 // ---- ffx_fsr3upscaler_common.h -----------------------------------------------------------------------------------
 ${native ? `fn roundToF16(x: f32) -> f32 { return unpack2x16float(pack2x16float(vec2f(x, 0.0))).x; }` : ''}
@@ -210,7 +149,6 @@ const FSR3UPSCALER_FP16_MIN = 6.10e-05;
 const FSR3UPSCALER_FP16_MAX = 65504.0;
 const FSR3UPSCALER_EPSILON = FSR3UPSCALER_FP16_MIN;
 const FSR3UPSCALER_TONEMAP_EPSILON = FSR3UPSCALER_FP16_MIN;
-const FSR3UPSCALER_FP32_MAX = 3.402823466e+38;
 const FSR3UPSCALER_FP32_MIN = 1.175494351e-38;
 const fReconstructedDepthBilinearWeightThreshold = FSR3UPSCALER_EPSILON * 10.0;
 fn ReconstructedDepthMvPxThreshold(fNearestDepthInMeters: f32) -> f32 { return mix(0.25, 0.75, sat(fNearestDepthInMeters / 100.0)); }
@@ -222,8 +160,6 @@ const REACTIVE = 0;
 const DISOCCLUSION = 1;
 const SHADING_CHANGE = 2;
 const ACCUMULATION = 3;
-fn ShadingChangeRenderSize() -> vec2i { return vec2i(vec2f(RenderSize()) * 0.5); }
-fn ShadingChangeMaxRenderSize() -> vec2i { return vec2i(vec2f(MaxRenderSize()) * 0.5); }
 fn Get4KVelocity(fMotionVector: vec2f) -> f32 { return length(fMotionVector * vec2f(3840.0, 2160.0)); }
 struct RectificationBox { boxCenter: vec3f, boxVec: vec3f, aabbMin: vec3f, aabbMax: vec3f, fBoxCenterWeight: f32 }
 fn RectificationBoxComputeVarianceBoxData(box: ptr<function, RectificationBox>) {
@@ -234,25 +170,20 @@ fn RectificationBoxComputeVarianceBoxData(box: ptr<function, RectificationBox>) 
 }
 fn MinDividedByMax3(v0: f32, v1: f32, fOnZeroReturnValue: f32) -> f32 { let m = max(v0, v1); return select(fOnZeroReturnValue, min(v0, v1) / m, m != 0.0); }
 fn MinDividedByMax(v0: f32, v1: f32) -> f32 { let m = max(v0, v1); return select(0.0, min(v0, v1) / m, m != 0.0); }
-fn RGBToLuma(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
 // Middle grey at a half (AMD: white at a half): from a fiftieth of white to five times white this stays within 0.07 of the
 // code value the film gives a grey (cameraResponse.js film), so a pixel half covered is shown half way.
 const MIDDLE = 0.18;
-fn Tonemap(c: vec3f) -> vec3f { return c / (max(max(0.0, c.r), max(c.g, c.b)) + MIDDLE); }
+// Input samples and stored history are nonnegative, including RCAS's input.
+fn Tonemap(c: vec3f) -> vec3f { return c / (max(c.r, max(c.g, c.b)) + MIDDLE); }
 fn InverseTonemap(c: vec3f) -> vec3f { return c * (MIDDLE / max(FSR3UPSCALER_TONEMAP_EPSILON, 1.0 - max(c.r, max(c.g, c.b)))); }
 fn IsUvInside(uv: vec2f) -> bool { return uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0; }
 fn ClampLoad(p: vec2i, o: vec2i, size: vec2i) -> vec2i { return clamp(p + o, vec2i(0), size - 1); }
-fn ClampUv(uv: vec2f, iTextureSize: vec2i, iResourceSize: vec2i) -> vec2f {
-  let loc = uv * vec2f(iTextureSize);
-  return max(vec2f(0.5), min(loc, vec2f(iTextureSize) - 0.5)) / vec2f(iResourceSize);
-}
 fn IsOnScreen(p: vec2i, size: vec2i) -> bool { return all(vec2u(p) < vec2u(size)); }
 fn ComputeHrPosFromLrPos(iPxLrPos: vec2i) -> vec2i {
   let fSrcJitteredPos = vec2f(iPxLrPos) + 0.5 - Jitter();
-  return vec2i(floor(fSrcJitteredPos / vec2f(RenderSize()) * vec2f(UpscaleSize())));
+  return vec2i(floor(fSrcJitteredPos / fsr.renderSize * fsr.upscaleSize));
 }
-fn GetViewSpaceDepth(fDeviceDepth: f32) -> f32 { let f = DeviceToViewSpaceTransformFactors(); return f[1] / (fDeviceDepth - f[0]); }
-fn GetViewSpaceDepthInMeters(fDeviceDepth: f32) -> f32 { return GetViewSpaceDepth(fDeviceDepth) * ViewSpaceToMetersFactor(); }
+fn GetViewSpaceDepth(fDeviceDepth: f32) -> f32 { let f = fsr.deviceToViewDepth; return f[1] / (fDeviceDepth - f[0]); }
 // GetBilinearSamplingData: the base texel and the four bilinear weights
 struct Bilinear { base: vec2i, w: vec4f }
 fn GetBilinearSamplingData(uv: vec2f, size: vec2i) -> Bilinear {
@@ -282,78 +213,48 @@ fn Gather3x3Depth(t: texture_depth_2d, p: vec2i, r: vec2f) -> N3 {
                        textureGather(t, s_PointClamp, (q + vec2f(0.0, 1.0)) * r), textureGather(t, s_PointClamp, (q + 1.0) * r));
 }
 
-// ---- pass 1: prepare inputs (ffx_fsr3upscaler_prepare_inputs.h) ------------------------------------------------------
-// The nearest depth of the 3x3 neighbourhood and its motion vector (edges reproject with the surface in front), the
-// farthest depth (in metres), this frame's luma, and the previous frame's depth reconstructed by pushing each
-// pixel's nearest depth to where its vector says it was (InterlockedMax into every bilinear footprint).
-// AMD scatters this frame's depth as the last one's, which holds while the camera hardly moves along its view. At 300 km/h
-// it gains 1.4 m a frame: the road scattered back under the car ahead read as something nearer that had hidden it, the car's
-// lower edges lost their history, and road that came out from behind the car kept the car's. A surface whose motion vector
-// is the camera's own stands in the world, and its old depth follows from last frame's matrix; anything else (a car) is
-// taken to have kept its distance.
+// Pass 1 (ffx_fsr3upscaler_prepare_inputs.h). Scatter the nearest depth across the previous bilinear footprint.
+// A camera travelling at 300 km/h moves 1.4 m per frame at 60 Hz, so use the previous matrix for static
+// surfaces. Assume dynamic surfaces maintain their distance.
 fn PrevViewDepth(uv: vec2f, z: f32, mv: vec2f) -> f32 {
   if (z > 2000.0) { return z; }
-  let pc = view.prevViewProjNJ * vec4f(view.camPos.xyz + viewRayUV(uv, view.jitter.xy) * z, 1.0);
+  let pc = previousClip(viewRay(uv) * z);
   if (pc.w <= 1e-3) { return z; }
-  let still = (ndcToUv(pc.xy / pc.w) - uv + Jitter() / fsr.renderSize) * fsr.renderSize;
+  let still = (ndcToUv(pc.xy / pc.w) - uv + JitterUv()) * fsr.renderSize;
   let len = length(still);
   return select(z, pc.w, length(still - mv * fsr.renderSize) < 0.75 + 0.08 * len && len > 0.5);
 }
 fn ReconstructPrevDepth(iPxPos: vec2i, fDepth: f32, fMotionVector0: vec2f) {
-  let fView = PrevViewDepth((vec2f(iPxPos) + 0.5) / fsr.renderSize, GetViewSpaceDepthInMeters(fDepth), fMotionVector0);
+  let fView = PrevViewDepth((vec2f(iPxPos) + 0.5) / fsr.renderSize, GetViewSpaceDepth(fDepth), fMotionVector0);
   let fNearestDepthInMeters = min(fView, FSR3UPSCALER_FP16_MAX);
-  let fReconstructedDeptMvThreshold = ReconstructedDepthMvPxThreshold(fNearestDepthInMeters);
-  // discard small mvs
-  let fMotionVector = fMotionVector0 * f32(Get4KVelocity(fMotionVector0) > fReconstructedDeptMvThreshold);
-  let fUv = (vec2f(iPxPos) + 0.5) / vec2f(RenderSize());
+  let fMotionVector = fMotionVector0 * f32(Get4KVelocity(fMotionVector0) > ReconstructedDepthMvPxThreshold(fNearestDepthInMeters));
+  let fUv = (vec2f(iPxPos) + 0.5) / fsr.renderSize;
   let bi = GetBilinearSamplingData(fUv + fMotionVector, RenderSize());
   let uScore = 0x7f800000u - bitcast<u32>(fView);
   let rs = RenderSize();
-  if (bi.w.x > fReconstructedDepthBilinearWeightThreshold) {
-    if (IsOnScreen(bi.base, rs)) { StoreReconstructedDepth(bi.base, uScore); }
-  }
-  if (bi.w.y > fReconstructedDepthBilinearWeightThreshold) {
-    let p = bi.base + vec2i(1, 0);
+${['x', 'y', 'z', 'w'].map((channel, i) => `  if (bi.w.${channel} > fReconstructedDepthBilinearWeightThreshold) {
+    let p = bi.base + BILINEAR_OFFSETS[${i}];
     if (IsOnScreen(p, rs)) { StoreReconstructedDepth(p, uScore); }
-  }
-  if (bi.w.z > fReconstructedDepthBilinearWeightThreshold) {
-    let p = bi.base + vec2i(0, 1);
-    if (IsOnScreen(p, rs)) { StoreReconstructedDepth(p, uScore); }
-  }
-  if (bi.w.w > fReconstructedDepthBilinearWeightThreshold) {
-    let p = bi.base + vec2i(1, 1);
-    if (IsOnScreen(p, rs)) { StoreReconstructedDepth(p, uScore); }
-  }
+  }`).join('\n')}
 }
-struct PrepOut { @location(0) mv: vec4f, @location(1) depth: vec4f, @location(2) farthest: vec4f, @location(3) luma: vec4f }
+struct PrepOut { @location(0) mv: vec4f, @location(1) depth: vec4f, @location(2) luma: vec4f }
 @fragment fn fs_prepare_inputs(in: FsOut) -> PrepOut {
   let iPxPos = vec2i(in.pos.xy);
   let rs = RenderSize();
-  // FindDepthExtents (inverted depth: nearest = largest). (Here and below no local array is indexed at run time: in
-  // the D3D backend such an array leaves the registers for memory, which cost several times the arithmetic.)
+  // Reverse Z. The first largest sample wins without a dynamic index.
   let n = Gather3x3Depth(r_input_depth, iPxPos, 1.0 / vec2f(rs));
-  var fNearestCoord = iPxPos; var fNearest = n.zz; var fFarthest = n.zz;
-  if (all(iPxPos >= vec2i(1)) && all(iPxPos < rs - vec2i(1))) {
-${DEPTH_TAPS.slice(1).map(([f, x, y]) => `  { let iPos = iPxPos + vec2i(${x}, ${y});
-    fFarthest = min(fFarthest, n.${f}); if (n.${f} > fNearest) { fNearestCoord = iPos; fNearest = n.${f}; } }`).join(String.fromCharCode(10))}
-  } else {
-${DEPTH_TAPS.slice(1).map(([f, x, y]) => `  { let iPos = iPxPos + vec2i(${x}, ${y});
-    if (IsOnScreen(iPos, rs)) { fFarthest = min(fFarthest, n.${f}); if (n.${f} > fNearest) { fNearestCoord = iPos; fNearest = n.${f}; } } }`).join(String.fromCharCode(10))}
-  }
-  // DilateMotionVector (low-resolution motion vectors: read at the nearest texel; its depth is fNearest)
+  var fNearestCoord = iPxPos; var fNearest = n.zz;
+  // Missing cardinal taps clamp to the centre. Missing diagonals
+  // clamp to a cardinal tap already tested. Ties keep the earlier tap.
+${DEPTH_TAPS.slice(1).map(([f, x, y]) => `  if (n.${f} > fNearest) { fNearestCoord = iPxPos + vec2i(${x}, ${y}); fNearest = n.${f}; }`).join(String.fromCharCode(10))}
   let fDilatedMotionVector = LoadInputMotionVectorValue(fNearestCoord, fNearest);
-  ReconstructPrevDepth(iPxPos, fNearest, fDilatedMotionVector);
-  let fFarthestDepthInMeters = min(GetViewSpaceDepthInMeters(fFarthest), FSR3UPSCALER_FP16_MAX);
-  // GetCurrentFrameLuma
-  let fLuma = RGBToLuma(max(vec3f(0.0), LoadInputColor(iPxPos)));
-  return PrepOut(vec4f(fDilatedMotionVector, 0.0, 0.0), vec4f(fNearest), vec4f(fFarthestDepthInMeters), vec4f(fLuma));
+  if (fsr.frameIndex > 0.0) { ReconstructPrevDepth(iPxPos, fNearest, fDilatedMotionVector); }
+  let fLuma = luma(max(vec3f(0.0), LoadInputColor(iPxPos)));
+  return PrepOut(vec4f(fDilatedMotionVector, 0.0, 0.0), vec4f(fNearest), vec4f(fLuma));
 }
 
-// ---- pass 3: shading change pyramid (ffx_fsr3upscaler_shading_change_pyramid.h) ------------------------------------
-// For each render pixel, the smallest signed relative difference between the sorted lumas of its 5-tap cross now and
-// at its reprojected place last frame (a change of shading that motion does not explain), reduced over mips 0 to 2
-// by the single-pass downsampler's 2x2 means (the mips the shading change pass reads; the LDS path of ffx_spd.h).
-// a set of five samples (SampleSet), sorted by the network of SortSet (SHADING_CHANGE_SET_SIZE 5)
+// Pass 3 (ffx_fsr3upscaler_shading_change_pyramid.h). Compare sorted luma crosses to their reprojected samples.
+// Reduce the smallest signed relative difference through three 2×2 SPD means (ffx_spd.h).
 struct SampleSet { s0: f32, s1: f32, s2: f32, s3: f32, s4: f32 }
 fn SortSet(s: ptr<function, SampleSet>) {
   var a = *s;
@@ -366,87 +267,54 @@ fn SortSet(s: ptr<function, SampleSet>) {
   t = min(a.s2, a.s3); a.s3 = max(a.s2, a.s3); a.s2 = t;
   *s = a;
 }
-// fSamples[i] (the walk below can step past the last sample on its final iterations: the index is held at the last)
-fn At(s: SampleSet, i: i32) -> f32 { return select(select(select(select(s.s4, s.s3, i == 3), s.s2, i == 2), s.s1, i == 1), s.s0, i <= 0); }
-fn ComputeMinimumDifference(fSet0In: SampleSet, fSet1In: SampleSet) -> f32 {
-  var fSet0 = fSet0In; var fSet1 = fSet1In;
-  var fMinDiff = FSR3UPSCALER_FP16_MAX - 1.0;
-  var a = 0; var b = 0;
-  SortSet(&fSet0); SortSet(&fSet1);
-  let fMax = min(fSet0.s4, fSet1.s4);
-  if (fMax > FSR3UPSCALER_FP32_MIN) {
-    for (var i = 0; i < 5 && fMinDiff < FSR3UPSCALER_FP16_MAX; i++) {
-      let va = At(fSet0, a); let vb = At(fSet1, b);
-      var fDiff = va - vb;
-      if (abs(fDiff) > FSR3UPSCALER_FP16_MIN) {
-        fDiff = sign(fDiff) * (1.0 - MinDividedByMax(va, vb));
-        fMinDiff = select(fMinDiff, fDiff, abs(fDiff) < abs(fMinDiff));
-        a += i32(va < vb);
-        b += i32(At(fSet0, a) >= vb);
-      } else {
-        fMinDiff = FSR3UPSCALER_FP16_MAX;
-      }
-    }
+// Shift the smaller set forward, testing the second step against the
+// updated first head (AMD's five comparisons). All samples are positive.
+fn ComputeMinimumDifference(current: SampleSet, previous: SampleSet) -> f32 {
+  var x = current; var y = previous;
+  SortSet(&x); SortSet(&y);
+  var a = vec4f(x.s0, x.s1, x.s2, x.s3); var b = vec4f(y.s0, y.s1, y.s2, y.s3);
+  var best = 2.0;
+  for (var i = 0; i < 5; i++) {
+    let delta = a.x - b.x;
+    if (abs(delta) <= FSR3UPSCALER_FP16_MIN) { return 0.0; }
+    let change = sign(delta) * (1.0 - MinDividedByMax(a.x, b.x));
+    best = select(best, change, abs(change) < abs(best));
+    a = select(a, vec4f(a.yzw, x.s4), a.x < b.x);
+    b = select(b, vec4f(b.yzw, y.s4), a.x >= b.x);
   }
-  return fMinDiff * f32(fMinDiff < FSR3UPSCALER_FP16_MAX - 1.0);
+  return best;
 }
-// the 5-tap cross (iSampleOffsets): centre, left, right, up, down; scaled, then at least FSR3UPSCALER_EPSILON
-// (pow(x, fShadingChangeSamplePow = 1) is x)
-fn CrossSet(c: f32, l: f32, r: f32, u: f32, d: f32, k: f32) -> SampleSet {
-  return SampleSet(max(c * k, FSR3UPSCALER_EPSILON), max(l * k, FSR3UPSCALER_EPSILON), max(r * k, FSR3UPSCALER_EPSILON),
-                   max(u * k, FSR3UPSCALER_EPSILON), max(d * k, FSR3UPSCALER_EPSILON));
+// Two gathers at opposite corners share the centre texel. Clamp-to-edge
+// duplicates exactly the missing arms of the cross at the viewport boundary.
+fn loadCross(t: texture_2d<f32>, p: vec2i, sz: vec2i, k: f32) -> SampleSet {
+  let a = textureGather(0, t, s_LinearClamp, vec2f(p) / vec2f(sz));
+  let b = textureGather(0, t, s_LinearClamp, vec2f(p + 1) / vec2f(sz));
+  let sides = max(vec4f(a.x, b.z, a.z, b.x) * k, vec4f(FSR3UPSCALER_EPSILON));
+  return SampleSet(max(a.y * k, FSR3UPSCALER_EPSILON), sides.x, sides.y, sides.z, sides.w);
 }
-// The 5-tap current-luma cross of each pixel shares texels across a 32 x 32 workgroup tile (with its 1-texel
-// halo): each thread loads 34 x 34 / 256 texels once instead of 4 pixels x 5 texture loads.
-var<workgroup> lumaTile: array<f32, 1156>;
 var<workgroup> spd0: array<array<vec2f, 16>, 16>;
 var<workgroup> spd1: array<array<vec2f, 8>, 8>;
-fn ShadingDiff(iPxSamplePos: vec2i, origin: vec2i, fUv: vec2f, fPrevJitterUv: vec2f, fMotionVector: vec2f, fE: f32, fBox: f32) -> f32 {
-  // (the cross's integer base is iPxSamplePos; the tile holds the clamped 1-texel neighbourhood)
-  let q = iPxSamplePos - origin + vec2i(1, 1);
-  let cur = CrossSet(lumaTile[q.y * 34 + q.x], lumaTile[q.y * 34 + q.x - 1], lumaTile[q.y * 34 + q.x + 1],
-                     lumaTile[(q.y - 1) * 34 + q.x], lumaTile[(q.y + 1) * 34 + q.x], fE);
-  // GetPreviousLumaBilinearSamples: nothing to compare where the reprojection leaves the screen
-  let fReprojectedUv = fUv + fPrevJitterUv + fMotionVector;
-  if (!IsUvInside(fReprojectedUv)) { return 0.0; }
-  let ps = PreviousFrameRenderSize();
-  let pb = vec2i(floor(fReprojectedUv * vec2f(ps)));
-  let prev = CrossSet(LoadPreviousLuma(clamp(pb, vec2i(0), ps - 1)), LoadPreviousLuma(ClampLoad(pb, vec2i(-1, 0), ps)),
-                      LoadPreviousLuma(ClampLoad(pb, vec2i(1, 0), ps)), LoadPreviousLuma(ClampLoad(pb, vec2i(0, -1), ps)),
-                      LoadPreviousLuma(ClampLoad(pb, vec2i(0, 1), ps)), fBox);
-  return ComputeMinimumDifference(cur, prev);
+fn changeAt(p: vec2i, jitter: vec2f, exposure: f32, previous: f32) -> vec2f {
+  let size = RenderSize(); let ps = vec2i(fsr.previousSize);
+  let a = min(p, size - 1);
+  let uv = (vec2f(a) + 0.5) / vec2f(size) + jitter + LoadDilatedMotionVector(a);
+  if (!IsUvInside(uv)) { return vec2f(0.0); }
+  let b = vec2i(floor(uv * vec2f(ps)));
+  let d = ComputeMinimumDifference(loadCross(r_current_luma, a, size, exposure), loadCross(r_previous_luma, b, ps, previous));
+  return vec2f(d, sign(d));
 }
-fn SpdLoadSourceImageShading(p: vec2i, origin: vec2i, fPrevJitterUv: vec2f, fE: f32, fBox: f32) -> vec2f {
-  let iPxSamplePos = ClampLoad(p, vec2i(0), RenderSize());
-  let fUv = (vec2f(iPxSamplePos) + 0.5) / vec2f(RenderSize());
-  let d = ShadingDiff(iPxSamplePos, origin, fUv, fPrevJitterUv, LoadDilatedMotionVector(iPxSamplePos), fE, fBox);
-  return vec2f(d, select(0.0, sign(d), d != 0.0));        // DIFFERENCE, SIGN_SUM (MIP0_INDICATOR is not stored)
-}
-// (16 x 16 threads, four source pixels each: mips 0 to 2 of 16 x 16, 8 x 8 and 4 x 4 per workgroup)
 fn Reduce4(a: vec2f, b: vec2f, c: vec2f, d: vec2f) -> vec2f { return (a + b + c + d) * 0.25; }
 @compute @workgroup_size(16, 16) fn cs_shading_change_pyramid(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_id) lid: vec3u) {
   let l = vec2i(lid.xy);
   let g = vec2i(wg.xy);
-  let origin = g * 32;
-  let rs = RenderSize();
-  let lane = lid.y * 16u + lid.x;
-  for (var k = 0u; k < 5u; k++) {
-    let idx = k * 256u + lane;
-    if (idx < 1156u) {
-      let tx = i32(idx % 34u); let ty = i32(idx / 34u);
-      let c = clamp(origin + vec2i(tx - 1, ty - 1), vec2i(0), rs - 1);
-      lumaTile[idx] = LoadCurrentLuma(c);
-    }
-  }
-  workgroupBarrier();
   let t = (g * 16 + l) * 2;
   let fE = Exposure();
-  let fPrevJitterUv = PreviousFrameJitter() / vec2f(PreviousFrameRenderSize());
-  let fBox = DeltaPreExposure() * fE;
-  let v0 = Reduce4(SpdLoadSourceImageShading(t, origin, fPrevJitterUv, fE, fBox),
-                   SpdLoadSourceImageShading(t + vec2i(0, 1), origin, fPrevJitterUv, fE, fBox),
-                   SpdLoadSourceImageShading(t + vec2i(1, 0), origin, fPrevJitterUv, fE, fBox),
-                   SpdLoadSourceImageShading(t + vec2i(1, 1), origin, fPrevJitterUv, fE, fBox));
+  let fPrevJitterUv = PreviousJitterUv();
+  let fBox = view.preExp.z * fE;
+  let v0 = Reduce4(changeAt(t, fPrevJitterUv, fE, fBox),
+                   changeAt(t + vec2i(0, 1), fPrevJitterUv, fE, fBox),
+                   changeAt(t + vec2i(1, 0), fPrevJitterUv, fE, fBox),
+                   changeAt(t + vec2i(1, 1), fPrevJitterUv, fE, fBox));
   let c0 = g * 16 + l;
   if (all(c0 < vec2i(textureDimensions(rw_spd_mip0)))) { textureStore(rw_spd_mip0, c0, vec4f(v0, 0.0, 0.0)); }
   spd0[l.y][l.x] = v0;
@@ -471,17 +339,25 @@ fn Reduce4(a: vec2f, b: vec2f, c: vec2f, d: vec2f) -> vec2f { return (a + b + c 
 struct ShadeOut { @location(0) change: vec4f, @location(1) farMip1: vec4f }
 @fragment fn fs_shading_change(in: FsOut) -> ShadeOut {
   let iPxPos = vec2i(in.pos.xy);
-  // the first (2x2) reduction of the farthest depth: all that is read of AMD's luma pyramid (ffx_fsr3upscaler_luma_
-  // pyramid.h, pass 2), whose deeper mips feed the automatic exposure the engine replaces with its own meter
-  let fp = vec2i(in.pos.xy) * 2;
-  let farV = LoadFarthestDepth(ClampLoad(fp, vec2i(0, 0), RenderSize())) + LoadFarthestDepth(ClampLoad(fp, vec2i(0, 1), RenderSize()))
-           + LoadFarthestDepth(ClampLoad(fp, vec2i(1, 0), RenderSize())) + LoadFarthestDepth(ClampLoad(fp, vec2i(1, 1), RenderSize()));
-  let farOut = vec4f(farV * 0.25, 0.0, 0.0, 0.0);
-  let size = ShadingChangeRenderSize();
-  if (!IsOnScreen(iPxPos, size)) { return ShadeOut(vec4f(0.0), farOut); }
+  // Fuse the only required level of AMD's pass 2 into pass 4. The four
+  // 3×3 windows of a 2×2 tile share one 4×4 footprint. Keep the four
+  // farthest depths in metres at full precision until their mean is stored.
+  let fp = vec2f(iPxPos * 2); let r = 1.0 / fsr.renderSize;
+  let a = textureGather(r_input_depth, s_PointClamp, fp * r);
+  let b = textureGather(r_input_depth, s_PointClamp, (fp + vec2f(2.0, 0.0)) * r);
+  let c = textureGather(r_input_depth, s_PointClamp, (fp + vec2f(0.0, 2.0)) * r);
+  let d = textureGather(r_input_depth, s_PointClamp, (fp + 2.0) * r);
+  // Each window contains the central four texels, one column, one row and a corner.
+  let center = min(min(a.y, b.x), min(c.z, d.w));
+  let columns = min(vec2f(a.x, b.y), vec2f(c.w, d.z));
+  let rows = min(vec2f(a.z, c.y), vec2f(b.w, d.x));
+  let z = min(vec4f(center), min(vec4f(a.w, c.x, b.z, d.y), min(columns.xxyy, rows.xyxy)));
+  let f = fsr.deviceToViewDepth;
+  let far = min(f.y / (z - f.x), vec4f(FSR3UPSCALER_FP16_MAX));
+  let farOut = vec4f((far.x + far.y + far.z + far.w) * 0.25, 0.0, 0.0, 0.0);
+  let size = (RenderSize() / 2);
   let fUv = (vec2f(iPxPos) + 0.5) / vec2f(size);
-  let fUvJittered = fUv + Jitter() / vec2f(RenderSize());
-  let fMipUv = ClampUv(fUvJittered, size, GetSPDMipDimensions(0u));
+  let fMipUv = fUv + JitterUv();
   var fShadingChange = 0.0;
   for (var m = 0u; m < 3u; m++) {
     let s = SampleSPDMipLevel(fMipUv, m);
@@ -491,14 +367,9 @@ struct ShadeOut { @location(0) change: vec4f, @location(1) farMip1: vec4f }
   return ShadeOut(vec4f(sat(fShadingChange)), farOut);
 }
 
-// ---- pass 5: prepare reactivity (ffx_fsr3upscaler_prepare_reactivity.h) ---------------------------------------------
-// The view depth's own change from one render pixel to the next on this surface: per axis the smaller of the two
-// one-sided differences, the larger axis; an axis counts only where the three pixels lie on one plane (device depth,
-// which is linear in screen space on a plane, steps the same way on both sides, within a quarter). Elsewhere it is 0:
-// across an edge, and in depth that is noise rather than slope (grass blades, foliage, the ribs of a guardrail), where
-// the one-sided differences are the gaps between unrelated surfaces, as large as the depth of a real disocclusion, and
-// the allowance below would hide it (the background coming out from behind a car kept the car's history, a
-// translucent copy of the bodywork the width of a frame's motion). (For the addition below.)
+// Pass 5 (ffx_fsr3upscaler_prepare_reactivity.h). Only measure slope on a plane. Device depth is linear there,
+// so the differences either side should agree within 25%. Across an edge even a small allowance can leave a
+// car's outline in the background.
 fn PlanarDepthStep(d0: f32, d1: f32, d2: f32, z: f32) -> f32 {
   let a = d1 - d0; let b = d2 - d1;
   if (a * b <= 0.0 || abs(a - b) > 0.25 * max(abs(a), abs(b))) { return 0.0; }
@@ -513,21 +384,15 @@ fn DepthSlope(iPxPos: vec2i, c: f32, z: f32) -> f32 {
   return max(PlanarDepthStep(l, c, r, z), PlanarDepthStep(u, c, d, z));
 }
 fn ComputeDisocclusions(fUv: vec2f, fMotionVector0: vec2f, f4KVelocity: f32, fCurrentDepthViewSpace: f32, fDepthSlope: f32) -> f32 {
-  let fNearestDepthInMeters = min(fCurrentDepthViewSpace * ViewSpaceToMetersFactor(), FSR3UPSCALER_FP16_MAX);
+  let fNearestDepthInMeters = min(fCurrentDepthViewSpace, FSR3UPSCALER_FP16_MAX);
   let fMotionVector = fMotionVector0 * f32(f4KVelocity > ReconstructedDepthMvPxThreshold(fNearestDepthInMeters));
   let bi = GetBilinearSamplingData(fUv + fMotionVector, RenderSize());
   var fDisocclusion = 0.0; var fWeightSum = 0.0; var bPotentialDisocclusion = true;
-  let fHalfViewportWidth = length(vec2f(RenderSize()) * 0.5);
+  let fHalfViewportWidth = length(fsr.renderSize * 0.5);
   const Ksep = 1.37e-05;
-  // (An addition. AMD's separation is a share of the depth that grows with the render width, while a surface seen at
-  // a grazing angle (the road ahead, a guardrail alongside, the car's own flanks) changes depth from one render pixel
-  // to the next by more the lower the render resolution. The reconstruction scatters each depth into its neighbours'
-  // texels, so there the surface's own neighbours read as something it was hidden behind: false disocclusions, in
-  // rows, every frame, which drop the history (blocky, aliased output at 50 to 67% render scale). The surface's own
-  // change over two pixels is allowed where it is a plane's (DepthSlope); across an edge, or in depth that is noise,
-  // nothing is, and the test is AMD's.)
-  // Scale grazing plane allowance with downscale ratio: tight at native 1:1 AA so road pixels uncovered right behind
-  // a fast-moving car's diffuser, tyres or wings still register as disoccluded, widening only when upscaling from <1x.
+  // At low render scales depth changes quickly along grazing surfaces. Allow the measured slope over two pixels
+  // so neighbours on one plane keep history. Tighten at native resolution to catch the road emerging from
+  // behind tyres and wings.
   let fSlopeAllowance = ${native ? '0.75 * fDepthSlope' : 'clamp(0.75 / max(DownscaleFactor().x, 0.5), 0.75, 1.5) * fDepthSlope'};
   // (unrolled, the four reconstructed depths loaded up front; the loop's early exit is the bPotentialDisocclusion test)
 ${[0, 1, 2, 3].map((i) => `  let z${i} = LoadReconstructedPrevDepthView(ClampLoad(bi.base, BILINEAR_OFFSETS[${i}], RenderSize()));`).join(String.fromCharCode(10))}
@@ -543,7 +408,7 @@ ${[0, 1, 2, 3].map((i) => `  if (bPotentialDisocclusion && bi.w[${i}] > fReconst
   return select(0.0, sat(1.0 - fDisocclusion / fWeightSum), bPotentialDisocclusion && fWeightSum > 0.0);
 }
 fn ComputeMotionDivergence(fUv: vec2f, fMotionVector: vec2f, f4KVelocity: f32, fCurrentDepthInMeters: f32) -> f32 {
-  let iPxReprojectedPos = vec2i((fUv + fMotionVector) * vec2f(RenderSize()));
+  let iPxReprojectedPos = vec2i((fUv + fMotionVector) * fsr.renderSize);
   // (a load off the screen reads zero, as a D3D load does)
   let on = IsOnScreen(iPxReprojectedPos, RenderSize());
   let p = clamp(iPxReprojectedPos, vec2i(0), RenderSize() - 1);
@@ -552,82 +417,71 @@ fn ComputeMotionDivergence(fUv: vec2f, fMotionVector: vec2f, f4KVelocity: f32, f
   let fReprojectedVelocity = Get4KVelocity(fReprojectedMotionVector);
   let fMaxVel = max(f4KVelocity, fReprojectedVelocity);
   if (fMaxVel <= 0.0) { return 0.0; }
-  let fNucleusDepthInMeters = GetViewSpaceDepthInMeters(fReprojectedDepth);
+  let fNucleusDepthInMeters = GetViewSpaceDepth(fReprojectedDepth);
   let fDistanceFactor = MinDividedByMax(fNucleusDepthInMeters, fCurrentDepthInMeters);
   // True vector motion divergence: catches opposing/angled velocities AND stationary road uncovering behind a fast car.
   let fVelDiff = Get4KVelocity(fMotionVector - fReprojectedMotionVector);
   let fVelocityFactor = sat(fMaxVel / 8.0);
   return sat(fVelDiff / max(fMaxVel, 1.0)) * fDistanceFactor * fVelocityFactor;
 }
-fn DilateReactiveMasks(iPxPos: vec2i, invR: vec2f) -> f32 {
-  let n = Gather3x3(r_input_masks, iPxPos, invR);
-  return max(max(max(max(n.mm, n.zm), max(n.pm, n.mz)), max(max(n.zz, n.pz), max(n.mp, n.zp))), max(0.0, n.pp)) * fsr.reactivenessScale;
-}
-fn DilateTCMasks(iPxPos: vec2i, invR: vec2f) -> f32 {
-  let n = Gather3x3G(r_input_masks, iPxPos, invR);
-  return max(max(max(max(n.mm, n.zm), max(n.pm, n.mz)), max(max(n.zz, n.pz), max(n.mp, n.zp))), max(0.0, n.pp));
+fn localMax(n: N3) -> f32 {
+  let a = max(vec4f(n.mm, n.zm, n.pm, n.mz), vec4f(n.mp, n.zp, n.pp, n.pz));
+  return max(n.zz, max(max(a.x, a.y), max(a.z, a.w)));
 }
 // a one-pixel ridge or valley in luma that no 2x2 block of similar pixels explains: a thin feature, whose history is
 // locked so the rectification does not erase it in the frames the jitter misses it
-fn ComputeThinFeatureConfidence(iPxPos: vec2i, invR: vec2f) -> f32 {
-  // (unrolled, the samples in registers: see fs_prepare_inputs)
-  let E = Exposure();
-  let n = Gather3x3(r_current_luma, iPxPos, invR);
+fn thinFeature(n: N3, E: f32) -> f32 {
 ${['zz', 'mm', 'zm', 'pm', 'mz', 'pz', 'mp', 'zp', 'pp'].map((f, i) => `  let s${i} = n.${f} * E;`).join(String.fromCharCode(10))}
   let fLumaMin = min(min(min(s0, s1), min(s2, s3)), min(min(s4, s5), min(min(s6, s7), s8)));
   let fLumaMax = max(FSR3UPSCALER_FP32_MIN, max(max(max(s0, s1), max(s2, s3)), max(max(s4, s5), max(max(s6, s7), s8))));
-  // (a flat neighbourhood: every difference is 0 / 0, which compares false, so none is similar and it is no ridge)
-  if (fLumaMax - fLumaMin <= 0.0) { return 0.0; }
-  const fThreshold = 0.9;
-  let rcpRange = 1.0 / (fLumaMax - fLumaMin);
-  var fDissimilarLumaMin = FSR3UPSCALER_FP32_MAX; var fDissimilarLumaMax = 0.0;
-  var uPatternMask = 1u;      // nucleus flagged as similar
-${[1, 2, 3, 4, 5, 6, 7, 8].map((i) => `  if (abs(s${i} - s0) * rcpRange < fThreshold) { uPatternMask |= ${1 << i}u; } else { fDissimilarLumaMin = min(fDissimilarLumaMin, s${i}); fDissimilarLumaMax = max(fDissimilarLumaMax, s${i}); }`).join(String.fromCharCode(10))}
-  let bIsRidge = s0 > fDissimilarLumaMax || s0 < fDissimilarLumaMin;
-  if (!bIsRidge) { return 0.0; }
-  // the four 2x2 blocks around the nucleus (upper left, upper right, lower left, lower right): one all similar to the
-  // nucleus explains it
-  const M0 = (1u << 1u) | (1u << 2u) | (1u << 4u) | 1u; const M1 = (1u << 2u) | (1u << 3u) | (1u << 5u) | 1u;
-  const M2 = (1u << 4u) | (1u << 6u) | (1u << 7u) | 1u; const M3 = (1u << 5u) | (1u << 7u) | (1u << 8u) | 1u;
-  if ((uPatternMask & M0) == M0 || (uPatternMask & M1) == M1 || (uPatternMask & M2) == M2 || (uPatternMask & M3) == M3) { return 0.0; }
-  return 1.0 - fLumaMin / fLumaMax;
+  // With the 90% threshold every dissimilar neighbour must be on
+  // the same side of the centre. A ridge survives only when each
+  // 2x2 block around the centre has such a neighbour.
+  let range = fLumaMax - fLumaMin;
+  let sides = abs(vec4f(s2, s5, s7, s4) - s0);
+  let block = max(abs(vec4f(s1, s3, s8, s6) - s0), max(sides, sides.wxyz));
+  if (range <= 0.0 || any(block < vec4f(0.9 * range))) { return 0.0; }
+  let confidence = 1.0 - fLumaMin / fLumaMax;
+  return select(0.0, confidence, confidence > 0.01);
 }
 struct ReactOut { @location(0) masks: vec4f, @location(1) accumulation: vec4f }
 @fragment fn fs_prepare_reactivity(in: FsOut) -> ReactOut {
+  // A cut replaces the entire picture, including the locks protecting
+  // thin features. No old luma, depth or comparison pyramid is valid.
+  if (fsr.frameIndex == 0.0) {
+    return ReactOut(vec4f(0.0, 0.0, 1.0, 0.0), vec4f(ACCUMULATION_STEP));
+  }
   let iPxPos = vec2i(in.pos.xy);
-  let fUv = (vec2f(iPxPos) + 0.5) / vec2f(RenderSize());
-  let invR = 1.0 / vec2f(RenderSize());
+  let fUv = (vec2f(iPxPos) + 0.5) / fsr.renderSize;
+  let invR = 1.0 / fsr.renderSize;
   let fMotionVector = LoadDilatedMotionVector(iPxPos);
   let f4KVelocity = Get4KVelocity(fMotionVector);
   let fDilatedDepth = LoadDilatedDepth(iPxPos);
   let fDilatedDepthViewSpace = GetViewSpaceDepth(fDilatedDepth);
   let fDisocclusion = ComputeDisocclusions(fUv, fMotionVector, f4KVelocity, PrevViewDepth(fUv, fDilatedDepthViewSpace, fMotionVector), DepthSlope(iPxPos, fDilatedDepth, fDilatedDepthViewSpace));
   // ComputeShadingChange (the jitter is put back: the accumulation pass samples it at the jittered position)
-  let fShadingChangeUv = ClampUv(fUv - Jitter() / vec2f(RenderSize()), ShadingChangeRenderSize(), ShadingChangeMaxRenderSize());
   // A reflection that slides over a body which itself stands still on the screen (the car one follows) averages into the
   // streak it is: only a share of its mask counts. Over ground that moves (a wet road) the history holds another image.
   let slides = sat(f4KVelocity / 6.0);
   // (a = 1: a screen's picture that has changed in this very frame. It counts whether or not it moves: all of the history
   // there is of the old one.)
-  let fDilatedReactive = max(DilateReactiveMasks(iPxPos, invR) * slides, textureLoad(r_input_masks, iPxPos, 0).a);
-  let fShadingChange = max(fDilatedReactive, sat(SampleShadingChange(fShadingChangeUv)));
+  let fDilatedReactive = max(localMax(Gather3x3(r_input_masks, iPxPos, invR)) * slides, textureLoad(r_input_masks, iPxPos, 0).a);
+  let fShadingChange = max(fDilatedReactive, sat(SampleShadingChange(fUv - JitterUv())));
   let fMotionDivergence = ComputeMotionDivergence(fUv, fMotionVector, f4KVelocity, fDilatedDepthViewSpace);
-  let fDilatedTransparencyAndComposition = DilateTCMasks(iPxPos, invR) * mix(0.25, 1.0, slides);
+  let fDilatedTransparencyAndComposition = localMax(Gather3x3G(r_input_masks, iPxPos, invR)) * mix(0.25, 1.0, slides);
   let fFinalReactiveness = max(fMotionDivergence, max(fDilatedReactive, fDilatedTransparencyAndComposition));
   // UpdateAccumulation: how many frames this pixel has gathered, a third more each frame, set back by a change of
   // shading and below zero by a disocclusion (frame 0 after a reset reads no history: the accumulation is cleared)
   let fReprojectedUv = fUv + fMotionVector;
   var fAccumulation = 0.0;
-  if (IsUvInside(fReprojectedUv) && FrameIndex() > 0.0) {
-    fAccumulation = sat(SampleAccumulation(ClampUv(fReprojectedUv, PreviousFrameRenderSize(), MaxRenderSize())));
+  if (IsUvInside(fReprojectedUv)) {
+    fAccumulation = sat(SampleAccumulation(fReprojectedUv));
   }
   fAccumulation = mix(fAccumulation, 0.0, fShadingChange);
-  fAccumulation = mix(fAccumulation, min(MinDisocclusionAccumulation(), fAccumulation), fDisocclusion);
+  fAccumulation = mix(fAccumulation, min(-ACCUMULATION_STEP, fAccumulation), fDisocclusion);
   fAccumulation *= f32(round(fAccumulation * 100.0) > 1.0);
-  let fAccumulatedFramesToStore = sat(fAccumulation + AccumulationAddedPerFrame());
-${native ? '' : `  let fLockStrength = ComputeThinFeatureConfidence(iPxPos, invR);
-  if (fLockStrength > (1.0 / 100.0)) { StoreNewLocks(ComputeHrPosFromLrPos(iPxPos), fLockStrength); }
-`}  // (the unorm target clamps the negative accumulation of a disocclusion to 0, as AMD's R8G8B8A8_UNORM does)
+  let fAccumulatedFramesToStore = sat(fAccumulation + ACCUMULATION_STEP);
+  // (the unorm target clamps the negative accumulation of a disocclusion to 0, as AMD's R8G8B8A8_UNORM does)
   return ReactOut(vec4f(fFinalReactiveness, fDisocclusion, fShadingChange, fAccumulation), vec4f(fAccumulatedFramesToStore));
 }
 
@@ -641,7 +495,7 @@ fn LumaInstability(uvJit: vec2f, uvPrev: vec2f, mv: vec2f, m: vec4f, E: f32) -> 
   var r = InstabOut(vec4f(0.0), vec4f(0.0));
   if (!IsUvInside(uvPrev) || sat(m[ACCUMULATION]) <= 0.9) { return r; }
   let fCurrentFrameLuma = SampleCurrentLuma(uvJit) * E;
-  let fLumaHistory = SampleLumaHistory(ClampUv(uvPrev, PreviousFrameRenderSize(), MaxRenderSize())) * DeltaPreExposure() * E;
+  let fLumaHistory = SampleLumaHistory(uvPrev) * view.preExp.z * E;
   // ComputeLumaInstabilityFactor
   var fLumaInstability = 0.0;
   let fDiffs0 = fCurrentFrameLuma - fLumaHistory[0];
@@ -664,17 +518,22 @@ fn LumaInstability(uvJit: vec2f, uvPrev: vec2f, mv: vec2f, m: vec4f, E: f32) -> 
 @fragment fn fs_luma_instability(in: FsOut) -> InstabOut {
   let iPxPos = vec2i(in.pos.xy);
   let mv = LoadDilatedMotionVector(iPxPos);
-  let fUv = (vec2f(iPxPos) + 0.5) / vec2f(RenderSize());
-  let uvJit = ClampUv(fUv + Jitter() / vec2f(RenderSize()), RenderSize(), MaxRenderSize());
-  let uvPrev = fUv + PreviousFrameJitter() / vec2f(PreviousFrameRenderSize()) + mv;
-  return LumaInstability(uvJit, uvPrev, mv, SampleDilatedReactiveMasks(uvJit), Exposure());
+  let fUv = (vec2f(iPxPos) + 0.5) / fsr.renderSize;
+  let uvJit = fUv + JitterUv();
+  let uvPrev = fUv + PreviousJitterUv() + mv;
+  let e = Exposure();
+  rw_locks[iPxPos.y * RenderSize().x + iPxPos.x] = thinFeature(Gather3x3(r_current_luma, iPxPos, 1.0 / fsr.renderSize), e);
+  return LumaInstability(uvJit, uvPrev, mv, SampleDilatedReactiveMasks(uvJit), e);
 }
 
-// ---- pass 7: accumulate (ffx_fsr3upscaler_accumulate.h, _reproject.h, _upsample.h, _sample.h) -----------------------
-// Lanczos2 (FFX_FSR3UPSCALER_OPTION_REPROJECT_USE_LANCZOS_TYPE 0, the reference kernel) for the history
-fn Lanczos2(x0: f32) -> f32 {
-  let x = min(abs(x0), 2.0);
-  return select((sin(PI * x) / (PI * x)) * (sin(0.5 * PI * x) / (0.5 * PI * x)), 1.0, abs(x) < FSR3UPSCALER_EPSILON);
+// Pass 7 (ffx_fsr3upscaler_accumulate.h, _reproject.h, _upsample.h, _sample.h), reference Lanczos2 (type 0).
+// The common 2 sin(πf)/π² cancels across four taps. The second sine has two magnitudes.
+fn HistoryWeights(f: f32) -> vec4f {
+  let phase = sin(vec2f(f, 1.0 - f) * (0.5 * PI));
+  let d = vec4f(1.0 + f, f, 1.0 - f, 2.0 - f);
+  let w = vec4f(-phase.y, phase.x, phase.y, -phase.x) / max(d * d, vec4f(1e-20));
+  if (f == 0.0) { return vec4f(0.0, 1.0, 0.0, 0.0); }
+  return w / dot(w, vec4f(1.0));
 }
 // FSR1's Lanczos approximation (UPSAMPLE_USE_LANCZOS_TYPE 2): input x^2 <= 4
 fn Lanczos2ApproxSqNoClamp(x2: f32) -> f32 {
@@ -682,40 +541,40 @@ fn Lanczos2ApproxSqNoClamp(x2: f32) -> f32 {
   return ((25.0 / 16.0) * a * a - (25.0 / 16.0 - 1.0)) * (b * b);
 }
 fn Lanczos2ApproxSq(x2: f32) -> f32 { return Lanczos2ApproxSqNoClamp(min(x2, 4.0)); }
-fn ClampCoord(p: vec2i, o: vec2i, size: vec2i) -> vec2i { return clamp(p + o, vec2i(1), size - 2); }
-// HistorySample: a 4x4 Lanczos2 of the history, tone-mapped (k: to this frame's exposed units), clamped to its inner 2x2
-// (deringing)
+// Tone map before filtering, then dering against the central 2x2.
+// Clamp each row and column once, also at the screen border.
 fn HistoryTap(p: vec2i, k: f32) -> vec4f { let h = LoadHistory(p); return vec4f(Tonemap(h.rgb * k), h.w); }
-fn HistorySample(fUvSample: vec2f, size: vec2i, k: f32) -> vec4f {
-  var fPxSample = fUvSample * vec2f(size) - 0.5;
-  let fPxFrac = fract(fPxSample);
-  fPxSample = clamp(fPxSample, vec2f(0.0), vec2f(size - 1));
-  let ip = vec2i(floor(fPxSample));
-  // (the four column weights are the same for every row)
-  let wx0 = Lanczos2(-1.0 - fPxFrac.x); let wx1 = Lanczos2(-0.0 - fPxFrac.x);
-  let wx2 = Lanczos2(1.0 - fPxFrac.x); let wx3 = Lanczos2(2.0 - fPxFrac.x);
-  let wxs = wx0 + wx1 + wx2 + wx3;
-  // (unrolled: the rows are weighted as they are filtered)
-  var acc = vec4f(0.0); var wsum = 0.0;
-  var c00: vec4f; var c10: vec4f; var c20: vec4f; var c30: vec4f;
-  var c01: vec4f; var c11: vec4f; var c21: vec4f; var c31: vec4f;
-  var c02: vec4f; var c12: vec4f; var c22: vec4f; var c32: vec4f;
-  var c03: vec4f; var c13: vec4f; var c23: vec4f; var c33: vec4f;
-  if (all(ip >= vec2i(2)) && all(ip <= size - vec2i(4))) {
-${[0, 1, 2, 3].map((y) => `    c0${y} = HistoryTap(ip + vec2i(-1, ${y - 1}), k); c1${y} = HistoryTap(ip + vec2i(0, ${y - 1}), k);
-    c2${y} = HistoryTap(ip + vec2i(1, ${y - 1}), k); c3${y} = HistoryTap(ip + vec2i(2, ${y - 1}), k);`).join(String.fromCharCode(10))}
-  } else {
-${[0, 1, 2, 3].map((y) => `    c0${y} = HistoryTap(ClampCoord(ip, vec2i(-1, ${y - 1}), size), k); c1${y} = HistoryTap(ClampCoord(ip, vec2i(0, ${y - 1}), size), k);
-    c2${y} = HistoryTap(ClampCoord(ip, vec2i(1, ${y - 1}), size), k); c3${y} = HistoryTap(ClampCoord(ip, vec2i(2, ${y - 1}), size), k);`).join(String.fromCharCode(10))}
-  }
-${[0, 1, 2, 3].map((y) => `  { let wy = Lanczos2(${y - 1}.0 - fPxFrac.y); let row = (wx0 * c0${y} + wx1 * c1${y} + wx2 * c2${y} + wx3 * c3${y}) / wxs; acc += row * wy; wsum += wy; }`).join(String.fromCharCode(10))}
-  let dmin = min(min(c11, c21), min(c12, c22)); let dmax = max(max(c11, c21), max(c12, c22));
-  return clamp(acc / wsum, dmin, dmax);
+struct HistoryRow { color: vec4f, lo: vec4f, hi: vec4f }
+fn historyRow(x: vec4i, y: i32, w: vec4f, k: f32) -> HistoryRow {
+  let a = HistoryTap(vec2i(x.x, y), k);
+  let b = HistoryTap(vec2i(x.y, y), k);
+  let c = HistoryTap(vec2i(x.z, y), k);
+  let d = HistoryTap(vec2i(x.w, y), k);
+  return HistoryRow(w.x * a + w.y * b + w.z * c + w.w * d, min(b, c), max(b, c));
+}
+fn HistorySample(uv: vec2f, size: vec2i, k: f32) -> vec4f {
+  let p = uv * vec2f(size) - 0.5;
+  let f = fract(p);
+  let i = vec2i(clamp(p, vec2f(0.0), vec2f(size - 1)));
+  let wx = HistoryWeights(f.x); let wy = HistoryWeights(f.y);
+  const offsets = vec4i(-1, 0, 1, 2);
+  let x = clamp(offsets + i.x, vec4i(1), vec4i(size.x - 2));
+  let y = clamp(offsets + i.y, vec4i(1), vec4i(size.y - 2));
+  // Retire the outer rows separately to bound live registers. Aligned
+  // rows need only the central pair for the deringing bounds.
+  var value = vec4f(0.0);
+  if (f.y != 0.0) { value = wy.x * historyRow(x, y.x, wx, k).color; }
+  let b = historyRow(x, y.y, wx, k);
+  let c = historyRow(x, y.z, wx, k);
+  value += wy.y * b.color;
+  value += wy.z * c.color;
+  if (f.y != 0.0) { value += wy.w * historyRow(x, y.w, wx, k).color; }
+  return clamp(value, min(b.lo, c.lo), max(b.hi, c.hi));
 }
 struct Params {
-  iPxHrPos: vec2i, fHrUv: vec2f, fLrUvJittered: vec2f, fLrUv_HwSampler: vec2f, fMotionVector: vec2f, fReprojectedHrUv: vec2f,
+  iPxHrPos: vec2i, fHrUv: vec2f, fLrUvJittered: vec2f, fMotionVector: vec2f, fReprojectedHrUv: vec2f,
   f4KVelocity: f32, fDisocclusion: f32, fReactiveMask: f32, fShadingChange: f32, fAccumulation: f32,
-  fLumaInstabilityFactor: f32, fFarthestDepthInMeters: f32, bIsExistingSample: bool, bIsNewSample: bool,
+  fLumaInstabilityFactor: f32, fFarthestDepthInMeters: f32, bIsNewSample: bool,
 }
 struct Data {
   clippingBox: RectificationBox, fUpsampledColor: vec3f, fUpsampledWeight: f32, fHistoryColor: vec3f, fHistoryWeight: f32,
@@ -728,63 +587,58 @@ struct Data {
 const KNEE = 199.0;
 fn baseOf(c: vec3f) -> vec3f { return c * min(1.0, KNEE / max(max(c.r, max(c.g, c.b)), 1e-9)); }
 fn UpdateLockStatus(p: Params, d: ptr<function, Data>) {
-  (*d).fLock *= f32(!p.bIsNewSample);
   let fLifetimeDecreaseFactor = max(sat(p.fShadingChange), max(p.fReactiveMask, max(p.fDisocclusion, sat(p.f4KVelocity / 30.0) * 0.5)));
   (*d).fLock = max(0.0, (*d).fLock - fLifetimeDecreaseFactor * fLockMax);
   (*d).fLockContributionThisFrame = sat(sat((*d).fLock - fLockThreshold) * (fLockMax - fLockThreshold));
-${native ? `  // A native Halton offset is strictly inside the pixel. Every input
-  // maps to its own output lock, so compute it at the consumer and
-  // avoid two storage writes and a read for each locked feature.
-  let strength = ComputeThinFeatureConfidence(p.iPxHrPos, 1.0 / vec2f(RenderSize()));
-  (*d).fNewLock = select(0.0, strength, strength > (1.0 / 100.0));` :
-  '  (*d).fNewLock = LoadRwNewLocks(p.iPxHrPos);'}
   let fNewLockIntensity = (*d).fNewLock * (1.0 - max(max(p.fShadingChange, p.fReactiveMask), p.fDisocclusion));
   (*d).fLock = max(0.0, min((*d).fLock + fNewLockIntensity, fLockMax));
-  let fLifetimeDecrease = (0.1 / JitterSequenceLength()) * (1.0 - fLifetimeDecreaseFactor);
+  let fLifetimeDecrease = (0.1 / fsr.jitterSequenceLength) * (1.0 - fLifetimeDecreaseFactor);
   (*d).fLock = max(0.0, (*d).fLock - fLifetimeDecrease);
   // kill a lock that next frame's motion would carry off the screen
   (*d).fLock *= f32(IsUvInside(p.fHrUv - p.fMotionVector));
 }
 fn ComputeUpsampledColorAndWeight(p: Params, d: ptr<function, Data>) {
   // a sliced 2-lobe Lanczos over this frame's 3x3 (the other slices accumulate over the jitter sequence)
-${native ? `  let fDstOutputPos = vec2f(p.iPxHrPos) + 0.5;
-  let fSrcOutputPos = fDstOutputPos;
-  let iSrcInputPos = p.iPxHrPos;
-  let fSrcUnjitteredPos = vec2f(iSrcInputPos) + 0.5 - Jitter();
-  let bFlipRow = fSrcUnjitteredPos.y > fSrcOutputPos.y;
-  let bFlipCol = fSrcUnjitteredPos.x > fSrcOutputPos.x;` : `  let fDstOutputPos = vec2f(p.iPxHrPos) + 0.5;
-  let fSrcOutputPos = fDstOutputPos * DownscaleFactor();
+${native ? `  let iSrcInputPos = p.iPxHrPos;
+  let offset = -Jitter();` : `  let fSrcOutputPos = (vec2f(p.iPxHrPos) + 0.5) * DownscaleFactor();
   let iSrcInputPos = vec2i(floor(fSrcOutputPos));
-  let fSrcUnjitteredPos = vec2f(iSrcInputPos) + 0.5 - Jitter();
-  let fBaseSampleOffset = fSrcUnjitteredPos - fSrcOutputPos;
-  let bFlipRow = fSrcUnjitteredPos.y > fSrcOutputPos.y;
-  let bFlipCol = fSrcUnjitteredPos.x > fSrcOutputPos.x;`}
-  let offsetTL = vec2i(select(-1, -2, bFlipCol), select(-1, -2, bFlipRow));
+  let offset = (vec2f(iSrcInputPos) + 0.5 - Jitter()) - fSrcOutputPos;`}
+  // Orient the neighbourhood in AMD's tap order and clamp each axis once.
+  let lr = RenderSize();
+  let stride = select(vec2i(1), vec2i(-1), offset > vec2f(0.0));
+  let xs = vec3i(-1, 0, 1) * stride.x;
+  let ys = vec3i(-1, 0, 1) * stride.y;
+  let qx = iSrcInputPos.x + xs; let qy = iSrcInputPos.y + ys;
+  let tx = clamp(qx, vec3i(0), vec3i(lr.x - 1));
+  let ty = clamp(qy, vec3i(0), vec3i(lr.y - 1));
+  let insideX = tx == qx; let insideY = ty == qy;
+  let bInterior = all(insideX) && all(insideY);
   let bIsInitialSample = p.fAccumulation == 0.0;
   let E = Exposure();
-  // (the kernel bias depends on nothing loaded, so the samples are weighed as they are loaded, in one loop without an
-  // array of them; the order and the arithmetic are AMD's)
-${native ? '' : `  let fKernelBiasMax = min(1.99, 1.0 + (1.0 / DownscaleFactor().x - 1.0));
+${native ? '' : `  let fKernelBiasMax = min(1.99, 1.0 / DownscaleFactor().x);
   let fKernelBiasMin = max(1.0, (1.0 + fKernelBiasMax) * 0.3);
   let fKernelBiasWeight = min(1.0 - p.fDisocclusion * 0.5, min(1.0 - p.fShadingChange, sat((*d).fHistoryWeight * 5.0)));
-  let fKernelBias = mix(fKernelBiasMin, fKernelBiasMax, fKernelBiasWeight);`}
-  // (unrolled, with the sums in locals: as a loop through the pointer the pass cost half as much again)
+  let fKernelBias = mix(fKernelBiasMin, fKernelBiasMax, fKernelBiasWeight);
+  // Factor the Gaussian weights and the squared radius by axis.
+  let dx = offset.x + vec3f(xs); let dy = offset.y + vec3f(ys);
+  let ox = dx * fKernelBias; let oy = dy * fKernelBias;
+  let wx = ox * ox; let wy = oy * oy;
+  let ex = exp(-2.3 * (dx * dx)); let ey = exp(-2.3 * (dy * dy));`}
   var up = vec3f(0.0); var upW = 0.0; var upX = vec3f(0.0);
   var bc = vec3f(0.0); var bv = vec3f(0.0); var bw = 0.0; var bmin = vec3f(0.0); var bmax = vec3f(0.0);
   var xBox = vec3f(0.0); var xMax = vec3f(0.0);
-  let lr = RenderSize();
-  // the box weight exp(-2.3 |offset|^2), separated into its x and y factors (3 + 3 exponentials, not 9)
-${native ? '' : `  ${[0, 1, 2].map((k) => `let ex${k} = exp(-2.3 * sq(fBaseSampleOffset.x + f32(offsetTL.x + select(${k}, ${3 - k}, bFlipCol))));
-  let ey${k} = exp(-2.3 * sq(fBaseSampleOffset.y + f32(offsetTL.y + select(${k}, ${3 - k}, bFlipRow))));`).join(String.fromCharCode(10))}`}
-  // LoadPreparedColor: the 3x3 (the taps are always the input pixel and its eight neighbours, flipped or not)
-${TAPS.map((k) => `  let s${k} = iSrcInputPos + offsetTL + vec2i(select(${k[1]}, ${3 - k[1]}, bFlipCol), select(${k[0]}, ${3 - k[0]}, bFlipRow));`).join(String.fromCharCode(10))}
-  var c00: vec3f; var c01: vec3f; var c02: vec3f; var c10: vec3f; var c11: vec3f; var c12: vec3f; var c20: vec3f; var c21: vec3f; var c22: vec3f;
-  let bInterior = all(iSrcInputPos >= vec2i(1)) && all(iSrcInputPos < lr - 1);
-  if (bInterior) {
-${TAPS.map((k) => `    c${k} = max(vec3f(0.0), LoadInputColor(s${k})) * E;`).join(String.fromCharCode(10))}
-  } else {
-${TAPS.map((k) => `    c${k} = max(vec3f(0.0), LoadInputColor(ClampLoad(s${k}, vec2i(0), lr))) * E;`).join(String.fromCharCode(10))}
-  }
+${TAPS.map((k) => `  let c${k} = max(vec3f(0.0), LoadInputColor(vec2i(tx[${k[1]}], ty[${k[0]}]))) * E;`).join(String.fromCharCode(10))}
+${native ? `  // Native jitter maps every input to its own lock. The ridge test is
+  // invariant to the two axis flips, so reuse these nine full-precision
+  // samples and skip four more gathers from the half-float luma texture.
+  let luma = N3(${TAPS.map(k => 'luma(c' + k + ')').join(', ')});
+  (*d).fNewLock = thinFeature(luma, 1.0);` : `  // Only the nearest output pixel owns a feature. At scales up to 1
+  // its input centre is within half a source pixel of the jittered
+  // position. Check the forward map to reject all the other pixels.
+  let owner = clamp(vec2i(floor(fSrcOutputPos + Jitter())), vec2i(0), lr - 1);
+  let lock = bitcast<f32>(r_depth_or_lock[owner.y * lr.x + owner.x]);
+  (*d).fNewLock = select(0.0, lock, all(ComputeHrPosFromLrPos(owner) == p.iPxHrPos));`}
+  UpdateLockStatus(p, d);
   let cMax = ${TAPS.map((k) => `max3(c${k}.r, c${k}.g, c${k}.b)`).reduce((m, x) => `max(${m}, ${x})`)};
   if (bIsInitialSample || !bInterior || cMax > KNEE) {
 ${upsampleTaps(true, native)}
@@ -838,16 +692,10 @@ fn Accumulate(d: ptr<function, Data>) {
   (*d).fHistoryColor = InverseTonemap(YCoCgToRGB(mix((*d).fHistoryColor, (*d).fUpsampledColor, fAlpha)));
   (*d).fAlpha = fAlpha;
 }
-// GetMotionVector (low-resolution vectors). AMD reads the render pixel under the output pixel; when upscaling, every
-// output pixel of a render pixel then takes its vector, and on a surface whose motion varies across the screen (the
-// road and kerbs rushing past, a guardrail alongside) neighbouring blocks of the history are fetched with offsets that
-// step at the block edges: a fast-moving edge comes out stair-stepped in blocks of the render pixel. (An addition:)
-// here the four nearest render pixels are blended bilinearly, each only if it lies on the nearest surface among them
-// (within 10% of its view depth), so an edge still moves with what is in front. At 1:1 the bilinear position falls
-// on the pixel itself and this is AMD's load.
+// Bilinear motion avoids steps on the road at low render scales. Keep only neighbours within 10% of the nearest
+// depth. At 1:1 this reduces to AMD's single GetMotionVector load.
 fn GetMotionVector(fHrUv: vec2f) -> vec2f {
   let rs = RenderSize();
-  if (all(rs == UpscaleSize())) { return LoadDilatedMotionVector(vec2i(fHrUv * vec2f(rs))); }
   let bi = GetBilinearSamplingData(fHrUv, rs);
   let p0 = ClampLoad(bi.base, BILINEAR_OFFSETS[0], rs); let p1 = ClampLoad(bi.base, BILINEAR_OFFSETS[1], rs);
   let p2 = ClampLoad(bi.base, BILINEAR_OFFSETS[2], rs); let p3 = ClampLoad(bi.base, BILINEAR_OFFSETS[3], rs);
@@ -864,71 +712,57 @@ struct AccOut { @location(0) history: vec4f, @location(1) excess: vec4f, @locati
   var p: Params; var d: Data;
   // InitPassData
   p.iPxHrPos = vec2i(in.pos.xy);
-  p.fHrUv = (vec2f(p.iPxHrPos) + 0.5) / vec2f(UpscaleSize());
-  p.fLrUvJittered = p.fHrUv + Jitter() / vec2f(RenderSize());
-  p.fLrUv_HwSampler = ClampUv(p.fLrUvJittered, RenderSize(), MaxRenderSize());
+  p.fHrUv = (vec2f(p.iPxHrPos) + 0.5) / fsr.upscaleSize;
+  p.fLrUvJittered = p.fHrUv + JitterUv();
   p.fMotionVector = ${native ? 'LoadDilatedMotionVector(p.iPxHrPos)' : 'GetMotionVector(p.fHrUv)'};
   p.f4KVelocity = Get4KVelocity(p.fMotionVector);
   p.fReprojectedHrUv = p.fHrUv + p.fMotionVector;
-  p.bIsExistingSample = IsUvInside(p.fReprojectedHrUv);
-  p.fFarthestDepthInMeters = SampleFarthestDepthMip1(ClampUv(p.fLrUvJittered, RenderSize() / 2, GetFarthestDepthMip1ResourceDimensions()));
-  p.bIsNewSample = !p.bIsExistingSample || FrameIndex() == 0.0;
-  let m = SampleDilatedReactiveMasks(p.fLrUv_HwSampler);
+  p.fFarthestDepthInMeters = SampleFarthestDepthMip1(p.fLrUvJittered);
+  p.bIsNewSample = !IsUvInside(p.fReprojectedHrUv) || fsr.frameIndex == 0.0;
+  let m = SampleDilatedReactiveMasks(p.fLrUvJittered);
   p.fReactiveMask = sat(m[REACTIVE]); p.fDisocclusion = sat(m[DISOCCLUSION]);
   p.fShadingChange = sat(m[SHADING_CHANGE]); p.fAccumulation = sat(m[ACCUMULATION]);
   p.fAccumulation *= f32(round(p.fAccumulation * 100.0) > 1.0);
   let E = Exposure();
 ${native ? `  // (the luma instability in this pass: m is the jittered mask sample its own pass takes at 1:1; its factor is
   // rounded to the r16float the scaled path stores)
-  let li = LumaInstability(p.fLrUv_HwSampler, p.fHrUv + PreviousFrameJitter() / vec2f(PreviousFrameRenderSize()) + p.fMotionVector, p.fMotionVector, m, E);
-  p.fLumaInstabilityFactor = roundToF16(li.instability.x);` : `  p.fLumaInstabilityFactor = SampleLumaInstability(ClampUv(p.fHrUv, RenderSize(), MaxRenderSize()));`}
-  d.fHistoryWeight = 1.0;
+  let li = LumaInstability(p.fLrUvJittered, p.fHrUv + PreviousJitterUv() + p.fMotionVector, p.fMotionVector, m, E);
+  p.fLumaInstabilityFactor = roundToF16(li.instability.x);` : `  p.fLumaInstabilityFactor = SampleLumaInstability(p.fHrUv);`}
   var xHist = vec3f(0.0);
-  if (p.bIsExistingSample && !p.bIsNewSample) {
+  if (!p.bIsNewSample) {
     // ReprojectHistoryColor
-    let h = HistorySample(p.fReprojectedHrUv, PreviousFrameUpscaleSize(), DeltaPreExposure() * E);
+    let h = HistorySample(p.fReprojectedHrUv, UpscaleSize(), view.preExp.z * E);
     d.fHistoryColor = RGBToYCoCg(h.rgb);
     d.fLock = h.w;
-    xHist = textureSampleLevel(r_excess_history, s_LinearClamp, p.fReprojectedHrUv, 0.0).rgb * DeltaPreExposure() * E;
+    xHist = textureSampleLevel(r_excess_history, s_LinearClamp, p.fReprojectedHrUv, 0.0).rgb * view.preExp.z * E;
   }
-  UpdateLockStatus(p, &d);
   // ComputeBaseAccumulationWeight
-  d.fHistoryWeight = min(p.fAccumulation, mix(p.fAccumulation, 0.15, sat(max(0.0, p.f4KVelocity * VelocityFactor()) / 0.5)));
+  d.fHistoryWeight = min(p.fAccumulation, mix(p.fAccumulation, 0.15, sat(max(0.0, p.f4KVelocity) / 0.5)));
   d.fHistoryWeight *= mix(1.0, 0.15, max(p.fReactiveMask, p.fShadingChange * 0.7));
   ComputeUpsampledColorAndWeight(p, &d);
   RectifyHistory(p, &d);
   Accumulate(&d);
   let color = max(d.fHistoryColor / E, vec3f(0.0));
-  // the light above the knee: a linear running mean with the resolve's own blend weight. Where this neighbourhood
-  // holds less (a light that has moved on), last frame's fades by a quarter a frame rather than at once: a light
-  // smaller than a pixel is missed by some jitter positions and must not blink out with them. Not on
-  // what moves or has just come into view: there the tail lamps of the car ahead stood on the road behind it as red bars.
+  // Use the resolve weight for the linear excess above the knee. This keeps bright lamps from leaving trails.
   let xh = min(xHist, max(2.0 * d.fExcessMax, 0.75 * (1.0 - p.fDisocclusion) * (1.0 - sat(p.f4KVelocity / 20.0)) * xHist));
   let xo = max(mix(xh, d.fExcess, d.fAlpha), vec3f(0.0)) / E;
-${native ? '' : `  // The upscaler scatters locks sparsely. Clear just the ones set.
-  if (d.fNewLock != 0.0) { StoreNewLocks(p.iPxHrPos, 0.0); }
-`}  var o: AccOut;
-  o.history = vec4f(finite3(color), d.fLock);
-  o.excess = vec4f(min(finite3(xo), vec3f(6.0e4)), 1.0);
-  // The motion of the resolved frame in the engine's convention, for the motion blur, the reflections and next frame's
-  // reprojections: each pixel's own surface's, from the render pixel the motion blur also reads its depth at (post.js MB_GATHER
-  // linZ). (Not the dilated vector the history follows: along an edge that gives the background next to a car the
-  // car's stillness with the background's depth, and the blur then leaves a sharp, stepped band of background beside
-  // the car, smeared with the car's colour where the neighbourhood's motion drags it over.)
-  o.vel = vec4f(-${native ? 'LoadInputMotionVector(p.iPxHrPos)' : 'LoadInputMotionVector(min(vec2i(vec2f(p.iPxHrPos) * vec2f(RenderSize()) / vec2f(UpscaleSize())), RenderSize() - 1))'}, 0.0, 0.0);
+  var o: AccOut;
+  o.history = vec4f(hdr3(color), d.fLock);
+  o.excess = vec4f(hdr3(xo), 1.0);
+  // Export undilated velocity from the same surface as MB_GATHER's depth. Dilated velocity at a car silhouette
+  // pairs the moving road with the car's speed, leaving a sharp band.
+  o.vel = vec4f(-${native ? 'LoadInputMotionVector(p.iPxHrPos)' : 'LoadInputMotionVector(min(vec2i(vec2f(p.iPxHrPos) * fsr.renderSize / fsr.upscaleSize), RenderSize() - 1))'}, 0.0, 0.0);
 ${native ? '  o.lumaHist = li.history;' : ''}
   return o;
 }
 
-// ---- pass 8: robust contrast-adaptive sharpening (ffx_fsr3upscaler_rcas.h, ffx_fsr1.h FsrRcasF, FSR_RCAS_DENOISE) ----
-// On the exposed history: a negative lobe on the 4 neighbours, as strong as it can be without any channel leaving the
-// neighbourhood's [0, 1] range, eased off where the centre looks like noise against the ring. The light above the
-// knee joins after (it shows as white whatever the sharpening does).
+// Pass 8 RCAS (ffx_fsr3upscaler_rcas.h, ffx_fsr1.h FsrRcasF, FSR_RCAS_DENOISE). Bound the four-neighbour
+// negative lobe by channel range, ease off on noise, then restore light above the knee.
 const FSR_RCAS_LIMIT = 0.25 - (1.0 / 16.0);
 fn ffxApproximateReciprocalMedium(v: f32) -> f32 { let b = bitcast<f32>(0x7ef19fffu - bitcast<u32>(v)); return b * (-b * v + 2.0); }
 fn FsrRcasLoadF(p: vec2i, fE: f32) -> vec3f {
   // (clamped at the frame's edge; a D3D load there reads zero; tonemapped into [0, 1) so RCAS limiters hold in HDR)
-  return Tonemap(max(textureLoad(r_rcas_input, clamp(p, vec2i(0), UpscaleSize() - 1), 0).rgb, vec3f(0.0)) * fE);
+  return Tonemap(textureLoad(r_rcas_input, clamp(p, vec2i(0), UpscaleSize() - 1), 0).rgb * fE);
 }
 fn min3(a: f32, b: f32, c: f32) -> f32 { return min(a, min(b, c)); }
 fn max3(a: f32, b: f32, c: f32) -> f32 { return max(a, max(b, c)); }
@@ -980,21 +814,19 @@ function nativeKernel(u, jx, jy) {
     const y = (Math.floor(i / 3) - 1) * (jy < 0 ? -1 : 1) - jy;
     const r2 = x * x + y * y, t = Math.min(4, r2);
     const a = 0.4 * t - 1, b = 0.25 * t - 1;
-    u[16 + i * 2] = (25 / 16 * a * a - 9 / 16) * b * b;
-    u[17 + i * 2] = Math.exp(-2.3 * r2);
+    u[12 + i * 2] = (25 / 16 * a * a - 9 / 16) * b * b;
+    u[13 + i * 2] = Math.exp(-2.3 * r2);
   }
 }
 
 class Fsr3 {
   async init() {
     const code = fsrShader(false), nativeCode = fsrShader(true);
-    this.code = code;
-    this.nativeCode = nativeCode;
     this.excessFormat = gpu.features.has('rg11b10ufloat-renderable') ? 'rg11b10ufloat' : 'rgba16float';
     const fp = (label, entry, targets) => fullscreenPipeline(label, code, targets.map((format) => ({ format })), entry);
     const module = shader('fsr3', FULLSCREEN_VS + '\n' + code);
-    [this.pPrepare, this.pScPyr, this.pShading, this.pReact, this.pInstab, this.pUpscale, this.pRcas, this.pNative, this.pReactNative] = await Promise.all([
-      fp('fsr3-prepare-inputs', 'fs_prepare_inputs', [MV_FORMAT, 'r32float', 'r16float', 'r16float']),
+    [this.pPrepare, this.pScPyr, this.pShading, this.pReact, this.pInstab, this.pUpscale, this.pRcas, this.pNative] = await Promise.all([
+      fp('fsr3-prepare-inputs', 'fs_prepare_inputs', [MV_FORMAT, 'r32float', 'r16float']),
       computePipeline({ label: 'fsr3-shading-change-pyramid', layout: 'auto', compute: { module, entryPoint: 'cs_shading_change_pyramid' } }),
       fp('fsr3-shading-change', 'fs_shading_change', ['r8unorm', 'r16float']),
       fp('fsr3-prepare-reactivity', 'fs_prepare_reactivity', ['rgba8unorm', 'r8unorm']),
@@ -1002,41 +834,47 @@ class Fsr3 {
       fp('fsr3-accumulate', 'fs_accumulate', ['rgba16float', this.excessFormat, MV_FORMAT]),
       fp('fsr3-rcas', 'fs_rcas', ['rgba16float']),
       fullscreenPipeline('fsr3-native', nativeCode, ['rgba16float', this.excessFormat, MV_FORMAT, 'rgba16float'].map(format => ({ format })), 'fs_accumulate'),
-      fullscreenPipeline('fsr3-react-native', nativeCode, [{ format: 'rgba8unorm' }, { format: 'r8unorm' }], 'fs_prepare_reactivity'),
     ]);
-    this.u = new Float32Array(36);
+    this.u = new Float32Array(32);
     this.ubo = uniformBuffer('fsr3-u', this.u.byteLength);
     this.frameIndex = 0;
     this.sharpness = 0.35;          // FfxFsr3UpscalerDispatchDescription.sharpness, 0..1 (crisp without amplifying subtle GI/SSR grain)
     this.textures = [];
   }
 
-  // rw, rh: render size; dw, dh: display size. io: { viewUbo, color, velocity, depth, masks, expoBuf, out: [2 views],
-  // vel: [2 views] } (the resolved frame and its motion, ping-ponged by the caller's frame parity)
+  // Each half of the pair can have its own render size. The next
+  // frame still needs the last one at its original sample positions.
+  _signals(i) {
+    const make = (name, format) => texture('fsr3-' + name + i, format, this.rw, this.rh);
+    const maps = [make('luma', 'r16float'), make('accumulation', 'r8unorm'), make('luma-history', 'rgba16float')];
+    const [luma, accum, history] = maps.map(t => t.createView());
+    this.textures.push(...maps);
+    return { i, width: this.rw, height: this.rh, maps, luma, accum, history };
+  }
+
+  // rw, rh give the render size, dw, dh the display size. Write the resolved frame and its undilated motion.
   resize(rw, rh, dw, dh, io) {
     const d = gpu.device;
-    // On an internal scale change the history is invalid, but its
-    // output-sized allocations are still right. FrameIndex 0 overwrites
-    // every history pixel without reprojecting the previous image.
     const keep = this.dw === dw && this.dh === dh && this.outputTextures;
-    for (const t of this.textures) if (!keep || !keep.includes(t)) t.destroy();
-    this.textures = [];
+    if (!keep) { this.frameIndex = 0; this.last = null; }
+    const held = this.last?.maps || [];
+    for (const t of this.textures) if ((!keep || !keep.includes(t)) && !held.includes(t)) t.destroy();
+    this.textures = [...held];
     const mk = (label, format, w, h, opts) => { const t = texture(label, format, w, h, opts); this.textures.push(t); return t; };
     const view = (t) => t.createView();
     this.rw = rw; this.rh = rh; this.dw = dw; this.dh = dh;
     const hw = Math.max(1, Math.floor(rw / 2)), hh = Math.max(1, Math.floor(rh / 2));
     const dmv = view(mk('fsr3-dilated-mv', MV_FORMAT, rw, rh));
     const ddepth = view(mk('fsr3-dilated-depth', 'r32float', rw, rh));
-    const far = view(mk('fsr3-farthest-depth', 'r16float', rw, rh));
-    const luma = [0, 1].map((i) => view(mk('fsr3-luma' + i, 'r16float', rw, rh)));
+    this.signals = [0, 1].map(i => i === this.last?.i ? this.last : this._signals(i));
     const farMip1 = view(mk('fsr3-farthest-depth-mip1', 'r16float', hw, hh));
     const spd = mk('fsr3-spd-mips', 'rgba16float', hw, hh, { mips: 3, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING });
     const spdView = spd.createView();
     const spdMip = [0, 1, 2].map((m) => spd.createView({ baseMipLevel: m, mipLevelCount: 1 }));
     const shading = view(mk('fsr3-shading-change', 'r8unorm', hw, hh));
-    const rmasks = view(mk('fsr3-dilated-reactive-masks', 'rgba8unorm', rw, rh));
-    const accum = [0, 1].map((i) => view(mk('fsr3-accumulation' + i, 'r8unorm', rw, rh)));
-    const lumaHist = [0, 1].map((i) => view(mk('fsr3-luma-history' + i, 'rgba16float', rw, rh)));
+    // The last consumer of the normal buffer finished before post.
+    // Its four bytes per pixel now hold the dilated masks.
+    const rmasks = io.normals || view(mk('fsr3-dilated-reactive-masks', 'rgba8unorm', rw, rh));
     // Native accumulation consumes both signals in registers.
     const native = rw === dw && rh === dh;
     const instab = native ? null : view(mk('fsr3-luma-instability', 'r16float', rw, rh));
@@ -1051,43 +889,35 @@ class Fsr3 {
       this.outputTextures = this.textures.slice(start);
     }
     this.recon = d.createBuffer({ label: 'fsr3-reconstructed-prev-depth', size: Math.max(16, rw * rh * 4), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-    this.newLocks = native ? null : d.createBuffer({ label: 'fsr3-new-locks', size: Math.max(16, dw * dh * 4), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     this.textures.push(this.recon);
-    if (this.newLocks) this.textures.push(this.newLocks);
-    this.v = { dmv, ddepth, far, luma, farMip1, spdView, spdMip, shading, rmasks, accum, lumaHist, instab, hist, excess };
+    this.v = { dmv, ddepth, farMip1, spdView, spdMip, shading, rmasks, instab, hist, excess };
     this.io = io;
-    this.frameIndex = 0;
-    this._bind();
+    this.pAccum = native ? this.pNative : this.pUpscale;
+    this.groups = this.last ? [] : [0, 1].map(i => this._bind(i));
   }
 
   destroy() {
     for (const t of this.textures) t.destroy();
     this.textures = [];
-    this.outputTextures = null;
-    this.recon = null; this.newLocks = null;
+    this.outputTextures = this.last = this.signals = null;
+    this.recon = null;
     this.v = null; this.groups = null; this.io = null;
     this.rw = 0; this.rh = 0; this.dw = 0; this.dh = 0;
   }
 
-  _bind() {
-    const v = this.v, io = this.io;
-    if (!v || !io) return;
-    const native = this.rw === this.dw && this.rh === this.dh;
-    this.pAccum = native ? this.pNative : this.pUpscale;
-    this.pReactivity = native ? this.pReactNative : this.pReact;
-    const lin = sampler('linear'), pt = sampler('nearest');
-    // resources by binding (FSR_WGSL), for frame parity i (current = i, previous = 1 - i)
-    const res = (i) => [io.viewUbo, this.ubo, io.expoBuf, lin, io.color, io.velocity, io.depth, io.masks, null, { buffer: this.recon },
-      v.dmv, v.ddepth, v.far, v.luma[i], v.luma[1 - i], v.farMip1, v.spdView, v.spdMip[0], v.spdMip[1], v.spdMip[2],
-      v.shading, v.accum[1 - i], v.rmasks, v.lumaHist[1 - i], v.instab, { buffer: this.newLocks }, v.hist[1 - i], v.excess[1 - i],
-      v.hist[i], v.excess[i], { buffer: this.recon }, pt];
-    const g = (p, entry, i) => entryBindGroup(p, p === this.pNative || p === this.pReactNative ? this.nativeCode : this.code, entry, res(i), entry);
-    this.groups = [0, 1].map((i) => ({
-      prepare: g(this.pPrepare, 'fs_prepare_inputs', i),
-      scPyr: g(this.pScPyr, 'cs_shading_change_pyramid', i), shading: g(this.pShading, 'fs_shading_change', i),
-      react: g(this.pReactivity, 'fs_prepare_reactivity', i), instab: native ? null : g(this.pInstab, 'fs_luma_instability', i),
-      accum: g(this.pAccum, 'fs_accumulate', i), rcas: g(this.pRcas, 'fs_rcas', i),
-    }));
+  _bind(i) {
+    const v = this.v, io = this.io, prev = this.signals[1 - i];
+    const res = [io.viewUbo, this.ubo, io.expoBuf, sampler('linear'), io.color, io.velocity, io.depth, io.masks, null, this.recon,
+      v.dmv, v.ddepth, null, this.signals[i].luma, prev.luma, v.farMip1, v.spdView, ...v.spdMip,
+      v.shading, prev.accum, v.rmasks, prev.history, v.instab, this.recon, v.hist[1 - i], v.excess[1 - i],
+      v.hist[i], v.excess[i], this.recon, sampler('nearest')];
+    const g = (p, entry) => entryBindGroup(p, res, entry);
+    return {
+      prepare: g(this.pPrepare, 'fs_prepare_inputs'),
+      scPyr: g(this.pScPyr, 'cs_shading_change_pyramid'), shading: g(this.pShading, 'fs_shading_change'),
+      react: g(this.pReact, 'fs_prepare_reactivity'), instab: v.instab && g(this.pInstab, 'fs_luma_instability'),
+      accum: g(this.pAccum, 'fs_accumulate'), rcas: g(this.pRcas, 'fs_rcas'),
+    };
   }
 
   // Per-frame constants (fsr3upscalerDispatch). near: the camera's near plane (inverted infinite depth: view depth =
@@ -1098,11 +928,10 @@ class Fsr3 {
     u[0] = this.rw; u[1] = this.rh; u[2] = this.dw; u[3] = this.dh;
     // setupDeviceDepthToViewSpaceDepthParams, inverted + infinite: d = -1, c = 0 + FLT_EPSILON, e = near
     u[4] = -1.1920929e-7; u[5] = near;
-    u[6] = 0; u[7] = 0;
+    u[6] = this.last?.width || this.rw; u[7] = this.last?.height || this.rh;
     u[8] = this.frameIndex; u[9] = phases;
     // FsrRcasCon: sharpness 0..1 is remapped to stops of reduction (-2 s + 2), then to a linear scale
     u[10] = 2 ** -(-2 * this.sharpness + 2);
-    u[11] = 1; u[12] = 1; u[13] = 1 / 3; u[14] = -1 / 3; u[15] = 1;   // reactiveness, shading change, accumulation, velocity
     if (this.pAccum === this.pNative) nativeKernel(u, jx * 0.5 * this.rw, -jy * 0.5 * this.rh);
     gpu.device.queue.writeBuffer(this.ubo, 0, u);
     this.frameIndex++;
@@ -1110,23 +939,36 @@ class Fsr3 {
 
   // Encodes the upscaler; i: the frame parity (which of the ping-ponged targets is this frame's).
   run(enc, i) {
-    const G = this.groups[i], v = this.v, io = this.io;
-    enc.clearBuffer(this.recon);          // reconstructed previous depth: 0 (inverted depth), every frame
-    drawFullscreen(enc, this.pPrepare, [v.dmv, v.ddepth, v.far, v.luma[i]], [G.prepare], 'fsr3-prepare-inputs', [0, 0, 0, 0]);
-    {
+    const dst = this.signals[i];
+    if (dst.width !== this.rw || dst.height !== this.rh) {
+      // Last frame consumed the old grid. Replace it only when it
+      // becomes the write target, without allocating a third set.
+      for (const t of dst.maps) t.destroy();
+      this.textures = this.textures.filter(t => !dst.maps.includes(t));
+      this.signals[i] = this._signals(i);
+      this.groups.length = 0;
+    }
+    const G = this.groups[i] ??= this._bind(i);
+    const v = this.v, io = this.io;
+    this.last = this.signals[i];
+    const { luma, accum, history } = this.last;
+    const reuse = this.u[8] > 0;
+    if (reuse) enc.clearBuffer(this.recon);
+    drawFullscreen(enc, this.pPrepare, [v.dmv, v.ddepth, luma], [G.prepare], 'fsr3-prepare-inputs', [0, 0, 0, 0]);
+    if (reuse) {
       const c = enc.beginComputePass({ label: 'fsr3-shading-change-pyramid' });
       c.setPipeline(this.pScPyr); c.setBindGroup(0, G.scPyr);
       c.dispatchWorkgroups(Math.ceil(Math.floor(this.rw / 2) / 16), Math.ceil(Math.floor(this.rh / 2) / 16));
       c.end();
+      drawFullscreen(enc, this.pShading, [v.shading, v.farMip1], [G.shading], 'fsr3-shading-change', [0, 0, 0, 0]);
     }
-    drawFullscreen(enc, this.pShading, [v.shading, v.farMip1], [G.shading], 'fsr3-shading-change', [0, 0, 0, 0]);
-    drawFullscreen(enc, this.pReactivity, [v.rmasks, v.accum[i]], [G.react], 'fsr3-prepare-reactivity', [0, 0, 0, 0]);
+    drawFullscreen(enc, this.pReact, [v.rmasks, accum], [G.react], 'fsr3-prepare-reactivity', [0, 0, 0, 0]);
     if (this.pAccum === this.pNative) {
       // native 1:1: the accumulate pass writes the luma history itself (fused fs_luma_instability)
-      drawFullscreen(enc, this.pAccum, [v.hist[i], v.excess[i], io.vel[i], v.lumaHist[i]], [G.accum], 'fsr3-accumulate', [0, 0, 0, 0]);
+      drawFullscreen(enc, this.pAccum, [v.hist[i], v.excess[i], io.vel, history], [G.accum], 'fsr3-accumulate', [0, 0, 0, 0]);
     } else {
-      drawFullscreen(enc, this.pInstab, [v.lumaHist[i], v.instab], [G.instab], 'fsr3-luma-instability', [0, 0, 0, 0]);
-      drawFullscreen(enc, this.pAccum, [v.hist[i], v.excess[i], io.vel[i]], [G.accum], 'fsr3-accumulate', [0, 0, 0, 0]);
+      drawFullscreen(enc, this.pInstab, [history, v.instab], [G.instab], 'fsr3-luma-instability', [0, 0, 0, 0]);
+      drawFullscreen(enc, this.pAccum, [v.hist[i], v.excess[i], io.vel], [G.accum], 'fsr3-accumulate', [0, 0, 0, 0]);
     }
     drawFullscreen(enc, this.pRcas, [io.out], [G.rcas], 'fsr3-rcas', [0, 0, 0, 1]);
   }

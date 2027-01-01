@@ -5,12 +5,14 @@
 // from the road (render/carshade.js), the cabin and wiper read off its glass, and whatever the generator says of the car.
 // The driver's figure (world/people/figure.js) becomes an asset too, which world/people/assets.js loads.
 //
-//   node tools/bake.mjs [--check]
+//   node tools/bake.mjs [--check | --compact]
+// --compact is for release builds. The optional Python encoder uses the same raw DEFLATE format.
 //
 // Only models whose sources have changed are baked: tools/bake/stamps.json holds a hash of each one's sources (the generator or
 // the scan, and every module that it and this tool import) and one of its asset. --check bakes nothing and exits 1 if one is
 // stale. npm run build and npm run check do both.
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
@@ -18,11 +20,8 @@ import { deflateRawSync } from 'node:zlib';
 import { readLevel, readMesh } from '../src/core/mesh.js';
 import { packCarBlas } from '../src/render/bvh.js';
 import { fitCabin } from './bake/cabin.mjs';
-import { bakeDriver } from './bake/driver.mjs';
 import { BODY } from './bake/driverbody.mjs';
-import { buildCarLods, packLevel } from './bake/lods.mjs';
-import { writeLevel, writeMesh, writeSlid } from './bake/meshcode.mjs';
-import { readScanned } from './bake/scanned.mjs';
+import { writeLevel, writeMesh } from './bake/meshcode.mjs';
 import { bakeCarShade } from './bake/shade.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -34,9 +33,11 @@ const CARS = {
   ferrari_sf26: ['src/world/cars/ferrari_sf26.js', 'CAR_FERRARI_SF26'],
   ferrari_499p: ['src/world/cars/ferrari_499p.js', 'CAR_FERRARI_499P'],
   ferrari_296gt3: ['src/world/cars/ferrari_296gt3.js', 'CAR_FERRARI_296GT3'],
-  redbull_rb17: [CODED, 'RB17_META', 'src/world/cars/rb17.js', 'buildRB17Car'],
+  redbull_rb17: [CODED, 'RB17_META', 'src/world/cars/rb17.js', 'buildRB17Car', 'src/world/cars/rb17/panelNets.json.br'],
   alpenglow_arete_gt3: [CODED, 'ARETE_META', 'src/world/cars/arete.js', 'buildAreteCar'],
 };
+// Keep the dependency-free freshness check available before npm ci.
+const DRIVER = 'tools/bake/driver.mjs', LODS = 'tools/bake/lods.mjs', SCAN = 'tools/bake/scanned.mjs';
 const MODELS = [...Object.keys(CARS), 'driver'];
 const assetOf = (id) => `src/assets/${id}.bin`, scanOf = (id) => `tools/cars/${id}.bin`;
 const load = async (name, what) => (await import(pathToFileURL(file(name))))[what];
@@ -51,11 +52,14 @@ function closure(name, found = new Set()) {
   for (const [, spec] of fs.readFileSync(file(name), 'utf8').matchAll(/^import [^\n]* from '(\.[^']+)';$/gm)) closure(path.posix.join(path.posix.dirname(name), spec), found);
   return found;
 }
+const simplifier = JSON.parse(fs.readFileSync(file('package-lock.json'), 'utf8')).packages['node_modules/meshoptimizer'].version;
 const stampOf = (id) => {
-  const [definition, , generator] = CARS[id] ?? [], sources = closure(TOOL);
-  for (const name of [definition, generator]) if (name) closure(name, sources);
-  sources.add(definition ? generator ?? scanOf(id) : BODY);
-  return { sources: hash([...sources].sort().map(read)), asset: fs.existsSync(file(assetOf(id))) ? hash([read(assetOf(id))]) : null };
+  const [definition, , generator, , data] = CARS[id] ?? [], sources = closure(TOOL);
+  const modules = definition ? [definition, generator ?? SCAN, LODS] : [DRIVER];
+  for (const name of modules) closure(name, sources);
+  if (data) sources.add(data);
+  if (!generator) sources.add(definition ? scanOf(id) : BODY);
+  return { sources: hash([simplifier, ...[...sources].sort().map(read)]), asset: fs.existsSync(file(assetOf(id))) ? hash([read(assetOf(id))]) : null };
 };
 function staleModels() {
   const stamps = fs.existsSync(file(STAMPS)) ? JSON.parse(fs.readFileSync(file(STAMPS), 'utf8')) : {};
@@ -80,12 +84,13 @@ const length = (n) => Buffer.from(Uint32Array.of(n).buffer);
 
 async function bakeCar(id) {
   const [definition, name, generator, build] = CARS[id], car = await load(definition, name);
-  const { model, pictures } = generator ? { model: (await load(generator, build))(), pictures: [] } : readScanned(car, read(scanOf(id)));
-  // (the levels come before the numbers of the cabin's own parts, which would hold their edges)
-  const lods = { body: buildCarLods(model.body), wheel: buildCarLods(model.wheel, 6500, 2400), wheelRear: model.wheelRear && buildCarLods(model.wheelRear, 6500, 2400) };
-  const pack = model.body.indices.length > 1500000 && packLevel(model.body);
+  const buildCarLods = await load(LODS, 'buildCarLods');
+  const { model, pictures } = generator ? { model: (await load(generator, build))(), pictures: [] }
+    : (await load(SCAN, 'readScanned'))(car, read(scanOf(id)));
+  // The wiper, belts and pedals need independent boundaries on every level.
   const { cabin, parts } = fitCabin(model);
   model.body.parts = parts;
+  const lods = { body: buildCarLods(model.body), wheel: buildCarLods(model.wheel, true), wheelRear: model.wheelRear && buildCarLods(model.wheelRear, true) };
 
   const streams = [], meshes = {}, put = ({ head, streams: own }) => { streams.push(...own); return head; };
   const readBack = (reader, { head, streams: own }) => { const all = new Uint8Array(Buffer.concat(own)); let at = 0; return reader(head, (n) => all.subarray(at, at += n)); };
@@ -99,7 +104,6 @@ async function bakeCar(id) {
     if (name === 'body') {
       const full = readBack(readMesh, written);
       seen = levels[0] ? { ...full, indices: readBack(readLevel, levels[0]) } : full;
-      if (pack) levels.push(writeSlid(pack.indices, written.id, pack.to));
     }
     head.levels = levels.map((l) => l && put(l));
   }
@@ -122,11 +126,15 @@ async function main(args) {
     return;
   }
   for (const id of stale) {
-    const bytes = CARS[id] ? await bakeCar(id) : packed(...Object.values(bakeDriver()));
+    const bakeDriver = CARS[id] ? null : await load(DRIVER, 'bakeDriver');
+    const bytes = bakeDriver ? packed(...Object.values(bakeDriver())) : await bakeCar(id);
     fs.writeFileSync(file(assetOf(id)), bytes);
     console.log(`${assetOf(id)}: ${bytes.length} bytes`);
   }
-  if (stale.length) fs.writeFileSync(file(STAMPS), JSON.stringify(Object.fromEntries(MODELS.map((id) => [id, stampOf(id)])), null, 2) + '\n');
+  const compact = args.includes('--compact');
+  if (compact) execFileSync(process.env.PYTHON || 'python3', [file('tools/reconstruction/deflate.py'), '--models',
+    ...MODELS.map(id => file(assetOf(id)))], { stdio: 'inherit' });
+  if (stale.length || compact) fs.writeFileSync(file(STAMPS), JSON.stringify(Object.fromEntries(MODELS.map((id) => [id, stampOf(id)])), null, 2) + '\n');
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main(process.argv.slice(2));
 

@@ -25,7 +25,7 @@ function nurburgring(combined) {
     // Three gameplay sectors and deployment zones. The real timing
     // system on the 24h course has additional intermediate loops.
     sectors: combined ? [8393.1,16938.1] : [6793.8,13994.6],
-    formationDistance: combined ? 470 : 250,
+    formationDistance: combined ? 470 : 250, flyingDistance: combined ? 1064 : 1230,
     straightModeZones: combined
       ? [{ start: 22202, end: 23867 }, { start: 25240, end: 380 }]
       : [{ start: 17942, end: 19607 }],

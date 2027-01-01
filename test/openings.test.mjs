@@ -86,14 +86,14 @@ test('a car running along the opening beyond the next barrier\'s line passes beh
 
 // The surveyed verges no longer contain an accidental vertical step.
 // Exercise that collision case on a copy with a real triangulated bank
-// 80 cm high. Retain the actual barrier segments and the tyre solver.
-function bankCar(k,edge) {
+// Retain the actual barrier segments and the tyre solver.
+function bankCar(k, edge, height = 0.8, width = 0.16) {
   const t=Object.create(track);
   const road=t.surveyRoad=Object.create(track.surveyRoad);
   const f=t.frame(k*t.ds), xyz=[], faces=[];
   for (const s of [-10,40]) {
-    for (const d of [0,edge-.08,edge+.08,edge+8]) {
-      xyz.push(f.x+s*f.tx+d*f.lx, f.y+(d>edge ? .8 : 0), f.z+s*f.tz+d*f.lz);
+    for (const d of [0, edge-width/2, edge+width/2, edge+8]) {
+      xyz.push(f.x+s*f.tx+d*f.lx, f.y+(d>edge ? height : 0), f.z+s*f.tz+d*f.lz);
     }
   }
   for (let i=0;i<3;i++) faces.push(i,i+4,i+5,i,i+5,i+1);
@@ -102,7 +102,7 @@ function bankCar(k,edge) {
   road.material=new Uint8Array(faces.length/3).fill(4);
   road.indexFaces();
   const y=d=>t.toWorld(k*t.ds,d)[1];
-  assert.ok(y(edge+.3)-y(edge-.3)>.75);
+  assert.ok(Math.abs(y(edge + width) - y(edge - width) - height) < .001);
   return new Car(t, race.player.p, 0, []);
 }
 
@@ -120,6 +120,24 @@ test('a bank beyond an opening stops the car without launching it', () => {
   }
   assert.ok(hits > 0, 'it met the bank');
   assert.ok(vy < 3, `not launched (vertical speed up to ${vy.toFixed(1)} m/s)`);
+});
+
+test('short, abrupt banks stop the chassis while kerbs and gradual climbs remain driveable', () => {
+  const k = 485, edge = W[k] + 3, step = 1 / 360;
+  for (const [height, width, speed, steep] of [[.3, .16, 10, true], [.28, .16, 40, true], [.3, 1.2, 10, false], [.09, .3, 10, false]]) {
+    const car = bankCar(k, edge, height, width);
+    car.reset(k * track.ds, edge - 5, speed, OUT);
+    car.aiActive = false;
+    let rise = 0, reach = 0, y = car.pos[1];
+    for (let t = 0; t < 7 / speed; t += step) {
+      car.step(step);
+      car.collideWalls(step);
+      reach = Math.max(reach, car.d);
+      rise = Math.max(rise, car.pos[1] - y);
+    }
+    assert.equal(reach < edge, steep, 'height ' + height + ' over ' + width);
+    if (steep) assert.ok(rise < 0.05, 'no launch at ' + speed);
+  }
 });
 
 test('a car brushing along a bank scrapes it like a wall: no head-on stop, no spin', () => {

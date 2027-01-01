@@ -1,33 +1,36 @@
 // Shared WGSL and layouts for every scene pipeline.
 //
 // Units are photometric: sunlight in lux, radiance in nits (cd/m^2); exposure is applied at tonemap.
-// G-buffer:  RT0 rgba8unorm-srgb  albedo.rgb
-//            RT1 rgba16float      octahedral normal.xy, roughness, metallic
-//            RT2 rgba8unorm       shading model/255, model parameter, ambient occlusion, emissive code
+// G-buffer:  RT0 rgba8unorm-srgb  albedo.rgb, metallic (7 bits)
+//            RT1 rgba8unorm       octahedral normal (12 bits per axis in xyw), roughness z
+//            RT2 rgba8unorm       tag, model parameter, sky visibility, cavity (emission on tag bit 6)
 //            RT3 rg16float        screen-space velocity (uv units, current - previous)
 //            depth32float, reversed Z with an infinite far plane (clear 0, compare greater)
-import { gpu, unscoped, sampler, dataTexture, vertexBuffer, indexBuffer } from '../gpu/device.js';
+import { layoutGroup, renderPipeline, gpu, unscoped, sampler, dataTexture, halfArray, vertexBuffer, indexBuffer, bindLayout } from '../gpu/device.js';
+import { BRDF_SIZE, BN_N, integrateGGX } from './reflectance.js';
 import { SURFACES } from './materials.js';
 
-const GBUFFER_FORMATS = ['rgba8unorm-srgb', 'rgba16float', 'rgba8unorm', 'rg16float'];
+const GBUFFER_FORMATS = ['rgba8unorm-srgb', 'rgba8unorm', 'rgba8unorm', 'rg16float'];
 const DEPTH_FORMAT = 'depth32float';
 const HDR_FORMAT = 'rgba16float';
-const SHADOW_FORMAT = 'depth32float';
+// A tight solar depth range needs depth clamping for distant casters.
+const sunDepth = () => gpu.features.has('depth-clip-control') ? 'depth16unorm' : DEPTH_FORMAT;
 
 // GRASS shades as foliage but takes little screen-space occlusion. ROAD: asphalt, a two-scale surface (param = the
 // share of it that is the tyre-polished tops of the stones, a second, smoother specular lobe over the rough binder).
 // LIT ground: its param is the share of the sun its own relief keeps from it, times this (above: bark, lighting.js)
 const RELIEF_SHADE = 0.44;
-const MODEL = { LIT: 0, FOLIAGE: 1, CLEARCOAT: 2, GRASS: 3, ROAD: 4, SOFFIT: 5, REFLECTOR: 6 };
+const MODEL = { LIT: 0, FOLIAGE: 1, CLEARCOAT: 2, GRASS: 3, ROAD: 4, SOFFIT: 5, REFLECTOR: 6, FLOOR: 7 };
 
 // View uniform: mat4s then vec4s only, so the JS side writes plain float offsets.
-const VIEW_FLOATS = 132;
+const VIEW_FLOATS = 152;
 // The rain occlusion map (renderer.js): the venue's top surfaces seen from straight above, as depth below RAIN_TOP over RAIN_RANGE (m).
 const RAIN_TOP = 1500, RAIN_RANGE = 2000;
 const V = {
   viewProj: 0, viewProjNJ: 16, prevViewProjNJ: 32,
   camPos: 48, camRight: 52, camUp: 56, camFwd: 60, size: 64, jitter: 68,
   sunDir: 72, sunColor: 76, fog: 80, wind: 84, misc: 88, misc2: 92, prevDt: 96, pad: 100, outSize: 104, tracks: 108, rain: 112, preExp: 116, venue: 120, follow: 124, shift: 128,
+  eyeLo: 132, prevEye: 136, prevEyeLo: 140, signals: 144,
 };
 
 const WGSL_VIEW = /* wgsl */`
@@ -44,15 +47,13 @@ struct View {
   sunDir: vec4f,            // unit vector toward the sun, w = sun visibility at camera (0..1)
   sunColor: vec4f,          // direct illuminance at the ground (lux, rgb), w = exposure
   fog: vec4f,               // x = fog density scale, y = height falloff, z = base height, w = sine of the sun's elevation
-  wind: vec4f,              // xy = direction (xz plane), z = strength, w = gust phase
+  wind: vec4f,              // xy = direction (xz plane), z = strength, w = integral of strength over time
   misc: vec4f,              // x = tan(fovX/2), y = tan(fovY/2), z = rain falling (0..1), w = water on the track (0 dry .. 1 soaked)
-  misc2: vec4f,             // x = texture gradient scale (< 1 sharpens mips when upscaling), y = pixels per traced reflection (1 or 2; 0: none, ssr.js), z = 1 on a cut (a step of the render scale is none), w = render scale
+  misc2: vec4f,             // x = texture gradient scale (< 1 sharpens mips when upscaling), y = pixels per traced reflection (1 or 2; 0: none, ssr.js), z = 1 on a world reset, -1 on a local cut, 0 otherwise, w = render scale
   prevDt: vec4f,            // x = the previous frame's dt: motion vectors kept from it scale by camFwd.w / prevDt.x;
-                            // y = the flag the marshal posts' light panels show (0 green, 1 yellow); z = lightning:
+                            // y unused, z = lightning:
                             // the illuminance its lit cloud puts on the ground (lux), w = its bearing (rad, +x to +z)
-  pad: vec4f,               // x = shutter, y = 1 when the light (sunDir, sunColor) is the moon's, w = 1 in a shadow cascade
-                            // that leaves tree crowns to the next one (shadows.js), z = 1 in a mirror's
-                            // view (mirrors.js: no screen-space passes, froxels or traced clouds of its own)
+  pad: vec4f,               // x shutter, y moonlight flag, z mirror flag, w terrain morph mask
   outSize: vec4f,           // display (post) resolution: w, h, 1/w, 1/h; the scene renders at size and TAA upsamples
   tracks: vec4f,            // wheel-track map (tracks.js): xy = world xz of its corner, z = 1 / span (m), w = 1 when it holds anything
   rain: vec4f,              // rain occlusion map: xy = world xz of its corner, z = 1 / size (m), w = 1 when rendered
@@ -60,6 +61,27 @@ struct View {
   venue: vec4f,             // x = the LED boards' luminance at full white (nits; 0 when switched off: printed panels), y = rainfall (mm/h), z = max traced roughness, w = motion shutter (60 Hz frames)
   follow: vec4f,            // xyz = unit direction from the chase camera to the car, w = distance (zero for other views)
   shift: vec4f,             // xy = an off-axis view's frustum shift in NDC (mirrors.js), which jitter.xy also holds; zero elsewhere
+  eyeLo: vec4f,             // rounding remainder of the camera translation
+  prevEye: vec4f, prevEyeLo: vec4f,
+  signals: array<vec4u, 2>,  // two bits per light panel in construction order
+}
+// Keep close objects in metres from the eye through both projections.
+// Only the reversed infinite perspective views have constant clip Z.
+fn localPoint(x: vec4f, y: vec4f, z: vec4f, p: vec3f, eye: vec3f, lo: vec3f) -> vec3f {
+  let t = (vec3f(x.w, y.w, z.w) - eye) - lo;
+  return t + vec3f(dot(x.xyz, p), dot(y.xyz, p), dot(z.xyz, p));
+}
+fn projectLocal(vp: mat4x4f, p: vec3f) -> vec4f {
+  let clip = vp * vec4f(p, 0.0);
+  return vec4f(clip.xy, vp[3].z, clip.w);
+}
+// Shared downwind coordinates and gust fronts (55 m and 140 m long).
+// lag is zero for the current vertex or one frame for a motion vector.
+fn windAxes(p: vec2f, w: vec4f, lag: f32) -> vec2f {
+  return vec2f(dot(p, w.xy) - 5.0 * (w.w - lag * w.z), dot(p, vec2f(-w.y, w.x)));
+}
+fn windFront(q: vec2f) -> f32 {
+  return 0.6 * sin(q.x * 0.045 + 0.8 * sin(q.y * 0.013)) + 0.4 * sin(q.x * 0.11 + q.y * 0.03 + 1.3);
 }
 // A chase camera sits inside its own car's wake, where the car would be all but hidden. The spray is thinned along the line
 // of sight to the car's body only: the tyres' trails, the white road behind it and all that is ahead keep all their water.
@@ -73,21 +95,35 @@ fn chaseWater(rel: vec3f, follow: vec4f) -> f32 {
 
 const WGSL_COMMON = /* wgsl */`
 const PI = 3.14159265358979;
-// Clear-coated paint (G-buffer material: model r, coat g) reflects through its coat, traced at COAT_ROUGH.
+// Clear-coated paint (G-buffer material: tag r, coat g) reflects through its coat, traced at COAT_ROUGH.
 const COAT_ROUGH = 0.045;
-fn coatedMat(m: vec4f) -> bool { return i32(m.r * 255.0 + 0.5) == ${MODEL.CLEARCOAT} && m.g > 0.3; }
+// One material byte. The upper bits still mark an emitter (6) or
+// carry impostor depth (7). The low six codes distinguish world models
+// 0..7, lit and coated metal classes 8..23, and the two shading models
+// for each of the 20 cars at 24..63. RT0 retains full metal precision.
+const CAR_TAG = 24;
+fn surfaceCar(m: vec4f) -> i32 {
+  let tag = i32(m.r * 255.0 + 0.5);
+  let id = ((tag & 63) - CAR_TAG) >> 1u;
+  return select(id, -1, tag >= 128 || id < 0);
+}
+fn surfaceModel(m: vec4f) -> i32 {
+  let tag = i32(m.r * 255.0 + 0.5);
+  let key = tag & 63;
+  let world = select(key, select(${MODEL.LIT}, ${MODEL.CLEARCOAT}, key >= 16), key >= 8);
+  let vehicle = select(${MODEL.LIT}, ${MODEL.CLEARCOAT}, (key & 1) != 0);
+  return select(select(world, vehicle, key >= CAR_TAG), ${MODEL.FOLIAGE}, tag >= 128);
+}
+fn metalness(a: f32) -> f32 { return select(a * (255.0 / 127.0), 0.0, a > 0.5); }
+fn coatedMat(m: vec4f) -> bool { return surfaceModel(m) == ${MODEL.CLEARCOAT} && m.g > 0.3; }
 // NaN / infinity guards for anything that persists across frames (one bad value would otherwise live forever)
 // (exponent 255 overflows to 0 when one is added to it: the same test as a mask compare, but not a pattern a fast-math
 // compiler folds away as an fpclass check)
 fn finite3(v: vec3f) -> vec3f { return select(v, vec3f(0.0), ((bitcast<vec3u>(v) + vec3u(0x00800000u)) & vec3u(0x7f800000u)) == vec3u(0u)); }
 fn finite4(v: vec4f, fb: vec4f) -> vec4f { return select(v, fb, ((bitcast<vec4u>(v) + vec4u(0x00800000u)) & vec4u(0x7f800000u)) == vec4u(0u)); }
-// radiance for a 16-bit float target: finite, and below half precision's 65504 (Metal stores anything above as inf).
-// The scene's HDR targets (lit, hdr, the TAA history and the post chain after it) hold radiance pre-exposed, times
-// view.preExp.x (renderer.js), as Unreal's PreExposure does (Unreal Engine 4.25 documentation, "Pre-Exposure"): in
-// nits, a 16-bit float holds nothing above 65504, which clipped the sun's disc (1.6e9 nits) and a floodlight's face
-// to a few stops above white and took their glare and ghosts with them. Scaled near the image's own exposure, the same
-// 16 bits span the night sky's 1e-4 nits and the sun alike. Writers pass hdr3(radiance * view.preExp.x); a reader of
-// last frame's target divides by view.preExp.y (or scales by preExp.z to this frame's).
+// Pre-expose radiance (UE 4.25, Pre-Exposure) to fit the sky and the 1.6e9-nit solar disk in half floats.
+// Write hdr3(radiance * view.preExp.x). Divide history by preExp.y for nits, or multiply it by preExp.z
+// for current exposure. Clamp below 65504 to avoid infinities on Metal.
 fn hdr3(v: vec3f) -> vec3f { return min(finite3(v), vec3f(6.0e4)); }
 // the same for radiance in nits with an alpha (the clouds): too bright a colour keeps its hue
 fn half4(v: vec4f, fb: vec4f) -> vec4f { let c = finite4(v, fb); return vec4f(c.rgb * min(1.0, 5.0e4 / max(max(c.r, max(c.g, c.b)), 1e-9)), c.a); }
@@ -128,11 +164,8 @@ fn lodFadeKeep(pix: vec2f, share: f32) -> bool {
   let n = bayer4(pix);
   return select(n >= -share, (n < share), (share > 0.0));
 }
-// Two-dimensional spatiotemporal blue noise: per pixel an R2 additive recurrence over frames (Roberts 2018: low
-// discrepancy over time) offset by a spatial pattern (Cranley-Patterson rotation).
-// - ldNoise2: textureless fallback (for shaders at texture limits); uses decorrelated R2-hashed spatial offset
-//   instead of transposed 1D IGN so quarter-res grids avoid diagonal striations.
-// - WGSL_BLUE_NOISE / blueNoise2: true 64x64 tileable Void-and-Cluster 2D blue-noise texture + R2 temporal shift.
+// R2 sequence (Roberts 2018) plus a spatial Cranley–Patterson shift. blueNoise2 uses a 64²
+// void-and-cluster tile. ldNoise2 hashes the shift when binding limits leave no texture slot.
 fn ldNoise2(pix: vec2f, frame: f32) -> vec2f {
   let k = f32(u32(max(frame, 0.0)) & 4095u);
   let s = vec2f(ign(pix, 0.0), ign(vec2f(pix.x * 0.71 + pix.y * 1.37 + 19.0, pix.y * 0.63 - pix.x * 1.19 + 47.0), 0.0));
@@ -154,6 +187,13 @@ fn octDecode(e: vec2f) -> vec3f {
   n.z += select(t, -t, n.z >= 0.0);
   return normalize(n);
 }
+// Octahedral 12+12 (Cigolle et al. 2014). Z stays directly readable as
+// roughness. The signed grid preserves horizontal and axial faces exactly.
+fn surfaceOct(v: vec4f) -> vec2f {
+  let low = u32(v.w * 255.0 + 0.5);
+  return (v.xy * 4080.0 + vec2f(vec2u(low & 15u, low >> 4u)) - 2047.0) * (1.0 / 2047.0);
+}
+fn surfaceNormal(v: vec4f) -> vec3f { return octDecode(surfaceOct(v)); }
 // Emissive is stored as a log2 code: radiance = albedo * 2^(code * 20 - 2) nits, code 0 = none.
 fn emissiveEncode(nits: f32) -> f32 { return select(0.0, sat((log2(max(nits, 0.26)) + 2.0) / 20.0), nits > 0.0); }
 fn emissiveDecode(code: f32) -> f32 { return select(0.0, exp2(code * 20.0 - 2.0), code > 0.002); }
@@ -199,28 +239,31 @@ struct GOut {
   @location(3) velocity: vec2f,
 }
 struct Surface {
-  albedo: vec3f, N: vec3f, roughness: f32, metallic: f32, ao: f32,
+  albedo: vec3f, N: vec3f, roughness: f32, metallic: f32, ao: f32, fine: f32,
   model: f32, param: f32, emissive: f32,   // emissive in nits, tinted by albedo
 }
 fn surfaceDefault() -> Surface {
   var s: Surface;
-  s.albedo = vec3f(0.5); s.N = vec3f(0.0, 1.0, 0.0); s.roughness = 0.8; s.metallic = 0.0; s.ao = 1.0;
+  s.albedo = vec3f(0.5); s.N = vec3f(0.0, 1.0, 0.0); s.roughness = 0.8; s.metallic = 0.0; s.ao = 1.0; s.fine = 1.0;
   s.model = 0.0; s.param = 0.0; s.emissive = 0.0;
   return s;
 }
-// The rasterizer already gives us the current pixel centre. Remove its
-// projection jitter and carry only the previous clip x, y and w from the
-// vertex shader, including previous-frame wind and suspension movement.
-// (An off-axis view's shift stays in: the previous position has it too.)
+// Perspective geometry and the mirrored views share this path. Orthographic
+// shadow draws keep their own light-space transform.
+fn worldClip(p: vec3f) -> vec4f {
+  return projectLocal(view.viewProj, (p - view.camPos.xyz) - view.eyeLo.xyz);
+}
+fn lastClip(p: vec3f) -> vec3f {
+  return projectLocal(view.prevViewProjNJ, (p - view.prevEye.xyz) - view.prevEyeLo.xyz).xyw;
+}
+// Remove jitter at the rasterized centre and carry just the previous clip xyw, including prior wind
+// and suspension. Keep off-axis lens shift in both frames.
 fn pixelVelocity(pos: vec4f, prev: vec3f) -> vec2f {
   let ndc = uvToNdc(pos.xy * view.size.zw) - view.jitter.xy + view.shift.xy;
   return velocityFrom(vec4f(ndc, 0.0, 1.0), vec4f(prev.xy, 0.0, prev.z));
 }
-// Specular anti-aliasing (Tokuyoshi & Kaplanyan 2019): the GGX lobe widened by the variance of the shading normal
-// across the pixel. Use the larger directional variance, as in Afterlight, so
-// normal-mapped detail smaller than a pixel (asphalt aggregate, gravel, brushed metal, foliage) reads as the rougher
-// surface it averages to instead of glinting pixel by pixel and crawling in motion. (Derivatives taken in whatever
-// control flow the material branch left; a quad straddling two materials gets a little extra roughness at most.)
+// Use the larger directional normal variance to broaden GGX below a pixel (Tokuyoshi & Kaplanyan, 2019).
+// This also adds a little roughness to quads crossing material boundaries.
 @diagnostic(off, derivative_uniformity)
 fn specAA(n: vec3f, r: f32) -> f32 {
   let dx = dpdx(n); let dy = dpdy(n);
@@ -228,18 +271,31 @@ fn specAA(n: vec3f, r: f32) -> f32 {
   let a2 = r * r * r * r + min(0.099 * variance, 0.066);
   return sqrt(sqrt(min(a2, 1.0)));
 }
-fn packG(s: Surface, vel: vec2f) -> GOut {
+fn packSurface(s: Surface, vel: vec2f, car: i32) -> GOut {
   var o: GOut;
-  o.albedo = vec4f(finite3(s.albedo), 1.0);
+  let metal = sat(s.metallic);
+  o.albedo = vec4f(finite3(s.albedo), metal * (127.0 / 255.0));
   let nl = dot(s.N, s.N);
   let n = select(vec3f(0.0, 1.0, 0.0), s.N * inverseSqrt(max(nl, 1e-30)), nl > 1e-20);
   // (the road has widened its own lobe: roadmesh.js)
   let lobe = select(specAA(n, s.roughness), s.roughness, s.model == ${MODEL.ROAD}.0);
-  o.normal = vec4f(octEncode(n), clamp(lobe, 0.03, 1.0), sat(s.metallic));
-  o.material = vec4f(s.model / 255.0, sat(s.param), sat(s.ao), emissiveEncode(s.emissive));
+  let uv = vec2u(round(octEncode(n) * 2047.0) + 2047.0);
+  let low = (uv.x & 15u) | ((uv.y & 15u) << 4u);
+  o.normal = vec4f(vec2f(uv >> vec2u(4u)), clamp(lobe, 0.03, 1.0) * 255.0, f32(low)) * (1.0 / 255.0);
+  let emit = emissiveEncode(s.emissive);
+  let coat = s.model == ${MODEL.CLEARCOAT}.0;
+  let world = select(s.model, select(8.0, 16.0, coat) + round(metal * 7.0), s.model == ${MODEL.LIT}.0 || coat);
+  let vehicle = f32(CAR_TAG + 2 * car) + select(0.0, 1.0, coat);
+  let tag = select(world, vehicle, car >= 0) + 64.0 * step(0.5 / 255.0, emit);
+  // A probe sees the building, not the creases in a suit. Keep the latter at full resolution.
+  // Impostors replace both tag and alpha with their own depth after packing.
+  let fine = sat(s.fine);
+  let visibility = select(vec2f(s.ao, 1.0 - fine), vec2f(s.ao * fine, emit), tag >= 64.0);
+  o.material = vec4f(tag / 255.0, sat(s.param), visibility);
   o.velocity = vel;
   return o;
-}`;
+}
+fn packG(s: Surface, vel: vec2f) -> GOut { return packSurface(s, vel, -1); }`;
 
 // Frame bind group (group 0) for scene pipelines.
 const WGSL_FRAME_BINDINGS = /* wgsl */`
@@ -271,11 +327,9 @@ fn waterShift(xz: vec2f) -> f32 {
 }
 `;
 
-let frameLayout = null, frameLayoutDev = null;
 function frameBindGroupLayout() {
-  if (frameLayout && frameLayoutDev === gpu.device) return frameLayout;
   const VF = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT;
-  frameLayout = gpu.device.createBindGroupLayout({
+  return bindLayout({
     label: 'frame',
     entries: [
       { binding: 0, visibility: VF, buffer: { type: 'uniform' } },
@@ -289,34 +343,16 @@ function frameBindGroupLayout() {
       { binding: 8, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth', viewDimension: '2d' } },
     ],
   });
-  frameLayoutDev = gpu.device;
-  return frameLayout;
 }
-function frameBindGroup(viewBuffer, textures) {
-  return gpu.device.createBindGroup({
-    label: 'frame',
-    layout: frameBindGroupLayout(),
-    entries: [
-      { binding: 0, resource: { buffer: viewBuffer } },
-      { binding: 1, resource: sampler('aniso') },
-      { binding: 2, resource: sampler('linear') },
-      { binding: 3, resource: textures.noiseView },
-      { binding: 4, resource: textures.albedoArrayView },
-      { binding: 5, resource: textures.normalArrayView },
-      { binding: 6, resource: textures.tracksView },
-      { binding: 7, resource: textures.waterView },
-      { binding: 8, resource: textures.rainOccView },
-    ],
-  });
+function frameBindGroup(viewBuffer, textures, waterView) {
+  return layoutGroup(frameBindGroupLayout(), [viewBuffer, sampler('aniso'), sampler('linear'),
+    textures.noiseView, textures.albedoArrayView, textures.normalArrayView, textures.tracksView,
+    waterView, textures.rainOccView], 'frame');
 }
 
-// Rain on a surface (needs the frame bindings and the G-buffer chunk). Lagarde 2012, "Water drop 2: rendering wet
-// surfaces", after Lekner & Dorf 1988: a porous material (rough dielectrics: concrete, soil, bark, paint gone chalky)
-// soaks up water, and light trapped in the water filling its pores by total internal reflection darkens it to about
-// half; any surface, porous or sealed, gathers a film of water over its roughness, more on flat ground than on a wall
-// it drains from. Wet foliage darkens a little and takes a sheen. What stands above a surface keeps it dry: the rain
-// occlusion map holds the venue's top surfaces seen from straight above (a roof, a stand, the pit building); a wall is
-// tested a metre and a half out from its face, where the rain falls past it. Undersides stay dry.
+// Lagarde, “Water drop 2” (2012), after Lekner & Dorf (1988). Internal reflection in water-filled
+// pores darkens rough dielectrics. Exposed surfaces also collect a film according to slope.
+// Test roofs overhead, offsetting wall samples 1.5 m out. Undersides stay dry.
 const WGSL_RAIN_EXPOSURE = /* wgsl */`
 fn rainExposure(p: vec3f, N: vec3f) -> f32 {
   if (view.rain.w < 0.5) { return 1.0; }
@@ -347,10 +383,8 @@ fn wetSurface(s0: Surface, wet: f32) -> Surface {
   var s = s0;
   if (wet <= 0.001) { return s; }
   if (s.model == ${MODEL.FOLIAGE}.0 || s.model == ${MODEL.GRASS}.0) {
-    // a film of water on a leaf is a smooth dielectric skin over the waxy cuticle: the sheen of a wet leaf is that
-    // of water, a lobe about as narrow as roughness 0.2 (Bousquet et al. 2005, specular reflection of leaves)
-    // Blades of grass stand upright and turn every way: with the ground's normal, which they shade by, and a lobe that
-    // narrow, a bank seen edge-on mirrored the sky and stood white as if in frost.
+    // Wet leaves have a narrow water lobe (Bousquet et al., 2005). Broaden grass to account for the
+    // distribution of blade normals over the bank. A single narrow lobe made banks appear frosted.
     s.albedo *= mix(1.0, 0.8, wet);
     s.roughness = mix(s.roughness, min(s.roughness, select(0.2, 0.55, s.model == ${MODEL.GRASS}.0)), wet);
     return s;
@@ -364,11 +398,8 @@ fn wetSurface(s0: Surface, wet: f32) -> Surface {
 }
 fn wetten(s0: Surface, p: vec3f, occluded: bool) -> Surface { return wetSurface(s0, wetAmount(s0, p, occluded)); }`;
 
-// Standing water rain rings shared by ground shaders (road, terrain, venue paving).
-// Needs WGSL_VIEW, WGSL_COMMON (hash22) and, for wettenPooled, WGSL_WET.
-// Collision packets cover the wet surface within 14 m of the eye.
-// A 32 m torus, in quarter-metre cells, is large enough to have no
-// duplicates in the active disc. One 32-bit winner per cell (64 KiB).
+// Shared road, terrain and paving impacts. A 32 m torus covers the active 14 m radius without repeats.
+// One 32-bit winner per 25 cm cell takes 64 KiB.
 const RAIN_HIT_BYTES = 128 * 128 * 4;
 const WGSL_RAIN_HITS = /* wgsl */`
 fn hitIndex(cell: vec2i) -> u32 {
@@ -425,14 +456,8 @@ fn rainRuffle(rough: f32, rain: f32, px: f32) -> f32 {
 
 const WGSL_PUDDLES = /* wgsl */`
 ${WGSL_RAIN_RINGS}
-// Standing water (Lagarde 2013, "Water drop 3b: physically based wet surfaces"): rain fills a surface's relief from
-// the bottom up. On level ground the water first lies in the grooves between grains, where the relief shows through
-// a flattened, glossier surface, then closes over them into a puddle: a still sheet with the ground's own normal (Ng)
-// and the roughness of water over the soaked ground. h: the relief height at the pixel (0..1, the layer's height
-// map); pool: how much water the spot gathers (0 where it drains, 1 in a hollow on level ground). turf: the share of
-// the ground under grass or a canopy, whose surface is a tangle of wet blades and needles at every angle rather than
-// a film over a grain: it darkens as foliage does and keeps its roughness (no mirror sheet over a wet meadow).
-// Falling rain rings the open water (px: the pixel's footprint in metres).
+// Lagarde, “Water drop 3b” (2013). Fill relief h from the bottom up according to local retention pool.
+// A flooded pixel reflects about Ng. Turf retains its blade roughness. Filter rings by px metres.
 fn wettenPooled(s0: Surface, p: vec3f, h: f32, pool: f32, Ng: vec3f, turf: f32, px: f32) -> Surface {
   let wet = wetAmount(s0, p, true);
   var s = wetSurface(s0, wet);
@@ -453,14 +478,9 @@ fn wettenPooled(s0: Surface, p: vec3f, h: f32, pool: f32, Ng: vec3f, turf: f32, 
   return s;
 }`;
 
-// The sward: what the grass at a place is like. The ground, the verge's blades and the meadow's all ask this, so that a
-// tuft stands on turf of its own colour and the clumps the ground shows are the clumps that stand on it.
-//   n60, n9, n2: the tiling noise read at xz / 233, / 31 and / 9.1 m (macroNoise, meadow): moisture that drifts over a
-//   slope, patches some 4 m across, and clumps of a metre with tussocks of a third of one.
-// c: albedo, h: the clumps' height 0 .. 1, dry: how much of it has gone to straw. The colours are measured ones (linear,
-// red green blue): a dense ryegrass sward in June about 0.05 0.09 0.03, a grazed or rough one 0.08 0.10 0.04, cured
-// grass 0.16 0.13 0.07. A stretch of grass is far more even in colour than in height: what the eye reads as pattern on
-// a real bank is the shade between the clumps, not a change of hue.
+// Keep ground, verge and meadow clumps aligned. Sample n60/n9/n2 at xz divided by 233/31/9.1 m.
+// Vary height more than hue. Linear RGB for dense, grazed and cured grass is approximately
+// (.05, .09, .03), (.08, .10, .04) and (.16, .13, .07).
 const WGSL_SWARD = /* wgsl */`
 struct Sward { c: vec3f, h: f32, dry: f32 }
 const GRASS_MEAN = vec3f(0.066, 0.092, 0.048);              // (mean albedo of the GRASS material)
@@ -481,6 +501,7 @@ fn swardAt(n60: vec4f, n9: vec4f, n2: vec4f, cav: f32, mown: f32) -> Sward {
 }`;
 
 // Material-layer helpers shared by terrain and road shaders (need the frame bindings).
+const SOIL = SURFACES.findIndex((s) => s.key === 'DIRT');
 const GRASS = SURFACES.findIndex((s) => s.key === 'GRASS'), GRASS_M = SURFACES[GRASS].metres, BLADES = SURFACES.findIndex((s) => s.key === 'BLADES');
 const WGSL_LAYERS = /* wgsl */`
 ${WGSL_SWARD}
@@ -499,15 +520,14 @@ fn layMix(a: Lay, b: Lay, t: f32) -> Lay {
   var l: Lay; l.c = mix(a.c, b.c, t); l.h = mix(a.h, b.h, t); l.n = mix(a.n, b.n, t); l.r = mix(a.r, b.r, t); l.ao = mix(a.ao, b.ao, t); l.s = mix(a.s, b.s, t);
   return l;
 }
-// height-aware blend: the taller texture wins near the transition, so one material appears to sit in the other
-fn hblend(a: Lay, b: Lay, t: f32) -> Lay {
+// Height separates resolved grains. As the detail fades use the area of
+// each material in the footprint, including mixtures of average mips.
+fn hblend(a: Lay, b: Lay, t: f32, detail: f32) -> Lay {
   let k = sat((t - 0.5) * 2.2 + 0.5 + (b.h - a.h) * 1.1 * (1.0 - abs(t * 2.0 - 1.0)));
-  return layMix(a, b, k);
+  return layMix(a, b, mix(t, k, detail));
 }
-// Natural ground without its repeat. The contours of a slow noise cut the ground into patches one or two tiles across.
-// Each patch reads the material from its own place in the tile, mirrored or not, and where two meet the taller texture
-// wins, so there is neither a grid nor a visible join. Only for materials without a direction or a layout of their own
-// (no planks, panels or concrete streaks): a patch may be flipped, never turned, so bedding in rock stays level.
+// Warp tile boundaries with broad noise and choose the taller material at seams. Mirror patches
+// without rotating rock strata. Use only on materials without an authored layout.
 struct Patch { id: f32, t: f32 }
 fn patchOf(n: f32) -> Patch { let k = n * 10.0; return Patch(floor(k), smoothstep(0.62, 1.0, fract(k))); }
 fn patchNoise(uv: vec2f) -> vec2f { return uv * 0.045 + vec2f(0.17, 0.43); }
@@ -523,17 +543,16 @@ fn layPatch(layer: i32, uv: vec2f, gx: vec2f, gy: vec2f, id: f32) -> Lay {
   l.n *= q.zw;
   return l;
 }
-fn layWild(layer: i32, uv: vec2f, gx: vec2f, gy: vec2f) -> Lay { return layDeep(layer, uv, gx, gy, Slant(vec2f(0.0), vec2f(0.0), 0.0, 0.0, 0.0, vec2f(0.0))); }
+fn layWild(layer: i32, uv: vec2f, gx: vec2f, gy: vec2f) -> Lay { return layDeep(layer, uv, gx, gy, Slant()); }
 
-// Loose and growing ground has depth. Near the eye the line of sight is followed down into the height map, so that stones
-// and leaves shift against one another and hide what lies behind them; from the point it meets, the sun's ray is followed
-// back up, and what stands in its way casts its shadow. eye, sun: metres over the ground to each metre down the one and up
-// the other. near, lit: how much of each is still to be seen in a pixel px metres long.
-struct Slant { eye: vec2f, sun: vec2f, near: f32, lit: f32, sunny: f32, ray: vec2f }
+// Trace the eye ray down through relief and the sun ray back up to test shadowing. Both slopes
+// are horizontal metres per vertical metre. Fade each independently by the footprint px.
+struct Slant { eye: vec2f, sun: vec2f, near: f32, lit: f32, sunny: f32, ray: vec2f, pixel: f32 }
 const DEPTH = array<f32, ${SURFACES.length}>(${SURFACES.map((s) => (s.depth / s.metres).toFixed(6)).join(', ')});  // in tiles
 fn slantAt(p: vec3f, N: vec3f, px: f32) -> Slant {
   let V = normalize(view.camPos.xyz - p); let L = view.sunDir.xyz; let rise = dot(L, N);
   var z: Slant;
+  z.pixel = dot(p - view.camPos.xyz, view.camFwd.xyz) * (2.0 * view.misc.y * view.size.w);
   z.ray = N.xz - V.xz / max(dot(V, N), 0.05); z.eye = N.xz - V.xz / max(dot(V, N), 0.2); z.near = 1.0 - smoothstep(0.014, 0.045, px);
   z.sun = L.xz / max(rise, 0.2) - N.xz; z.sunny = select(0.0, smoothstep(0.0, 0.08, rise), hasSun(view.sunColor.rgb, view.pad.y));
   z.lit = (1.0 - smoothstep(0.03, 0.16, px)) * z.sunny;
@@ -572,13 +591,10 @@ fn layDeep(layer: i32, uv: vec2f, gx: vec2f, gy: vec2f, z: Slant) -> Lay {
   let k = patchOf(textureSampleGrad(noiseTex, sampAniso, patchNoise(uv), gx * 0.045, gy * 0.045).r);
   let a = patchDeep(layer, uv, gx, gy, k.id, z);
   if (k.t <= 0.0) { return a; }
-  return hblend(a, patchDeep(layer, uv, gx, gy, k.id + 1.0, z), k.t);
+  return hblend(a, patchDeep(layer, uv, gx, gy, k.id + 1.0, z), k.t, 1.0);
 }
-// Turf is no surface but a layer of blades some centimetres tall, looked into at a slant (after Habel, Wimmer and Jeschke
-// 2007, Instant Animated Grass): rows of upright blades cross it both ways, ROWS apart, each a strip of the BLADES painting.
-// The line of sight is followed down through them, from the nearest to the ground. ray: ground metres along it per metre of
-// descent; px: the pixel's size (m); tall: the layer's height (m). c: the colour as a share of the blades' mean, with the
-// shade that deepens toward the foot; h: how high in the layer the eye comes to rest (0 .. 1)
+// Cross two sets of upright blade rows (Habel, Wimmer & Jeschke, Instant Animated Grass, 2007).
+// March front to back using ground metres per metre of descent. Return relative colour and normalized height.
 struct Stand { c: vec3f, h: f32 }
 const ROWS = 0.034;
 fn rowHash(k: i32, way: u32) -> vec4f {
@@ -635,18 +651,56 @@ fn macroNoise(xz: vec2f, gx: vec2f, gy: vec2f) -> Macro {
 }
 // Meadow grass. Terrain and verges call this with the same inputs so they meet without a seam. look: the sine of the
 // view's elevation over the ground; beyond: metres outside the barrier line (negative inside the circuit corridor).
-fn meadow(xz: vec2f, gx: vec2f, gy: vec2f, dist: f32, look: f32, cav: f32, beyond: f32, m: Macro, z: Slant) -> Lay {
-  // (by the pixel's shorter side: the blades' depth is gone when they are only two or three pixels tall)
-  let px = sqrt(min(dot(gx, gx), dot(gy, gy))); let near = 1.0 - smoothstep(0.018, 0.050, px);
-  var grass = Lay(GRASS_MEAN, 0.5, vec2f(0.0), 0.86, 1.0, 0.0);
-  if (near < 1.0) {
-    grass = layWild(${GRASS}, xz / ${GRASS_M}, gx / ${GRASS_M}, gy / ${GRASS_M});
-    let grassFar = textureSampleGrad(matAlbedo, sampAniso, xz / 17.0, ${GRASS}, gx * (gradK() / 17.0), gy * (gradK() / 17.0));
-    grass.c = mix(grass.c, grassFar.rgb, 0.4 * smoothstep(6.0, 60.0, dist));
+// Geiss, GPU Gems 3 ch. 1. On a cut bank project turf and the soil
+// it exposes onto the upright faces. Sample both only around diagonals.
+fn bankFace(uv: vec2f, dx: vec2f, dy: vec2f, N: vec3f, mean: vec3f, turn: bool) -> Lay {
+  let k = vec2f(0.051, 0.077);
+  let patchN = textureSampleGrad(noiseTex, sampAniso, uv * k, dx * k, dy * k);
+  let t = uv * 0.42 + (patchN.rg - vec2f(0.5, 0.38)) * 0.066;
+  var turf = lay(${GRASS}, t, dx * 0.42, dy * 0.42);
+  let steep = 1.0 - smoothstep(0.30, 0.67, N.y);
+  let cover = smoothstep(0.14, 0.85, (0.73 - patchN.r) * 4.0 + (turf.h - 0.45) * 2.8 + (0.38 - patchN.g) * 0.42 - steep * 0.55);
+  let dry = smoothstep(0.42, 0.67, patchN.r);
+  let relief = 1.0 + 0.72 * (patchN.r - 0.5) + (patchN.b - 0.5) + (0.4 - patchN.g) * 0.63 + turf.h - 0.5;
+  let grass = mix(GRASS_MEAN, mean, 0.55) * mix(vec3f(0.82, 0.89, 0.82), vec3f(1.28, 1.1, 0.8), dry);
+  turf.c = grass * mix(vec3f(1.0), turf.c / GRASS_MEAN, 0.72) * max(0.25, relief);
+  turf.ao = sat(turf.ao * (0.4 + relief * 0.6));
+  if (cover < 1.0) {
+    var soil = lay(${SOIL}, uv / 1.75, dx / 1.75, dy / 1.75);
+    soil.c = luma(soil.c) * vec3f(0.69, 0.58, 0.32) * (0.6 + 0.9 * patchN.b);
+    soil.h -= 0.1;
+    turf = layMix(soil, turf, cover);
   }
+  // Express the side projection's vertical gradient in the horizontal
+  // basis used by both ground shaders (Mikkelsen 2020, section 4.4).
+  turf.n = select(vec2f(turf.n.x, 0.0), vec2f(0.0, turf.n.x), turn) - N.xz * (turf.n.y / max(0.58, N.y));
+  return turf;
+}
+fn meadow(p: vec3f, dx: vec3f, dy: vec3f, N: vec3f, dist: f32, look: f32, cav: f32, beyond: f32, m: Macro, z: Slant) -> Lay {
+  let xz = p.xz; let gx = dx.xz; let gy = dy.xz;
   let mown = 1.0 - smoothstep(4.0, 10.0, beyond + (m.m9.r - 0.5) * 8.0);
   let n2 = textureSampleGrad(noiseTex, sampAniso, xz / 9.1 + vec2f(0.13, 0.87), gx / 9.1, gy / 9.1);
   let sw = swardAt(m.m60, m.m9, n2, cav, mown);
+  let side = (1.0 - smoothstep(0.78, 0.96, N.y)) * smoothstep(0.0, 1.9, beyond) * (1.0 - smoothstep(120.0, 260.0, dist));
+  var bank: Lay;
+  if (side > 0.0) {
+    let w = smoothstep(-0.28, 0.28, abs(N.x) - abs(N.z));
+    if (w < 1.0) { bank = bankFace(p.xy, dx.xy, dy.xy, N, sw.c, false); }
+    if (w > 0.0) { bank = layMix(bank, bankFace(p.zy, dx.zy, dy.zy, N, sw.c, true), w); }
+    if (side >= 1.0) { return bank; }
+  }
+  // Fade standing blades by apparent height. One horizontal derivative can vanish on a slope.
+  let px = z.pixel; let near = 1.0 - smoothstep(0.018, 0.050, px);
+  var grass = Lay(GRASS_MEAN, 0.5, vec2f(0.0), 0.86, 1.0, 0.0);
+  // Once the short axis spans the turf tile even an anisotropic tap
+  // returns its mean. The larger pattern covers another octave and more.
+  if (near < 1.0 && px * gradK() < ${GRASS_M}) {
+    grass = layWild(${GRASS}, xz / ${GRASS_M}, gx / ${GRASS_M}, gy / ${GRASS_M});
+  }
+  if (dist > 6.0 && near < 1.0 && px * gradK() < 17.0) {
+    let grassFar = textureSampleGrad(matAlbedo, sampAniso, xz / 17.0, ${GRASS}, gx * (gradK() / 17.0), gy * (gradK() / 17.0));
+    grass.c = mix(grass.c, grassFar.rgb, 0.4 * smoothstep(6.0, 60.0, dist));
+  }
   // the texture carries the blades and the thatch, the sward what grows there
   grass.c = sw.c * mix(vec3f(1.0), grass.c / GRASS_MEAN, 0.8);
   // seen from above one looks down between the blades into their shade; along the ground only the lit tips show
@@ -666,10 +720,34 @@ fn meadow(xz: vec2f, gx: vec2f, gy: vec2f, dist: f32, look: f32, cav: f32, beyon
     grass.h = mix(grass.h, 0.8, near);      // (water stands under the blades, not over them)
   }
   grass.h = mix(grass.h, sw.h, 0.5);
+  if (side > 0.0) { return layMix(grass, bank, side); }
   return grass;
 }`;
 
-// Standard static vertex: position f32x3, normal snorm16x4, uv f32x2, colour unorm8x4  (32 bytes).
+// Shared prefixes keep the frame layout and vertex stream in step across all surface passes.
+// Exclusive prefix sum of 256 lanes. At most 15 additions at each of the two levels.
+const WGSL_SCAN = /* wgsl */`
+var<workgroup> total: array<u32, 256>;
+var<workgroup> partial: array<u32, 16>;
+fn exclusive256(t: u32, lid: u32) -> u32 {
+  total[lid] = t;
+  workgroupBarrier();
+  var start = 0u;
+  for (var i = lid & ~15u; i < lid; i++) { start += total[i]; }
+  if ((lid & 15u) == 15u) { partial[lid >> 4u] = start + t; }
+  workgroupBarrier();
+  for (var i = 0u; i < (lid >> 4u); i++) { start += partial[i]; }
+  return start;
+}
+`;
+
+const WGSL_SHARED = [WGSL_VIEW, WGSL_COMMON].join('\n');
+const WGSL_GEOMETRY = [WGSL_SHARED, WGSL_GBUFFER, WGSL_FRAME_BINDINGS].join('\n');
+const WGSL_TEXTURED = [WGSL_GEOMETRY, WGSL_WET, WGSL_PUDDLES, WGSL_LAYERS].join('\n');
+
+// The static mesh builder and these shader inputs share one 32-byte vertex format.
+const WGSL_VERTEX = /* wgsl */`struct VIn { @location(0) pos: vec3f, @location(1) normal: vec4f, @location(2) uv: vec2f, @location(3) color: vec4f }`;
+
 const VERTEX_STRIDE = 32;
 const VERTEX_LAYOUT = {
   arrayStride: VERTEX_STRIDE,
@@ -682,7 +760,11 @@ const VERTEX_LAYOUT = {
 };
 
 // Common state for the scene pass kinds.
-function gbufferTargets() { return GBUFFER_FORMATS.map((format) => ({ format })); }
+function gbufferPipeline(label, layout, module, { vs = 'vs', fs = 'fs_gbuffer', buffers = [VERTEX_LAYOUT], cullMode = 'none' } = {}) {
+  return renderPipeline({ label, layout, vertex: { module, entryPoint: vs, buffers },
+    fragment: { module, entryPoint: fs, targets: GBUFFER_FORMATS.map(format => ({ format })) },
+    primitive: { topology: 'triangle-list', cullMode }, depthStencil: DEPTH_MAIN });
+}
 function transparentTargets() {
   return [
     { format: HDR_FORMAT, blend: { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } },
@@ -693,8 +775,8 @@ function transparentTargets() {
 }
 const DEPTH_MAIN = { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'greater' };
 const DEPTH_READ = { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'greater' };
-function depthShadow(bias = 2, slope = 2.0) {
-  return { format: SHADOW_FORMAT, depthWriteEnabled: true, depthCompare: 'less', depthBias: bias, depthBiasSlopeScale: slope, depthBiasClamp: 0 };
+function depthShadow(bias = 2, slope = 2.0, format = sunDepth()) {
+  return { format, depthWriteEnabled: true, depthCompare: 'less', depthBias: format === 'depth16unorm' ? 0 : bias, depthBiasSlopeScale: slope, depthBiasClamp: 0 };
 }
 function shadowPrimitive(cullMode = 'none') {
   const p = { topology: 'triangle-list', cullMode };
@@ -702,9 +784,15 @@ function shadowPrimitive(cullMode = 'none') {
   return p;
 }
 
+// Perspective headlamp depth retains float precision far down the straight.
+async function shadowPipelines(label, layout, vertex) {
+  const make = (format) => renderPipeline({ label, layout, vertex, primitive: shadowPrimitive(), depthStencil: depthShadow(2, 2.2, format) });
+  const [shadow, lamp] = await Promise.all([make(sunDepth()), make(DEPTH_FORMAT)]);
+  return { shadow, lamp };
+}
+
 // Physically based BRDF and split-sum IBL helpers (shared by lighting, SSR, volumetrics, particles, rain).
 const WGSL_BRDF = /* wgsl */`
-fn D_GGX(nh: f32, a: f32) -> f32 { let a2 = a * a; let d = nh * nh * (a2 - 1.0) + 1.0; return a2 / (PI * d * d + 1e-7); }
 fn V_Smith(nv: f32, nl: f32, a: f32) -> f32 {
   let a2 = a * a;
   return 0.5 / (nl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(nl * nl * (1.0 - a2) + a2) + 1e-5);
@@ -720,7 +808,12 @@ fn viewRayUV(uv: vec2f, jitter: vec2f) -> vec3f {
   let ndc = uvToNdc(uv) - jitter;
   return view.camRight.xyz * ndc.x * view.misc.x + view.camUp.xyz * ndc.y * view.misc.y + view.camFwd.xyz;
 }
-fn viewRay(uv: vec2f) -> vec3f { return viewRayUV(uv, view.jitter.xy); }`;
+fn viewRay(uv: vec2f) -> vec3f { return viewRayUV(uv, view.jitter.xy); }
+// Relative points reconstructed from a ray need only the eye displacement.
+fn previousClip(relative: vec3f) -> vec4f {
+  let travel = (view.camPos.xyz - view.prevEye.xyz) + (view.eyeLo.xyz - view.prevEyeLo.xyz);
+  return projectLocal(view.prevViewProjNJ, relative + travel);
+}`;
 
 // A history resampled at uv in Catmull-Rom, in five bilinear taps (Jimenez 2016, Filmic SMAA): a bilinear history
 // blurs a little more each frame of a moving camera. type: vec3f or vec4f; tap(uv): a WGSL expression of that type.
@@ -758,9 +851,7 @@ fn reprojectPixel(q: vec2i, od: vec2i, scale: i32) -> Reproj {
 // matching the jittered camera ray used when gDepth was rendered.
 fn prevDepthVel(pix: vec2i, z: f32, vel: vec2f) -> f32 {
   let uv = (vec2f(pix) + 0.5) * view.size.zw;
-  let ndc = uvToNdc(uv) - view.jitter.xy;
-  let dir = view.camRight.xyz * ndc.x * view.misc.x + view.camUp.xyz * ndc.y * view.misc.y + view.camFwd.xyz;
-  let pc = view.prevViewProjNJ * vec4f(view.camPos.xyz + dir * z, 1.0);
+  let pc = previousClip(viewRay(uv) * z);
   if (pc.w <= 0.0) { return z; }
   let pu = ndcToUv(pc.xy / pc.w);
   let uvnj = uv - view.jitter.xy * vec2f(0.5, -0.5);
@@ -780,11 +871,11 @@ fn shownExposure() -> f32 { return select(view.sunColor.w, expo.e, expo.e > 0.0 
 const WGSL_BLUE_NOISE = /* wgsl */`
 fn blueNoise2(pix: vec2i, frame: f32) -> vec2f {
   let k = f32(u32(max(frame, 0.0)) & 4095u);
-  let bn = textureLoad(blueNoiseTex, pix & vec2i(63), 0).rg;
+  let bn = textureLoad(lightTable, pix & vec2i(${BN_N - 1}), 0).rg * (1.0 / 255.0);
   return fract(bn + k * vec2f(0.7548776662, 0.5698402910));
 }`;
 
-const BN_N = 64, BN_M = BN_N * BN_N, BN_R = 5, BN_W = BN_R * 2 + 1;
+const BN_M = BN_N * BN_N, BN_R = 5, BN_W = BN_R * 2 + 1;
 let _bnKernel = null;
 function bnChannel(seed) {
   if (!_bnKernel) {
@@ -858,21 +949,26 @@ function bnChannel(seed) {
   return rank;
 }
 
-let _bnData = null, _bnTex = null, _bnView = null, _bnDev = null;
-function blueNoiseView() {
-  if (_bnView && _bnDev === gpu.device) return _bnView;
-  if (!_bnData) {
-    const r0 = bnChannel(0x9e3779b9), r1 = bnChannel(0x7f4a7c15);
-    _bnData = new Uint8Array(BN_M * 2);
-    for (let i = 0; i < BN_M; i++) {
-      _bnData[i * 2] = Math.min(255, Math.floor((r0[i] + 0.5) * 256 / BN_M));
-      _bnData[i * 2 + 1] = Math.min(255, Math.floor((r1[i] + 0.5) * 256 / BN_M));
+let tableData, tableView, tableDevice;
+function lightTableView() {
+  if (tableView && tableDevice === gpu.device) return tableView;
+  const w = BRDF_SIZE, h = BN_N + w;
+  if (!tableData) {
+    // Byte integers are exactly representable in binary16. Keep the
+    // same noise sequence for GI, reflections, cloud and shadow taps.
+    const table = new Float32Array(w * h * 2);
+    for (const [channel, seed] of [0x9e3779b9, 0x7f4a7c15].entries()) {
+      const rank = bnChannel(seed);
+      for (let i = 0; i < BN_M; i++) {
+        const pixel = Math.floor(i / BN_N) * w + i % BN_N;
+        table[2 * pixel + channel] = Math.floor((rank[i] + 0.5) * 256 / BN_M);
+      }
     }
+    table.set(integrateGGX(), 2 * w * BN_N);
+    tableData = halfArray(table);
   }
-  _bnTex = unscoped(() => dataTexture('blue-noise-64', 'rg8unorm', BN_N, BN_N, _bnData, 2));
-  _bnView = _bnTex.createView();
-  _bnDev = gpu.device;
-  return _bnView;
+  tableDevice = gpu.device;
+  return tableView = unscoped(() => dataTexture('noise-ggx', 'rg16float', w, h, tableData, 4)).createView();
 }
 
 // ---- CPU static mesh builder (matches VERTEX_LAYOUT: pos f32x3 | normal snorm16x4 | uv f32x2 | color unorm8x4) ----
@@ -936,4 +1032,4 @@ function uploadIndices(label, indices, vertexCount) {
 // ---- shared pass helpers ----
 function halton(i, b) { let f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b); } return r; }
 
-export { RAIN_HIT_BYTES, WGSL_RAIN_HITS, RAIN_TOP, RAIN_RANGE, WGSL_RAIN_EXPOSURE, WGSL_WET, WGSL_RAIN_RINGS, WGSL_PUDDLES, GBUFFER_FORMATS, DEPTH_FORMAT, HDR_FORMAT, SHADOW_FORMAT, MODEL, RELIEF_SHADE, VIEW_FLOATS, V, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, frameBindGroup, WGSL_LAYERS, WGSL_SWARD, VERTEX_LAYOUT, gbufferTargets, transparentTargets, DEPTH_MAIN, DEPTH_READ, depthShadow, shadowPrimitive, WGSL_BRDF, WGSL_VIEW_RAY, wgslCatmull5, WGSL_TEMPORAL, WGSL_EXPO_STATE, WGSL_SHOWN_EXPO, WGSL_BLUE_NOISE, blueNoiseView, MeshBuilder, uploadIndices, halton };
+export { RAIN_HIT_BYTES, WGSL_RAIN_HITS, RAIN_TOP, RAIN_RANGE, WGSL_RAIN_EXPOSURE, WGSL_WET, WGSL_RAIN_RINGS, WGSL_PUDDLES, GBUFFER_FORMATS, DEPTH_FORMAT, HDR_FORMAT, sunDepth, MODEL, RELIEF_SHADE, VIEW_FLOATS, V, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_SCAN, WGSL_SHARED, WGSL_GEOMETRY, WGSL_TEXTURED, WGSL_VERTEX, frameBindGroupLayout, frameBindGroup, WGSL_LAYERS, WGSL_SWARD, VERTEX_LAYOUT, gbufferPipeline, transparentTargets, DEPTH_MAIN, DEPTH_READ, depthShadow, shadowPrimitive, shadowPipelines, WGSL_BRDF, WGSL_VIEW_RAY, wgslCatmull5, WGSL_TEMPORAL, WGSL_EXPO_STATE, WGSL_SHOWN_EXPO, WGSL_BLUE_NOISE, lightTableView, MeshBuilder, uploadIndices, halton };

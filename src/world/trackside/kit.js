@@ -261,28 +261,32 @@ function marshalPod(B, FM, F) {
   wall(1.004, 1.95, 2.2, SM.PAINT, lin('#f55713'), [F.lx, 0, F.lz]);
   wall(0.955, 0.35, 2.5, SM.PAINT, [0.3, 0.305, 0.31], [-F.lx, 0, -F.lz]);
   for (const sg of [-1, 1]) {
-    B.quad(pt(F, sg * 1.3, 0.5, 0.35), pt(F, sg * 1.24, 0.5, 0.35), pt(F, sg * 1.24, 0.5, 2.5), pt(F, sg * 1.3, 0.5, 2.5), SM.PAINT, lin('#f55713'), [-F.lx, 0, -F.lz]);
+    B.strip(F, sg * 1.3, sg * 1.24, 0.5, 0.35, 0.5, 2.5, SM.PAINT, lin('#f55713'), [-F.lx, 0, -F.lz]);
     B.box(F, ...[sg * 1.24, sg * 1.3].sort((x, y) => x - y), 0, 0.06, 0.35, 2.52, SM.PAINT, GRAPHITE, 'bt');
-    FM.quad(pt(F, sg * 1.27, 0.04, 0.4), pt(F, sg * 1.27, 0.5, 0.4), pt(F, sg * 1.27, 0.5, 2.45), pt(F, sg * 1.27, 0.04, 2.45), SM.PANE, [1, 1, 1], [sg * F.tx, 0, sg * F.tz]);
+    FM.panel(F, sg * 1.27, 0.04, 0.5, 0.4, 2.45, SM.PANE, [1, 1, 1], [sg * F.tx, 0, sg * F.tz]);
   }
-  FM.quad(pt(F, -1.27, 0.02, 0.4), pt(F, 1.27, 0.02, 0.4), pt(F, 1.27, 0.02, 1.5), pt(F, -1.27, 0.02, 1.5), SM.PANE, [1, 1, 1], [-F.lx, 0, -F.lz]);
+  FM.strip(F, -1.27, 1.27, 0.02, 0.4, 0.02, 1.5, SM.PANE, [1, 1, 1], [-F.lx, 0, -F.lz]);
   B.beam(pt(F, -1.27, 0.02, 1.52), pt(F, 1.27, 0.02, 1.52), 0.05, 0.04, 0.04, SM.GALV, ALLOY);
   B.box(F, -1.1, 1.1, 0.12, 0.42, 1.12, 1.16, SM.PAINT, GRAPHITE, '');            // the shelf under the screen
   // roof: a shallow aerofoil, highest at the front third
-  const sec = (h) => [[-0.75, 2.76 + h * 0.03], [0.1, 2.72 + h * 0.15], [1.2, 2.6 + h * 0.16], [2.5, 2.52 + h * 0.03]].map(([l, y]) => [l, y]);
+  const sec = (h) => [[-0.75, 2.76 + h * 0.03], [0.1, 2.72 + h * 0.15], [1.2, 2.6 + h * 0.16], [2.5, 2.52 + h * 0.03]];
   for (const [k, c, hint] of [[1, PEARL, UP], [0, [0.45, 0.455, 0.46], DOWN]]) B.skin([-1.55, 1.55].map((a) => sec(k).map(([l, h]) => pt(F, a, l, h))), SM.PAINT, c, hint);
   for (const sg of [-1, 1]) B.skin([sec(0), sec(1)].map((L) => L.map(([l, h]) => pt(F, sg * 1.55, l, h))), SM.PAINT, PEARL, [sg * F.tx, 0, sg * F.tz]);
-  B.quad(pt(F, -1.55, -0.75, 2.76), pt(F, 1.55, -0.75, 2.76), pt(F, 1.55, -0.75, 2.79), pt(F, -1.55, -0.75, 2.79), SM.PAINT, PEARL, [-F.lx, 0, -F.lz]);
+  B.strip(F, -1.55, 1.55, -0.75, 2.76, -0.75, 2.79, SM.PAINT, PEARL, [-F.lx, 0, -F.lz]);
 }
 
-// A rectangle from (x0, h0) to (x1, h1) with rounded corners (radius r), as a closed line of [x, h] points.
-function rounded(x0, x1, h0, h1, r) {
-  const out = [];
-  for (const [cx, ch, t0] of [[x1 - r, h0 + r, -0.5], [x1 - r, h1 - r, 0], [x0 + r, h1 - r, 0.5], [x0 + r, h0 + r, 1]]) for (let i = 0; i <= 3; i++) {
-    const t = (t0 + i / 6) * Math.PI;
-    out.push([cx + r * Math.cos(t), ch + r * Math.sin(t)]);
+// A closed rounded rectangle. The first corner (in quarter turns) places the UV seam.
+function rounded(x0, x1, h0, h1, r, steps = 3, start = -1) {
+  const out = [], corners = [[x1 - r, h1 - r], [x0 + r, h1 - r], [x0 + r, h0 + r], [x1 - r, h0 + r]];
+  for (let j = start; j < start + 4; j++) {
+    const [cx, ch] = corners[j & 3];
+    for (let i = 0; i <= steps; i++) {
+      const t = (j + i / steps) * Math.PI / 2;
+      out.push([cx + r * Math.cos(t), ch + r * Math.sin(t)]);
+    }
   }
-  return [...out, out[0]];
+  out.push(out[0]);
+  return out;
 }
 // Bodywork: such sections ([l, section]) joined along l into one smooth skin, its two ends closed.
 function bodywork(B, F, parts, mat, col) {
@@ -292,19 +296,31 @@ function bodywork(B, F, parts, mat, col) {
   for (const [r, sg] of [[rows[0], -1], [rows.at(-1), 1]]) { const o = mid(r); for (let i = 0; i + 1 < m; i++) B.tri(o, r[i], r[i + 1], mat, col, [sg * F.lx, 0, sg * F.lz]); }
 }
 // A road wheel in the plane x (its outer face), centred at l on the ground, sg the side it faces.
-function roadWheel(B, F, x, l, sg) {
+function roadWheel(B, F, x, l, sg, distant) {
   const R = 0.5, w = 0.32, N = 20, out = [sg * F.tx, 0, sg * F.tz], P = (d, r, t) => pt(F, x - sg * d, l + r * Math.cos(t), R + 0.01 + r * Math.sin(t));
   const circle = (d, r) => Array.from({ length: N + 1 }, (_, i) => P(d, r, i / N * 2 * Math.PI));
   const hint = [F.lx * -1, 0, F.lz * -1];                                      // (the middle of the circle, t = pi)
-  B.skin([circle(w, R), circle(0.05, R)], SM.RUBBER, GRAPHITE, hint);
-  B.skin([circle(0.05, R), circle(0, R - 0.05), circle(0.02, 0.3)], SM.RUBBER, GRAPHITE, out);
-  B.skin([circle(0.02, 0.3), circle(0.1, 0.26), circle(0.12, 0.13)], SM.GALV, [0.8, 0.8, 0.8], out);
-  B.skin([circle(0.12, 0.13), circle(0.02, 0.11), circle(0.0, 0.02)], SM.PAINT, ALLOY, out);
+  // Below five pixels per wheel keep each material and bevel boundary,
+  // sharing the same vertices with a ten-sided rim and tread.
+  const band = (rows, ...surface) => {
+    const base = B.mb.vcount, across = (rows.length - 1) * (N + 1);
+    B.skin(rows, ...surface);
+    for (let i = base; i < base + N; i += 2) {
+      const j = i + across;
+      distant.push(i, j, j + 2, i, j + 2, i + 2);
+    }
+  };
+  band([circle(w, R), circle(0.05, R)], SM.RUBBER, GRAPHITE, hint);
+  band([circle(0.05, R), circle(0, R - 0.05), circle(0.02, 0.3)], SM.RUBBER, GRAPHITE, out);
+  band([circle(0.02, 0.3), circle(0.1, 0.26), circle(0.12, 0.13)], SM.GALV, [0.8, 0.8, 0.8], out);
+  band([circle(0.12, 0.13), circle(0.02, 0.11), circle(0.0, 0.02)], SM.PAINT, ALLOY, out);
 }
 
 // A parked team transporter, tail at l0 and nose toward +l: a pearl trailer with rounded edges, the team's colour
 // sweeping up its flanks to the nose and its name on them, side skirts, and a cab-over tractor in the team's colour.
 function transporter(B, F, a, l0, id) {
+  const distant = [], mb = B.mb;
+  let first = mb.icount;
   const a1 = a + 2.55, L = 13.4, nose = l0 + L, primary = TEAMS[id].primary, team = lin(primary).map((v) => v * 0.7 + 0.02);
   bodywork(B, F, [[l0, 0.06], [l0 + 0.06, 0], [nose - 0.25, 0], [nose, 0.12]].map(([l, d]) => [l, rounded(a + d, a1 - d, 1.08 + d, 4 - d, 0.13)]), SM.PAINT, PEARL);
   for (const [x, sg] of [[a - 0.006, -1], [a1 + 0.006, 1]]) {
@@ -315,7 +331,7 @@ function transporter(B, F, a, l0, id) {
     B.sign(pt(F, x + sg * 0.004, l0 + 5.2, 2.85), [-sg * F.lx, 0, -sg * F.lz], 6.4, 0.9, SIGNS.team(id), [1, 1, 1], SM.SIGN, out);
     // skirt between the wheels, and the shadow line of the chassis above it
     B.quad(Q(l0 + 5.4, 0.36), Q(l0 + 10.6, 0.36), Q(l0 + 10.6, 1.0), Q(l0 + 5.4, 1.0), SM.PAINT, PEARL, out);
-    B.quad(pt(F, x - sg * 0.12, l0 + 0.1, 0.8), pt(F, x - sg * 0.12, nose - 0.1, 0.8), pt(F, x - sg * 0.12, nose - 0.1, 1.1), pt(F, x - sg * 0.12, l0 + 0.1, 1.1), SM.PAINT, GRAPHITE, out);
+    B.panel(F, x - sg * 0.12, l0 + 0.1, nose - 0.1, 0.8, 1.1, SM.PAINT, GRAPHITE, out);
   }
   B.box(F, a + 0.14, a1 - 0.14, l0 - 0.01, l0 + 0.02, 1.3, 3.8, SM.PAINT, [0.5, 0.505, 0.51], 'btf');
   B.box(F, a1 - 1.29, a1 - 1.26, l0 - 0.02, l0, 1.3, 3.8, SM.PAINT, GRAPHITE, 'bt');
@@ -331,9 +347,13 @@ function transporter(B, F, a, l0, id) {
     B.box(F, ...[x + sg * 0.12, x + sg * 0.3].sort((p, q) => p - q), c1 - 0.42, c1 - 0.32, 2.2, 2.85, SM.PAINT, GRAPHITE, '');
     B.beam(pt(F, x, c1 - 0.45, 2.75), pt(F, x + sg * 0.16, c1 - 0.38, 2.75), 0.04, 0.05, 0.05, SM.PAINT, GRAPHITE);
     B.box(F, ...[x - sg * 0.55, x - sg * 0.18].sort((p, q) => p - q), c1 - 0.04, c1 + 0.012, 0.85, 1.05, SM.GALV, [0.8, 0.8, 0.8], 'n');
-    for (const l of [l0 + 1.6, l0 + 2.95, l0 + 4.3, nose - 0.35, c1 - 0.85]) roadWheel(B, F, x, l, sg);
+    distant.push(...mb.idx.subarray(first, mb.icount));
+    for (const l of [l0 + 1.6, l0 + 2.95, l0 + 4.3, nose - 0.35, c1 - 0.85]) roadWheel(B, F, x, l, sg, distant);
+    first = mb.icount;
   }
   B.box(F, a + 0.5, a1 - 0.5, c1 - 0.05, c1 + 0.008, 1.2, 1.65, SM.PAINT, GRAPHITE, 'n');
+  distant.push(...mb.idx.subarray(first, mb.icount));
+  return distant;
 }
 
-export { walk, taper, bladePortal, ledMast, BLADE, bladeShape, roofBlade, finScreen, bspline, along, skins, wrapSign, wingStyle, fairStations, brakePylon, marshalPod, transporter };
+export { walk, taper, ring, rounded, bladePortal, ledMast, BLADE, bladeShape, roofBlade, finScreen, bspline, along, skins, wrapSign, wingStyle, fairStations, brakePylon, marshalPod, transporter };

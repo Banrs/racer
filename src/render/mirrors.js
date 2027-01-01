@@ -1,55 +1,27 @@
-// Rear-view mirrors and the rear-view camera's screen of the car the camera follows, with real reflections.
-//
-// What a mirror shows is the scene itself, rendered each frame from the mirror's own viewpoint through the same deferred
-// pipeline as the main view (renderer.js): the same G-buffer of every drawable but grass (skipMirror),
-// the same lighting pass (sun, cascades, the probe volume's diffuse light, lamps and headlamps, rain on the surfaces,
-// sky, clouds and fog), so a car behind is lit, shadowed and wet in the mirror as it is when it passes.
-// A mirror's view is the planar-reflection camera of real-time rendering: the eye reflected in the mirror's plane,
-// looking through the mirror (Akenine-Moller et al., "Real-Time Rendering", 4th ed., 2018, on planar reflections).
-// Its frustum is the off-axis one through the mirror's outline with its near plane in the mirror's plane, the
-// "generalized perspective projection" of a viewer through a fixed window (Kooima, 2008): the projection plane is the
-// glass itself, so nothing behind the glass (the housing, the car) is drawn and the picture maps onto the glass texel
-// for texel. This is what Lengyel's oblique near plane does for a view kept on the eye's axis (Lengyel, "Oblique View
-// Frustum Depth Projection and Clipping", JGT 10(2), 2005); a frustum turned to face the plane makes the near plane
-// the clip plane by construction, and keeps reversed-Z depth exact. Racing simulators render their mirrors as views of
-// their own too, and offer the trade as settings (Assetto Corsa Competizione: the rear-view mirrors' resolution, their
-// visibility distance and a frame-rate limit), here made by the glass's size on screen and by the effects cut below.
-//
-// A convex mirror has no single virtual eye: each point of the glass reflects about its own normal. Its view is taken
-// from the paraxial image of the eye in it (the mirror equation, 1/s_o + 1/s_i = 2/R, with R < 0 for a convex face:
-// the image sits behind the glass, nearer than the eye's distance), with a frustum wide enough for every reflected
-// direction across the glass; each pixel of the glass then reads the true reflected ray's direction from that picture,
-// corrected once for parallax by the picture's own depth (where a near object stands off the ray). The residual is of
-// the order of the glass's size, a few centimetres, against objects metres away.
-//
-// The rear-view camera's screen (LMH: cameras and screens for rear vision are allowed, carassets.js) is a camera at
-// the tail whose picture the screen shows mirrored left to right, as a mirror would, at the panel's luminance; it is
-// redrawn at the camera's frame rate (60 per second, Gentex), not the game's.
-//
-// Cost (renderer.js: only the mirrors on screen, of the followed car only): the shared G-buffer, the probe volume's
-// diffuse light (gi.js) and the lighting and atmosphere passes, at about the glass's size on screen; cut: screen-space
-// ambient occlusion and reflections (the lighting pass's environment and probes stand in), the traced diffuse light of
-// Ultra (the probes stand in), the froxel volume, traced clouds (the cloud panorama stands in) and falling rain
-// streaks (volumetric spray/smoke/dust puffs ARE drawn). Trees and terrain take one culling for all views.
+// Render each mirror at its projected size, sharing one vegetation dispatch across the exact views.
+// Use the main deferred shaders with probe lighting, the cloud panorama and depth-faded spray. Omit
+// grass, screen-space occlusion, traced reflections, froxels and rain streaks.
+// Reflect the eye across the mirror plane (Akenine-Möller et al. 2018). A Kooima (2008) off-axis frustum makes
+// the glass the near plane, clipping the housing while preserving reversed Z (cf. Lengyel 2005).
+// For a convex mirror, centre the view at the paraxial image of the eye. Fit all reflected directions and
+// correct each pixel once for parallax using reflected depth. Nearby occlusions can still err by a few
+// centimetres.
+// Rear cameras feed a horizontally reversed display at 60 Hz (Gentex).
+import { bindings, uniform, read } from './bindings.js';
 import { gpu, texture, uniformBuffer, storageBuffer, shader, renderPipeline, computePassPipeline, sampler, bindGroup, entryBindGroup, vertexBuffer, indexBuffer, dispatch2D, clearTextures } from '../gpu/device.js';
 import { v3, m4, sphereInFrustum, clamp } from '../core/math.js';
-import { V, WGSL_VIEW, WGSL_COMMON, WGSL_BRDF, GBUFFER_FORMATS, DEPTH_FORMAT, HDR_FORMAT, transparentTargets, halton } from './common.js';
+import { V, WGSL_VIEW, WGSL_BRDF, GBUFFER_FORMATS, DEPTH_FORMAT, HDR_FORMAT, transparentTargets, halton, WGSL_SHARED } from './common.js';
 import { ZONE } from '../world/carslot.js';
+import { GT3_SCREEN, sampleRear } from './rearview.js';
 
 // cars.runs index of the first mirror view (0 is the main view, 1 to 4 the shadow cascades)
 const MIRROR_RUNS = 5;
-const SLOTS = 3;
+const MIRROR_SLOTS = 3;
 
-// ---- the glass: aluminium behind float glass (second-surface mirror)
-// Aluminium's optical constants (Rakic, "Algorithm for the determination of intrinsic optical constants of metal
-// films: application to aluminum", Appl. Opt. 34, 4755, 1995) at 652, 564 and 443 nm, for r, g, b; the glass a
-// soda-lime float glass of n = 1.52 (EN 572-2), 2 mm thick, whose light transmittance is 91% (Pilkington Optifloat
-// Clear 2 mm, EN 410): its internal transmittance follows from the two surfaces' Fresnel loss. The metal under the
-// glass reflects |(n_g - N) / (n_g + N)|^2, N = n + ik; the mirror as a whole, the front face's Fresnel reflection plus
-// the metal's light seen through the glass twice, with the reflections between the two summed:
-//   R = F + (1 - F)^2 rho T^2 / (1 - F rho T^2).
-// That is 85 to 87% (a touch blue, as an aluminium mirror is), within the 80-90% of aluminium-backed mirrors and above
-// the 40% UN ECE R46 asks of a road car's (6.1.2.2.5).
+// Second-surface aluminium mirror. Use Rakić (1995) optical constants at 652, 564 and 443 nm. Derive internal
+// transmittance T from 91% through 2 mm Optifloat Clear (EN 410, n=1.52). Sum the internal reflections with
+// metal reflectance ρ and glass Fresnel F.
+// R = F + (1−F)²ρT² / (1−FρT²), about 85–87%.
 const N_GLASS = 1.52;
 const F0_GLASS = ((N_GLASS - 1) / (N_GLASS + 1)) ** 2;
 const AL_NK = [[1.5724, 7.7354], [1.0728, 6.7839], [0.6079, 5.3676]];
@@ -67,74 +39,73 @@ const MIRROR_RGB = AL_UNDER_GLASS.map((rho) => {
 // What sets a view's size: at least this many display pixels across and up the glass on screen, or it is left to the
 // cheap reflection of the G-buffer (cars.js ZONE.MIRROR).
 const MIN_PX = [24, 8];
-// The main view's metered exposure on a sunlit afternoon (measured: Sarthe, dusk(-1), the meter at the ceiling of its
-// band, 1.18e-4): the light in which the rear-view screen runs at its full luminance.
+// Use the main camera's adapted daylight reference only to set LCD brightness
+// and a night gain ceiling. The rear camera meters its own view.
 const DAY_EXPOSURE = 1.18e-4;
-// The rear-view screen's white as a share of the display's white (its picture rolls off below that: COMPOSITE).
-const SCREEN_WHITE = 0.85;
+// Let the head move a little without replacing a whole row of samples.
+function viewPixels(size, last, lo, hi) {
+  const n = Math.ceil(size);
+  return clamp(Math.abs(n - last) <= Math.max(1, last / 32) ? last : n, lo, hi);
+}
 const ROUND = 64;
 const IDLE_FREE_FRAMES = 120;
 const QUALITY = {
-  low:    { enabled: false, scale: 0,    maxTex: [0, 0] },
-  medium: { enabled: true,  scale: 0.5,  maxTex: [512, 256] },
-  high:   { enabled: true,  scale: 0.65, maxTex: [768, 256] },
-  ultra:  { enabled: true,  scale: 0.85, maxTex: [1024, 320] },
+  low:    { hz: 15, scale: 0.4,  maxTex: [256, 128] }, // rear camera only
+  medium: { hz: 30, scale: 0.5,  maxTex: [512, 256] },
+  high:   { hz: 60, scale: 0.65, maxTex: [768, 256] },
+  ultra:  { hz: 60, scale: 0.85, maxTex: [1024, 320] },
 };
 
-// The rear-view camera's auto exposure: the mean log luminance of its picture (16 x 16 samples of it) between the
-// same percentiles as the main view's meter (post.js: 40 and 93%, so a dark sky does not push a night picture's
-// lit road to white), brought to mid grey by day, 0.18 (the "key" of a normal scene: Reinhard et al., "Photographic Tone
-// Reproduction for Digital Images", SIGGRAPH 2002), clamped around the driver's adapted exposure (mu.q.z) so night
-// views stay authentically dark instead of cranking ISO up to daytime brightness.
+// Centre-weighted log luminance with a finite range about the driver’s adaptation.
+// Each of 64 lanes meters four cells of the image. Ignore isolated headlamp peaks
+// and black borders. Six reductions replace the 256-element bitonic sort.
 const METER_WGSL = /* wgsl */`
 ${WGSL_VIEW}
-// rect: xy = the picture's share of its layer, z = layer; p: x = key, y = blend (1: snap), zw = band; q: xy = percentiles, z = adapted exposure
-struct MeterU { rect: vec4f, p: vec4f, q: vec4f }
+struct MeterU { rect: vec4f, p: vec4f }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> mu: MeterU;
 @group(0) @binding(2) var pic: texture_2d_array<f32>;
 @group(0) @binding(3) var<storage, read_write> meter: array<f32, 4>;
-var<workgroup> acc: array<f32, 256>;
-@compute @workgroup_size(16, 16) fn main(@builtin(local_invocation_index) li: u32, @builtin(local_invocation_id) id: vec3u) {
-  let dims = vec2f(textureDimensions(pic).xy);
-  let uv = (vec2f(id.xy) + 0.5) / 16.0 * mu.rect.xy;
-  let c = textureLoad(pic, vec2i(uv * dims), i32(mu.rect.z), 0).rgb / max(view.preExp.x, 1e-12);
-  acc[li] = log2(max(dot(c, vec3f(0.2126, 0.7152, 0.0722)), 1e-4));
-  workgroupBarrier();
-  // (sorted: a bitonic sort of the 256 samples)
-  for (var k = 2u; k <= 256u; k = k << 1u) {
-    for (var j = k >> 1u; j > 0u; j = j >> 1u) {
-      let o = li ^ j;
-      if (o > li) {
-        let x = acc[li]; let y = acc[o];
-        if ((x > y) == ((li & k) == 0u)) { acc[li] = y; acc[o] = x; }
-      }
-      workgroupBarrier();
-    }
+var<workgroup> acc: array<vec2f, 64>;
+@compute @workgroup_size(64) fn main(@builtin(local_invocation_index) lane: u32) {
+  let dims = vec2f(textureDimensions(pic).xy) * mu.rect.xy;
+  var sum = vec2f(0.0);
+  for (var i = lane; i < 256u; i += 64u) {
+    let uv = (vec2f(f32(i & 15u), f32(i >> 4u)) + 0.5) / 16.0;
+    let c = textureLoad(pic, vec2i(uv * dims), i32(mu.rect.z), 0).rgb;
+    let y = clamp(dot(c, vec3f(0.2126, 0.7152, 0.0722)) * 8.0, 0.004, 3.5);
+    let d = uv - vec2f(0.5, 0.56);
+    sum += vec2f(log2(y), 1.0) / (1.0 + 9.0 * dot(d, d));
   }
-  if (li == 0u) {
-    let i0 = u32(mu.q.x * 256.0); let i1 = max(u32(mu.q.y * 256.0), i0 + 1u);
-    var sum = 0.0;
-    for (var i = i0; i < i1; i++) { sum += acc[i]; }
-    let guide = select(view.sunColor.w, mu.q.z, mu.q.z > 0.0);
-    let goal = clamp(mu.p.x / exp2(sum / f32(i1 - i0)), guide * mu.p.z, guide * mu.p.w);
+  acc[lane] = sum;
+  for (var stride = 32u; stride > 0u; stride >>= 1u) {
+    workgroupBarrier();
+    if (lane < stride) { acc[lane] += acc[lane + stride]; }
+  }
+  if (lane == 0u) {
+    let gain = clamp(mu.p.x * exp2(-acc[0].x / acc[0].y), 0.03, mu.p.z);
+    let goal = gain * view.preExp.x * 8.0;
     let prev = meter[0];
-    meter[0] = select(exp2(mix(log2(max(prev, 1e-30)), log2(goal), mu.p.y)), goal, prev <= 0.0 || mu.p.y >= 1.0);
+    let k = select(mu.p.y, mu.p.w, prev > goal);
+    let e = select(exp2(mix(log2(max(prev, 1e-30)), log2(goal), k)), goal, prev <= 0.0 || k >= 1.0);
+    meter[0] = e;
+    // Store conversion with the captured frame. The main exposure can change
+    // between video frames, even while the scene is paused.
+    meter[1] = e / max(view.preExp.x, 1e-12);
   }
 }`;
 
 // the composite: the glass of the followed car's mirrors drawn again in the forward transparent pass (renderer.js),
 // over the lit G-buffer, with what each mirror's view saw
 const COMPOSITE_WGSL = /* wgsl */`
-${WGSL_VIEW}
-${WGSL_COMMON}
+${WGSL_SHARED}
 ${WGSL_BRDF}
 struct Face {
-  c: vec4f,        // centre of the glass (world), w = kind: 0 not drawn this frame, 1 mirror, 2 camera screen
+  c: vec4f,        // centre of the glass from main eye, w = kind: 0 not drawn this frame, 1 mirror, 2 camera screen
   u: vec4f,        // across the glass (world), w = half width (m)
   v: vec4f,        // up the glass, w = half height
   n: vec4f,        // its normal, toward the viewer, w = curvature across (1 / m, 0 flat)
-  o: vec4f,        // the view's eye (world), w = curvature up the glass
+  o: vec4f,        // the reflected eye from main eye, w = curvature up the glass
   rect: vec4f,     // xy = the view's share of its layer (w / W, h / H), z = its near plane (m), w = 1: the screen's
                    // picture was not redrawn this frame
   refl: vec4f,     // mirror: rgb = the aluminium's reflectance under the glass, w = the glass's internal transmittance
@@ -143,14 +114,12 @@ struct Face {
   vp: mat4x4f,     // the view's view-projection (no jitter)
   pvp: mat4x4f,    // last frame's
 }
-struct MirrorU { faces: array<Face, ${SLOTS}> }
-@group(0) @binding(0) var<uniform> view: View;
-@group(0) @binding(1) var<uniform> mu: MirrorU;
-@group(0) @binding(2) var mHdr: texture_2d_array<f32>;
-@group(0) @binding(3) var mDepth: texture_depth_2d_array;
-@group(0) @binding(4) var mVel: texture_2d_array<f32>;
-@group(0) @binding(5) var lin: sampler;
-@group(0) @binding(6) var<storage, read> meter: array<f32, 4>;    // the rear-view camera's exposure (METER_WGSL)
+struct MirrorU { faces: array<Face, ${MIRROR_SLOTS}>, radar: vec4f, tracked: array<vec4f, 4> }
+${bindings({
+  view: uniform('View'), mu: uniform('MirrorU'), mHdr: 'texture_2d_array<f32>',
+  mDepth: 'texture_depth_2d_array', mVel: 'texture_2d_array<f32>', lin: 'sampler',
+  meter: read('array<f32, 4>'),  // the rear-view camera's exposure (METER_WGSL)
+})}
 struct VIn {
   @location(0) pos: vec4f,                                   // MODEL-frame position, w = face index
   @location(4) m0: vec4f, @location(5) m1: vec4f, @location(6) m2: vec4f,
@@ -158,18 +127,17 @@ struct VIn {
 }
 struct VOut {
   @builtin(position) pos: vec4f,
-  @location(0) wp: vec3f, @location(1) cur: vec4f, @location(2) prev: vec4f,
+  @location(0) relative: vec3f, @location(1) cur: vec4f, @location(2) prev: vec4f,
   @location(3) @interpolate(flat) face: u32,
 }
-fn xf(r0: vec4f, r1: vec4f, r2: vec4f, p: vec3f) -> vec3f { return vec3f(dot(r0.xyz, p) + r0.w, dot(r1.xyz, p) + r1.w, dot(r2.xyz, p) + r2.w); }
 @vertex fn vs(v: VIn) -> VOut {
   var o: VOut;
-  let wp = xf(v.m0, v.m1, v.m2, v.pos.xyz);
-  let pp = xf(v.p0, v.p1, v.p2, v.pos.xyz);
-  o.pos = view.viewProj * vec4f(wp, 1.0);
-  o.wp = wp;
-  o.cur = view.viewProjNJ * vec4f(wp, 1.0);
-  o.prev = view.prevViewProjNJ * vec4f(pp, 1.0);
+  let p = localPoint(v.m0, v.m1, v.m2, v.pos.xyz, view.camPos.xyz, view.eyeLo.xyz);
+  let pp = localPoint(v.p0, v.p1, v.p2, v.pos.xyz, view.prevEye.xyz, view.prevEyeLo.xyz);
+  o.pos = projectLocal(view.viewProj, p);
+  o.relative = p;
+  o.cur = projectLocal(view.viewProjNJ, p);
+  o.prev = projectLocal(view.prevViewProjNJ, pp);
   o.face = u32(v.pos.w + 0.5);
   return o;
 }
@@ -178,14 +146,47 @@ fn pictureUV(m: mat4x4f, q: vec4f) -> vec3f {
   let c = m * q;
   return vec3f(ndcToUv(c.xy / max(abs(c.w), 1e-6) * sign(c.w)), c.w);
 }
+// Draw in physical camera pixels, left and right as seen by the driver. One second on
+// the left gauge spans two major divisions. A dark edge keeps marks visible against sky.
+// The rear camera saturates before the LCD picture is enlarged. Filtering raw
+// irradiance first would let a single headlamp bleach its dark neighbours.
+fn videoAt(p: vec2i, layer: i32) -> vec3f {
+  let x = max(textureLoad(mHdr, p, layer, 0).rgb, vec3f(0.0)) * meter[1];
+  return x / (1.0 + x);
+}
+fn rearInk(channel: vec3f, p: vec2f, width: f32) -> vec3f {
+  var col = channel;
+  let tick = abs(fract((p.y - 46.0) / 95.0 + 0.5) - 0.5) * 95.0;
+  let line = max(abs(p.x - 44.0) - select(2.5, 13.0, tick < 3.0), abs(p.y - 236.0) - 192.0);
+  col = mix(col, vec3f(0.005), 1.0 - smoothstep(2.0, 2.0 + width, line));
+  col = mix(col, vec3f(0.97), 1.0 - smoothstep(-width, width, line));
+  for (var k = 0u; k < u32(mu.radar.y); k++) {
+    let mark = mu.tracked[k];
+    let color = select(select(vec3f(0.01, 0.9, 0.025), vec3f(1.0, 0.8, 0.0), mark.z > 10.0), vec3f(1.0, 0.01, 0.0), mark.z >= 20.0);
+    let q = p - mark.xy * vec2f(800.0, 480.0);
+    let tri = max(abs(q.x) + q.y * 0.49, -q.y - 50.0);
+    let gap = abs(p - vec2f(44.0, 426.0 - 190.0 * mark.w));
+    let d = min(tri, select(1000.0, max(gap.x - 19.0, gap.y - 9.0), mark.w <= 2.0));
+    col = mix(col, vec3f(0.0), 1.0 - smoothstep(3.0, 3.0 + width, d));
+    col = mix(col, color, 1.0 - smoothstep(-width, width, d));
+  }
+  if (select(mu.radar.z, mu.radar.w, p.x > 400.0) > 0.0) {
+    let x = min(p.x, 800.0 - p.x); let y = abs(p.y - 64.0);
+    let d = min(max(y - (x - 10.0) * 0.8, x - 64.0), max(y - 18.0, abs(x - 93.0) - 33.0));
+    col = mix(col, vec3f(0.0), 1.0 - smoothstep(3.0, 3.0 + width, d));
+    col = mix(col, vec3f(1.0, 0.0, 0.0), 1.0 - smoothstep(-width, width, d));
+  }
+  return col;
+}
+
 struct COut { @location(0) color: vec4f, @location(1) velocity: vec4f, @location(2) masks: vec4f }
 @diagnostic(off, derivative_uniformity)
 @fragment fn fs(in: VOut) -> COut {
   let F = mu.faces[in.face];
   let kind = F.c.w;
   if (kind < 0.5) { discard; }
-  let I = normalize(in.wp - view.camPos.xyz);
-  let d = in.wp - F.c.xyz;
+  let I = normalize(in.relative);
+  let d = in.relative - F.c.xyz;
   let a = dot(d, F.u.xyz); let b = dot(d, F.v.xyz);
   var uv = vec2f(0.0); var R = vec3f(0.0); var cosI = 1.0;
   let screen = kind > 1.5;
@@ -206,8 +207,9 @@ struct COut { @location(0) color: vec4f, @location(1) velocity: vec4f, @location
       let dz = textureLoad(mDepth, px, i32(in.face), 0);
       if (dz > 0.0) {
         let z = F.rect.z / dz;
-        let t = (z - dot(in.wp - F.o.xyz, F.n.xyz)) / max(dot(R, F.n.xyz), 0.05);
-        let q = pictureUV(F.vp, vec4f(in.wp + R * max(t, 0.0), 1.0));
+        let rayOrigin = in.relative - F.o.xyz;
+        let t = (z - dot(rayOrigin, F.n.xyz)) / max(dot(R, F.n.xyz), 0.05);
+        let q = pictureUV(F.vp, vec4f(rayOrigin + R * max(t, 0.0), 0.0));
         // (taken only where the picture there shows the same surface: beside the edge of something near, the car's
         // own wing against the road behind it, the step landed on the other surface and drew it out in a smear)
         let px2 = vec2i(clamp(q.xy * F.rect.xy, vec2f(0.0), F.rect.xy - 1e-4) * dims);
@@ -222,7 +224,6 @@ struct COut { @location(0) color: vec4f, @location(1) velocity: vec4f, @location
   let dims = vec2f(textureDimensions(mHdr).xy);
   let inside = all(uv >= vec2f(0.0)) && all(uv <= vec2f(1.0));
   let uvL = clamp(uv * F.rect.xy, 0.5 / dims, F.rect.xy - 0.5 / dims);
-  let L = textureSampleLevel(mHdr, lin, uvL, layer, 0.0).rgb;     // pre-exposed, as the main view's targets
   // What the picture's content did since last frame, in its own uv: the view's motion vectors where it saw a surface;
   // the sky moves with the view's turn alone. A screen holding its last picture shows no motion.
   var vm = vec2f(0.0);
@@ -234,10 +235,7 @@ struct COut { @location(0) color: vec4f, @location(1) velocity: vec4f, @location
       if (pu.z > 0.0) { vm = uv - pu.xy; }
     }
   }
-  // On screen: the glass moves with the car (its own motion vector) and the picture moves across the glass. The
-  // picture's motion vm (its uv) is carried to the screen through the inverse of the map's derivatives (uv per pixel),
-  // so the upscaler reprojects the reflection by its own motion, not the glass's (FSR 3.1's motion vectors are per
-  // pixel of what the pixel shows; a reflection is "composited" content of its own).
+  // The glass follows the car. Preserve its velocity and flag the moving picture as composited content for FSR.
   var vel = velocityFrom(in.cur, in.prev);
   let act = !screen || all(abs(vec2f(a / (F.u.w * F.scr.z), b / (F.v.w * F.scr.w))) <= vec2f(1.0));
   let det = dx.x * dy.y - dy.x * dx.y;
@@ -251,16 +249,25 @@ struct COut { @location(0) color: vec4f, @location(1) velocity: vec4f, @location
   // any composited layer whose disocclusions the glass's depth cannot reveal)
   o.masks = vec4f(0.0, select(0.0, 0.35, act), 0.0, 0.0);
   if (screen) {
-    // An LCD shows what the camera encodes: the scene through the camera's exposure (its own auto exposure, METER_WGSL)
-    // and a highlight roll-off (x / (1 + x)), at the panel's peak luminance over its black level. Active pixels replace
-    // the underlying G-buffer (0.92 premultiplied alpha leaves a subtle cover-glass sheen); bezel pixels stay untouched.
-    let x = max(L / max(view.preExp.x, 1e-12), vec3f(0.0)) * meter[0];
-    let lum = F.scr.y + (F.scr.x - F.scr.y) * x / (1.0 + x);
+    // Only the active rectangle belongs to this camera. The unused part of
+    // the texture can hold pixels from a previous, larger view.
+    let p = max(uvL * dims - 0.5, vec2f(0.0));
+    let lo = vec2i(p);
+    let hi = min(lo + 1, vec2i(round(F.rect.xy * dims)) - 1);
+    let a0 = mix(videoAt(lo, layer), videoAt(vec2i(hi.x, lo.y), layer), fract(p.x));
+    let a1 = mix(videoAt(vec2i(lo.x, hi.y), layer), videoAt(hi, layer), fract(p.x));
+    var encoded = mix(a0, a1, fract(p.y));
+    if (mu.radar.x > 0.0) {
+      let px = vec2f(1.0 - uv.x, uv.y) * vec2f(800.0, 480.0);
+      encoded = rearInk(encoded, px, max(0.5, 280.0 * max(length(dx), length(dy))));
+    }
+    let lum = F.scr.y + (F.scr.x - F.scr.y) * encoded;
     o.color = vec4f(hdr3(select(vec3f(0.0), lum, act) * view.preExp.x), select(0.0, 0.92, act));
     return o;
   }
   // The mirror: the front face's Fresnel reflection and the aluminium's seen through the glass (refracted, so the
   // path in the glass grows as 1 / cos t), the reflections between them summed (see MIRROR_RGB).
+  let L = textureSampleLevel(mHdr, lin, uvL, layer, 0.0).rgb;
   let Ff = F_Schlick1(${F0_GLASS.toFixed(5)}, cosI);
   let cosT = sqrt(max(1.0 - (1.0 - cosI * cosI) / ${(N_GLASS * N_GLASS).toFixed(4)}, 0.05));
   let x = F.refl.rgb * pow(F.refl.w, 1.0 / cosT);
@@ -338,9 +345,10 @@ function mirrorFaces(model) {
     // (front: how far the mesh's glass stands out of its plane toward the viewer, the view's near plane lies past it)
     faces.push({ tris: list, C, N, U, V: Vv, hu, hv, ku, kv, front, kind: camera ? 2 : 1, camera });
   }
+  if (model.id === 'ferrari_296gt3') faces.push(GT3_SCREEN);
   // the screen first, then the mirrors by size
   faces.sort((a, b) => (b.kind - a.kind) || (b.hu * b.hv - a.hu * a.hv));
-  return faces.slice(0, SLOTS);
+  return faces.slice(0, MIRROR_SLOTS);
 }
 
 // Reflect the eye about the tangent plane, then apply the convex
@@ -356,7 +364,6 @@ function mirrorEye(out, eye, C, N, dEye, curvature) {
 
 const CORNERS4 = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
 const TAPS3 = [-1, 0, 1];
-const SIGNS2 = [-1, 1];
 const v3add = (out, a, b, s = 1) => { out[0] = a[0] + b[0] * s; out[1] = a[1] + b[1] * s; out[2] = a[2] + b[2] * s; return out; };
 const v3sub = (out, a, b) => { out[0] = a[0] - b[0]; out[1] = a[1] - b[1]; out[2] = a[2] - b[2]; return out; };
 const v3dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -369,34 +376,32 @@ class Mirrors {
     this.scale = QUALITY.high.scale;
     this.maxTex = QUALITY.high.maxTex;
     this.views = [];
-    for (let k = 0; k < SLOTS; k++) { const v = new View('mirror' + k); v.isMirror = true; this.views.push(v); }
-    this.union = new View('mirror-union');
-    this.union.isMirror = true;
+    for (let k = 0; k < MIRROR_SLOTS; k++) { const v = new View('mirror' + k); v.isMirror = true; this.views.push(v); }
     this.active = [];            // this frame's faces: pooled slot entries
-    this._renderList = [];       // those of them rendered this frame
+    this.renderList = [];       // those of them rendered this frame
     // (a slot keeps its view from the last frame it was valid in: a held camera picture shows it again)
     this._slotPool = this.views.map((mv, k) => ({ k, mv, valid: false, f: null, C: [0, 0, 0], N: [0, 0, 0], U: [0, 0, 0], V: [0, 0, 0], O: [0, 0, 0], w: 0, h: 0, held: false, near: 0.05, fresh: false }));
     this._s0 = [0, 0, 0]; this._s1 = [0, 0, 0]; this._s2 = [0, 0, 0]; this._s3 = [0, 0, 0];
     this._s4 = [0, 0, 0]; this._s5 = [0, 0, 0]; this._s6 = [0, 0, 0]; this._s7 = [0, 0, 0];
     this._px = [0, 0]; this._px0 = [0, 0]; this._px1 = [0, 0]; this._px2 = [0, 0]; this._px3 = [0, 0];
     this._tan = [0, 0, 0, 0];
-    this._uPts = Array.from({ length: SLOTS * 4 }, () => [0, 0, 0]);
-    this._uDirs = Array.from({ length: SLOTS * 4 }, () => [0, 0, 0]);
     this.count = 0;              // views rendered or shown this frame
     this.rendering = false;      // any of them rendered this frame (not a held camera picture)
-    this.data = new Float32Array(SLOTS * 64);
+    this.data = new Float32Array(MIRROR_SLOTS * 64 + 20);
+    this.radar = this.data.subarray(-20);
     this.size = [0, 0];
     this.faceCache = new Map();
     this.meshCache = new Map();
-    this.camClock = 0;
+    this.camClock = this.captureDt = this.radarDt = 0;
     this._idleFrames = 0;
     this.dirty = true;
   }
 
   setQuality(q) {
     const cfg = QUALITY[q] || QUALITY.high;
-    this.enabled = cfg.enabled;
+    this.videoOnly = q === 'low';
     this.scale = cfg.scale;
+    this.cameraHz = cfg.hz;
     this.maxTex = cfg.maxTex;
     if (!this.enabled || (this.t && (this.size[0] > this.maxTex[0] || this.size[1] > this.maxTex[1]))) this._freeTargets();
   }
@@ -417,7 +422,7 @@ class Mirrors {
 
   async init() {
     this.ubo = uniformBuffer('mirrors', this.data.byteLength);
-    this.meterU = uniformBuffer('mirror-meter-u', 48); this.meterData = new Float32Array(12);
+    this.meterU = uniformBuffer('mirror-meter-u', 32); this.meterData = new Float32Array(8);
     this.meterBuf = storageBuffer('mirror-meter', 16);
     this.meterSlot = -1; this.meterOn = false;
     this.meterPipe = await computePassPipeline('mirror-meter', METER_WGSL, 'main');
@@ -448,6 +453,15 @@ class Mirrors {
     if (m) return m;
     const P = model.body.positions, I = model.body.indices, verts = [], idx = [];
     faces.forEach((f, k) => {
+      if (!f.tris) {
+        const base = verts.length / 4;
+        for (const [u, v] of CORNERS4) {
+          for (let j = 0; j < 3; j++) verts.push(f.C[j] + u * f.hu * f.U[j] + v * f.hv * f.V[j]);
+          verts.push(k);
+        }
+        idx.push(base, base + 1, base + 2, base + 2, base + 3, base);
+        return;
+      }
       for (const t of f.tris) for (let j = 0; j < 3; j++) { const q = I[t + j] * 3; idx.push(verts.length / 4); verts.push(P[q], P[q + 1], P[q + 2], k); }
     });
     m = { vb: vertexBuffer('mirror-glass', new Float32Array(verts)), ib: indexBuffer('mirror-glass-ib', new Uint32Array(idx)), count: idx.length };
@@ -466,10 +480,10 @@ class Mirrors {
     const g = GBUFFER_FORMATS.slice(0, 3).map((f, i) => texture('mirror-g' + i, f, W, H, { usage: RT }));
     const t = this.t = {
       g0: g[0], g1: g[1], g2: g[2], lit: texture('mirror-lit', HDR_FORMAT, W, H, { usage: RT }), masks: texture('mirror-masks', 'rgba8unorm', W, H, { usage: RT }),
-      gi: texture('mirror-gi', 'rgba16float', hw, hh, { usage: ST }), spec: texture('mirror-gi-spec', 'rgba16float', hw, hh, { usage: ST }),
-      hdr: texture('mirror-hdr', HDR_FORMAT, W, H, { usage: RT | GPUTextureUsage.COPY_SRC, layers: SLOTS }),   // (copy: developer read-backs)
-      vel: texture('mirror-velocity', GBUFFER_FORMATS[3], W, H, { usage: RT | GPUTextureUsage.COPY_SRC, layers: SLOTS }),
-      depth: texture('mirror-depth', DEPTH_FORMAT, W, H, { usage: RT, layers: SLOTS }),
+      gi: texture('mirror-gi', 'rgba16float', hw, hh, { usage: ST }), spec: texture('mirror-gi-spec', 'r32float', hw, hh, { usage: ST }),
+      hdr: texture('mirror-hdr', HDR_FORMAT, W, H, { usage: RT | GPUTextureUsage.COPY_SRC, layers: MIRROR_SLOTS }),   // (copy: developer read-backs)
+      vel: texture('mirror-velocity', GBUFFER_FORMATS[3], W, H, { usage: RT | GPUTextureUsage.COPY_SRC, layers: MIRROR_SLOTS }),
+      depth: texture('mirror-depth', DEPTH_FORMAT, W, H, { usage: RT, layers: MIRROR_SLOTS }),
     };
     const layer = (tex, k) => tex.createView({ dimension: '2d', baseArrayLayer: k, arrayLayerCount: 1 });
     this.v = {
@@ -493,10 +507,10 @@ class Mirrors {
     this.lightGroups = this.views.map((mv, k) => R.lighting.bind({
       viewUbo: mv.ubo, g0: v.g[0], g1: v.g[1], g2: v.g[2], depth: v.depth[k], lit: v.lit,
       shadows: R.shadows, atmosphere: R.atmo, farfield: R.farfield, lights: R.lights, terrain: R.terrain, noise: R.textures.noise, ao: this.dummy,
-      clouds: R.clouds, vol: R.vol, ssr: this.dummy, carUbo: R.carUbo, carShades: R._cars()?.shadeBuf, gi: v.gi, giSpec: v.spec, around: R.ssr.surroundings.buffer,
+      clouds: R.clouds, vol: R.vol, fog: R.vol.emptyView, ssr: this.dummy, carUbo: R.carUbo, carShades: R._cars()?.shadeBuf, gi: v.gi, giSpec: v.spec, around: R.ssr.surroundings.buffer,
     }));
     this.giGroups = this.views.map((mv, k) => R.gi.probeGroupFor(mv.ubo, v.depth[k], v.g[1], v.g[2], v.gi, v.spec));
-    this.group = entryBindGroup(this.pipe, COMPOSITE_WGSL, 'fs', [R.main.ubo, { buffer: this.ubo }, v.hdrA, v.depthA, v.velA, sampler('linear'), { buffer: this.meterBuf }], 'mirror-composite');
+    this.group = entryBindGroup(this.pipe, [R.main.ubo, { buffer: this.ubo }, v.hdrA, v.depthA, v.velA, sampler('linear'), { buffer: this.meterBuf }], 'mirror-composite');
     this.meterGroup = bindGroup(this.meterPipe, 0, [R.main.ubo, { buffer: this.meterU }, v.hdrA, { buffer: this.meterBuf }], 'mirror-meter');
     this.giCleared = false;
     this.dirty = false;
@@ -505,7 +519,7 @@ class Mirrors {
   // Which of the followed car's faces are on screen this frame, and their views. R: the renderer, its main view set
   // for this frame; dt: the frame's time step.
   plan(R, dt) {
-    this.active.length = 0; this._renderList.length = 0; this.count = 0; this.rendering = false;
+    this.active.length = 0; this.renderList.length = 0; this.count = 0; this.rendering = false;
     const cars = R._cars();
     const ci = cars?.cabinCar ?? -1;
     if (!this.enabled || !this.pipe || !cars?.slots || ci < 0 || ci >= cars.count || !R.terrain) {
@@ -527,8 +541,9 @@ class Mirrors {
     const xfTo = (out, p) => v3.set(out, b0 * p[0] + b1 * p[1] + b2 * p[2] + b3, b4 * p[0] + b5 * p[1] + b6 * p[2] + b7, b8 * p[0] + b9 * p[1] + b10 * p[2] + b11);
     const M = main.viewProjNJ, ow = R.outW, oh = R.outH, maxW = this.maxTex[0], maxH = this.maxTex[1];
     const screenPxTo = (out, p) => {
-      const cx = M[0] * p[0] + M[4] * p[1] + M[8] * p[2] + M[12], cy = M[1] * p[0] + M[5] * p[1] + M[9] * p[2] + M[13];
-      const cw = M[3] * p[0] + M[7] * p[1] + M[11] * p[2] + M[15];
+      const x = p[0] - eye[0], y = p[1] - eye[1], z = p[2] - eye[2];
+      const cx = M[0] * x + M[4] * y + M[8] * z, cy = M[1] * x + M[5] * y + M[9] * z;
+      const cw = M[3] * x + M[7] * y + M[11] * z;
       if (cw <= 1e-3) return false;
       out[0] = (cx / cw * 0.5 + 0.5) * ow; out[1] = (0.5 - cy / cw * 0.5) * oh;
       return true;
@@ -537,9 +552,12 @@ class Mirrors {
     const px = this._px, px0 = this._px0, px1 = this._px1, px2 = this._px2, px3 = this._px3, tan = this._tan;
     // the screen keeps its picture between the camera's frames
     this.camClock += dt;
-    let camDue = false;
+    this.captureDt += dt;
+    this.radarDt += R.simDt ?? dt;
+    let camStep = 0;
     for (let k = 0; k < faces.length; k++) {
       const f = faces[k], slot = this._slotPool[k];
+      if (this.videoOnly && f.kind !== 2) continue;
       const C = rotTo(slot.C, f.C); C[0] += b3; C[1] += b7; C[2] += b11;
       const N = rotTo(slot.N, f.N), U = rotTo(slot.U, f.U), Vv = rotTo(slot.V, f.V);
       // seen from inside the cabin only (the screen), from in front (a mirror), on screen, large enough to matter
@@ -565,23 +583,32 @@ class Mirrors {
         }
         if (!behind && (Math.min(sx1, ow) - Math.max(sx0, 0) < 4 || Math.min(sy1, oh) - Math.max(sy0, 0) < 4)) continue;
       }
-      const cap = f.camera ? f.camera.lcd : this.maxTex;
+      // Video comes first. While its previous frame is held, draw a newly
+      // visible side mirror into the existing allocation. Grow it on the
+      // next camera tick so the video never loses a frame on resize.
+      const cap = f.camera ? f.camera.lcd : this.active[0]?.held ? this.size : this.maxTex;
       // (sized as the main view renders the glass: the upscaler brings both to the display's resolution)
       const sc = this.scale * Math.min(1, R.width / R.outW);
-      const w = clamp(Math.ceil(lenU * sc), 16, Math.min(cap[0], maxW)), h = clamp(Math.ceil(lenV * sc), 8, Math.min(cap[1], maxH));
-      const mv = slot.mv, fresh = R.resetHistory || !slot.valid || slot.f !== f || !this.t || w > this.size[0] || h > this.size[1];
+      const keep = !R.resetHistory && slot.valid && slot.f === f;
+      const w = viewPixels(lenU * sc, keep ? slot.w : 0, 16, Math.min(cap[0], maxW));
+      const h = viewPixels(lenV * sc, keep ? slot.h : 0, 8, Math.min(cap[1], maxH));
+      const mv = slot.mv, fresh = !keep || !this.t || w > this.size[0] || h > this.size[1];
       slot.f = f; slot.fresh = fresh;
       if (f.kind === 2) {
-        const cam = f.camera, step = 1 / (cam.fps || 60);
-        const due = fresh || this.camClock >= step - 1e-4 || slot.w !== w || slot.h !== h;
+        const cam = f.camera, step = 1 / Math.min(this.cameraHz || 60, cam.fps || 60);
+        const due = fresh || this.camClock >= step - 1e-4;
         if (!due) {
           slot.held = true;
           this.active.push(slot);
           continue;
         }
-        camDue = true;
+        camStep = step;
         // the camera: at the tail, looking straight back, level with the car
         const O = xfTo(slot.O, cam.pos);
+        if (fresh || !cam.radar) this.radar.fill(0);
+        if (cam.radar) sampleRear(this.radar, cars, O, cam, this.radarDt, R.track?.sightLines);
+        slot.elapsed = this.captureDt;
+        this.captureDt = this.radarDt = 0;
         v3.set(s1, -b2, -b6, -b10);                    // back = -rot([0,0,1])
         v3.set(s2, b1, b5, b9);                        // up = rot([0,1,0])
         v3.normalize(s3, v3.cross(s3, s2, s1));        // right = norm(cross(up, back))
@@ -592,11 +619,8 @@ class Mirrors {
         this.active.push(slot);
         continue;
       }
-      // (A mirror is drawn every frame. Drawn every other frame, the frame between showed the last picture from where
-      // the glass now is: at speed the eye had moved a metre and more, the road beside the car stood elsewhere in
-      // it, and the two pictures alternated on the glass as a double image.)
-      // The mirror's view. Flat: the eye reflected in the glass's plane. Convex: the eye's paraxial image, nearer the
-      // glass by the mirror equation (|s_i| = 1 / (2 k + 1 / s_o), k the stronger curvature).
+      // Refresh glass every frame to avoid alternating parallax errors at speed. Convex image distance is 1/(2k
+      // + 1/s_o) for the stronger curvature k.
       const O = mirrorEye(slot.O, eye, C, N, dEye, Math.max(f.ku, f.kv));
       // the frustum: every direction the glass reflects (corners, edge middles, centre), as tangents in a camera
       // looking through the glass along its normal
@@ -629,13 +653,9 @@ class Mirrors {
       slot.w = w; slot.h = h; slot.held = false; slot.near = near;
       this.active.push(slot);
     }
-    if (camDue) {
-      // (the camera's next frame is due one period after this one; a frame the game could not show is dropped)
-      const step = 1 / (faces[0].camera?.fps || 60);
-      this.camClock = this.camClock >= step ? Math.min(this.camClock - step, step) : 0;
-    }
+    // Keep the video and its warnings together between camera ticks.
+    if (camStep) this.camClock = clamp(this.camClock - camStep, 0, camStep);
     this._clearLast();
-    for (const a of this.active) a.valid = true;
     this.count = this.active.length;
     if (!this.count) {
       if (this.t && ++this._idleFrames >= IDLE_FREE_FRAMES) this._freeTargets();
@@ -644,16 +664,14 @@ class Mirrors {
     this._idleFrames = 0;
     let W = 0, H = 0;
     for (let i = 0; i < this.count; i++) { const a = this.active[i]; if (a.w > W) W = a.w; if (a.h > H) H = a.h; }
-    if (this._targets(Math.min(maxW, Math.ceil(W / ROUND) * ROUND), Math.min(maxH, Math.ceil(H / ROUND) * ROUND))) {
-      // (new targets, their old pictures gone: a held face is dropped for this frame, and the next frame draws every one)
-      this.active = this.active.filter((a) => !a.held);
-      this.count = this.active.length;
+    this._targets(Math.min(maxW, Math.ceil(W / ROUND) * ROUND), Math.min(maxH, Math.ceil(H / ROUND) * ROUND));
+    for (const a of this.active) {
+      a.valid = true;
+      if (!a.held) this.renderList.push(a);
     }
-    for (const a of this.active) if (!a.held) this._renderList.push(a);
-    this.rendering = this._renderList.length > 0;
+    this.rendering = this.renderList.length > 0;
     if (!this.count) return;
     if (this.dirty) this._bind(R);
-    this._union(R);
     this._upload(R);
   }
 
@@ -661,16 +679,14 @@ class Mirrors {
   // distance, near plane at `near`, drawn into w x h of its layer: reversed-Z, far plane at infinity, off-axis.
   _setView(mv, R, O, right, up, back, tan, near, w, h, fresh) {
     const [l, r, b, t] = tan;
-    const P = this._proj || (this._proj = m4.create()), Wm = this._world || (this._world = m4.create());
+    const P = this._proj ??= m4.create(), Wm = this._world ??= new Float64Array(16);
     P.fill(0);
     P[0] = 2 / (r - l); P[5] = 2 / (t - b); P[8] = (r + l) / (r - l); P[9] = (t + b) / (t - b); P[11] = -1; P[14] = near;
     m4.fromBasis(Wm, right, up, back, O);
     mv.data.set(R.main.data);
     if (fresh) mv.first = true;
-    // A sub-pixel jitter, Halton (2, 3) over 8 frames as the main view's TAA: the picture is drawn once a pixel, and
-    // what is finer than its pixels (asphalt's glints under the lamps, a distant fence) aliased into a fixed pattern;
-    // jittered, the glass's pixels differ from frame to frame by that detail, which the upscaler's accumulation over
-    // the main view (the glass's own motion vectors, composite below) averages as it does the main view's.
+    // Match the main view's eight-sample Halton (2,3) jitter. Its temporal filter also integrates the reflected
+    // image.
     const ph = (R.frame % 8) + 1;
     mv.set(Wm, P, (halton(ph, 2) - 0.5) * 2 / w, (halton(ph, 3) - 0.5) * 2 / h, w, h, near);
     const d = mv.data;
@@ -681,103 +697,51 @@ class Mirrors {
     d[V.misc2] = 1; d[V.misc2 + 2] = fresh ? 1 : 0; d[V.misc2 + 3] = 1;
     d[V.outSize] = w; d[V.outSize + 1] = h; d[V.outSize + 2] = 1 / w; d[V.outSize + 3] = 1 / h;
     d[V.pad + 2] = 1;
-  }
-
-  // One frustum holding every drawn view's, for the drawables that cull once per frame (trees on the GPU, the
-  // terrain's quadtree): from behind the views' eyes, wide enough for all their near corners and directions.
-  _union(R) {
-    const list = this._renderList, nL = list.length;
-    if (!nL) return;
-    const F = this._s0, U0 = this._s1, O = this._s2, up0 = this._s3, right = this._s4, up = this._s5, negF = this._s6, tmp = this._s7;
-    v3.set(F, 0, 0, 0); v3.set(U0, 0, 0, 0);
-    const invL = 1 / nL;
-    for (let i = 0; i < nL; i++) {
-      const W = list[i].mv.world, pos = list[i].mv.pos;
-      F[0] -= W[8]; F[1] -= W[9]; F[2] -= W[10];
-      U0[0] += pos[0] * invL; U0[1] += pos[1] * invL; U0[2] += pos[2] * invL;
-    }
-    v3.normalize(F, F);
-    const pts = this._uPts, dirs = this._uDirs;
-    let np = 0;
-    for (let i = 0; i < nL; i++) {
-      const a = list[i], W = a.mv.world, P = a.mv.projNJ, pos = a.mv.pos, nr = a.near;
-      for (let ix = 0; ix < 2; ix++) for (let iy = 0; iy < 2; iy++) {
-        const tx = (SIGNS2[ix] - P[8]) / P[0], ty = (SIGNS2[iy] - P[9]) / P[5];
-        const dx = -W[8] + W[0] * tx + W[4] * ty, dy = -W[9] + W[1] * tx + W[5] * ty, dz = -W[10] + W[2] * tx + W[6] * ty;
-        const dl = Math.hypot(dx, dy, dz) || 1;
-        const dv = dirs[np], pv = pts[np];
-        dv[0] = dx / dl; dv[1] = dy / dl; dv[2] = dz / dl;
-        pv[0] = pos[0] + dx * nr; pv[1] = pos[1] + dy * nr; pv[2] = pos[2] + dz * nr;
-        np++;
-      }
-    }
-    let back = 0.5;
-    for (let i = 0; i < np; i++) {
-      v3sub(tmp, pts[i], U0);
-      const b = -v3dot(tmp, F) + 0.3;
-      if (b > back) back = b;
-    }
-    v3add(O, U0, F, -back);
-    if (Math.abs(F[1]) > 0.95) v3.set(up0, 1, 0, 0); else v3.set(up0, 0, 1, 0);
-    v3.normalize(right, v3.cross(right, F, up0));
-    v3.cross(up, right, F);
-    v3.set(negF, -F[0], -F[1], -F[2]);
-    let tx = 0.1, ty = 0.1;
-    for (let i = 0; i < np; i++) {
-      v3sub(tmp, pts[i], O);
-      let z = Math.max(v3dot(tmp, F), 1e-3);
-      tx = Math.max(tx, Math.abs(v3dot(tmp, right)) / z); ty = Math.max(ty, Math.abs(v3dot(tmp, up)) / z);
-      const q = dirs[i];
-      z = Math.max(v3dot(q, F), 1e-3);
-      tx = Math.max(tx, Math.abs(v3dot(q, right)) / z); ty = Math.max(ty, Math.abs(v3dot(q, up)) / z);
-    }
-    tx = Math.min(tx, 6); ty = Math.min(ty, 6);
-    const P = this._proj || (this._proj = m4.create()), Wm = this._world || (this._world = m4.create());
-    P.fill(0); P[0] = 1 / tx; P[5] = 1 / ty; P[11] = -1; P[14] = 0.1;
-    m4.fromBasis(Wm, right, up, negF, O);
-    const u = this.union;
-    u.data.set(R.main.data);
-    u.first = true;
-    u.set(Wm, P, 0, 0, 256, 256, 0.1);
-    u.data[V.pad + 2] = 1;
-    u.data[V.sunDir + 3] = 0;       // (no shadow-cascade lists again: the trees' cull made them for the main view)
+    // Terrain still morphs to its parent at the original ring boundaries.
+    // Match the index stride to this lens, even on narrow telephoto feeds.
+    const focal = h * P[5] / 2;
+    mv.terrainStep = focal < 110 ? 4 : focal < 680 ? 2 : 1;
+    d[V.pad + 3] = mv.terrainStep * 2 - 1;
   }
 
   _upload(R) {
-    const d = this.data;
-    d.fill(0);
+    const d = this.data, eye = R.main.pos;
+    d.fill(0, 0, MIRROR_SLOTS * 64);
     const W = this.size[0], H = this.size[1], T2 = T_GLASS * T_GLASS;
     for (let i = 0; i < this.active.length; i++) {
       const a = this.active[i], o = a.k * 64, f = a.f, mv = a.mv;
       const C = a.C, U = a.U, Vv = a.V, N = a.N, O = a.O;
-      d[o] = C[0]; d[o + 1] = C[1]; d[o + 2] = C[2]; d[o + 3] = f.kind;
+      for (let j = 0; j < 3; ++j) {
+        d[o + j] = C[j] - eye[j];
+        d[o + 16 + j] = O[j] - eye[j];
+      }
+      d[o + 3] = f.kind;
       d[o + 4] = U[0]; d[o + 5] = U[1]; d[o + 6] = U[2]; d[o + 7] = f.hu;
       d[o + 8] = Vv[0]; d[o + 9] = Vv[1]; d[o + 10] = Vv[2]; d[o + 11] = f.hv;
       d[o + 12] = N[0]; d[o + 13] = N[1]; d[o + 14] = N[2]; d[o + 15] = f.ku;
-      d[o + 16] = O[0]; d[o + 17] = O[1]; d[o + 18] = O[2]; d[o + 19] = f.kv;
+      d[o + 19] = f.kv;
       d[o + 20] = a.w / W; d[o + 21] = a.h / H; d[o + 22] = a.near; d[o + 23] = a.held ? 1 : 0;
       d[o + 24] = AL_UNDER_GLASS[0]; d[o + 25] = AL_UNDER_GLASS[1]; d[o + 26] = AL_UNDER_GLASS[2]; d[o + 27] = T2;
       if (f.camera) {
         // The panel dims as the light falls (night anti-glare dimming), and the rear camera's exposure ceiling is
         // tightened toward the driver's adapted exposure so dark wet night asphalt does not crank ISO to daytime grey.
-        const cam = f.camera, eAdapt = R.post.meteredE > 0 ? R.post.meteredE : R.exposure;
-        const dayRatio = Math.min(1, DAY_EXPOSURE / Math.max(eAdapt, 1e-12));
+        const cam = f.camera, eAdapt = Math.max(1e-12, 8 * R.preExp);
+        const dayRatio = Math.min(1, DAY_EXPOSURE / eAdapt);
         const dusk = Math.min(1, Math.sqrt(dayRatio * 6)), nightDim = 0.62 + 0.38 * dusk;
-        // An auto-brightness panel, like the steering-wheel screen (cars.js ZONE.DISPLAY): it holds a steady level
-        // on screen, its white at SCREEN_WHITE of the display's. (At the panel's rated luminance, cam.nits, it showed
-        // at under a fifth of that by day: next to the sunlit view through the windscreen the picture was too dark
-        // to read the car behind in.)
-        const peak = Math.max(cam.nits * dayRatio, SCREEN_WHITE / Math.max(eAdapt, 1e-12)) * nightDim;
+        // Adapt the rear display to ambient light, keeping it dim enough to preserve night vision.
+        const peak = Math.min(cam.nits, 0.85 * nightDim / eAdapt);
         d[o + 28] = peak; d[o + 29] = peak / (cam.contrast || 500);
         d[o + 30] = Math.min(1, cam.active[0] / (2 * f.hu)); d[o + 31] = Math.min(1, cam.active[1] / (2 * f.hv));
         if (!a.held) {
           const fresh = !this.meterOn || a.fresh;
-          const up = 2.32, step = 1 / (cam.fps || 60);
           const hiBand = 1.65 + 3.35 * Math.sqrt(dayRatio);
           const md = this.meterData;
           md[0] = a.w / W; md[1] = a.h / H; md[2] = a.k; md[3] = 0;
-          md[4] = 0.18 * dusk; md[5] = fresh ? 1 : 1 - Math.exp(-step * up); md[6] = 0.03; md[7] = hiBand;
-          md[8] = 0.4; md[9] = 0.93; md[10] = eAdapt; md[11] = 0;
+          // Lift the mid-tones when a sunlit panel has run out of backlight.
+          md[4] = clamp(0.20 / Math.sqrt(peak * eAdapt), 0.24, 0.55) * dusk;
+          md[6] = hiBand;
+          md[5] = fresh ? 1 : -Math.expm1(-a.elapsed * 2.32);
+          md[7] = fresh ? 1 : -Math.expm1(-a.elapsed * 6);      // close faster on a bright light
           gpu.device.queue.writeBuffer(this.meterU, 0, md);
           this.meterSlot = a.k; this.meterOn = true;
         }
@@ -791,34 +755,31 @@ class Mirrors {
   // The views on the GPU: their culling, G-buffers, diffuse light, lighting and sky (after the main view's G-buffer,
   // in a command buffer of their own: renderer.js).
   render(enc, R) {
-    const list = this._renderList;
+    const list = this.renderList;
     if (!list.length) return;
-    // The drawables that keep one list per frame cull for the union of the views, at the views' level of detail: the
-    // renderer as they see it (a stand-in over it) has the views' pixels per radian, not the main view's, and no
-    // history (no occlusion test against the main view's depth: the trees take it while the history is reset).
-    let pxRad = 1;
-    for (let i = 0; i < list.length; i++) { const a = list[i]; pxRad = Math.max(pxRad, a.h * a.mv.projNJ[5] / 2); }
-    const ratio = pxRad / ((R.height / 2) / Math.tan(R.fovY / 2));
-    const Rm = this._Rm && Object.getPrototypeOf(this._Rm) === R ? this._Rm : (this._Rm = Object.create(R));
-    Rm.resetHistory = true; Rm.lodScale = R.lodScale * ratio; Rm.height = R.height * ratio;
-    if (R._prof) R._prof.prefix = 'mirror/';
-    for (const dr of R.drawables) {
-      if (dr.skipMirror) continue;
-      if (dr.cullView) for (let i = 0; i < list.length; i++) { const a = list[i]; dr.cullView(a.mv, MIRROR_RUNS + a.k, a.h * a.mv.projNJ[5] / 2, Math.hypot(a.w, a.h) / 2); }
-      else if (dr.select && dr.r0 !== undefined) dr.select(this.union.planes, this.union.planeCount, this.union.pos);
-      else if (dr.prepare) dr.prepare(Rm, this.union, enc);
+    const cars = R._cars();
+    // The actual off-axis planes include half a pixel for jitter. The road
+    // and terrain each get a list per view. Vegetation shares one dispatch.
+    const scale = R.lodScale * Math.tan(R.fovY / 2) * 2 / R.height;
+    let lodScale = 0;
+    for (const a of list) {
+      const px = a.h * a.mv.projNJ[5] / 2;
+      a.mv.lodScale = scale * px;
+      lodScale = Math.max(lodScale, a.mv.lodScale);
+      const tail = a.f.kind === 2, limit = Math.hypot(a.w, a.h) / 2;
+      for (const dr of R.drawables) dr.cullView?.(a.mv, MIRROR_RUNS + a.k, px, limit, tail ? cars.cabinCar : -1);
     }
-    R.cull(enc, R.drawables.filter((dr) => !dr.skipMirror));
+    for (const dr of R.drawables) dr.prepareMirrors?.(R, list, lodScale);
+    if (R._prof) R._prof.prefix = 'mirror/';
+    R.cull(enc, true);
     if (R._prof) R._prof.prefix = '';
     for (let i = 0; i < list.length; i++) {
       const a = list[i], { k, mv, w, h } = a, att = this._gpAtt[k];
+      mv.mirrorIndex = i;
+      for (const dr of R.drawables) dr.cover?.(enc, mv, MIRROR_RUNS + k);
       const gp = enc.beginRenderPass({ label: 'mirror-gbuffer', colorAttachments: att.colors, depthStencilAttachment: att.depth });
       gp.setViewport(0, 0, w, h, 0, 1); gp.setScissorRect(0, 0, w, h);
-      gp.setBindGroup(0, mv.group);
-      for (const dr of R.drawables) {
-        if (dr.skipMirror) continue;
-        dr.draw(gp, 'gbuffer', dr.cullView ? MIRROR_RUNS + k : 0, mv);
-      }
+      R.drawGBuffer(gp, mv, MIRROR_RUNS + k);
       gp.end();
       if (this.giGroups[k]) {
         const c = enc.beginComputePass({ label: 'mirror-gi' });
@@ -839,7 +800,7 @@ class Mirrors {
           depthStencilAttachment: { view: this.v.depth[k], depthReadOnly: true },
         });
         mp.setViewport(0, 0, w, h, 0, 1); mp.setScissorRect(0, 0, w, h);
-        R._fx.drawMirror(mp, R, mv.ubo, this.v.depth[k], k);
+        R._fx.draw(mp, R, mv.ubo, this.v.depth[k], k + 1);
         mp.end();
       }
       if (a.f.kind === 2 && this.meterSlot === k) {
@@ -863,4 +824,4 @@ class Mirrors {
   }
 }
 
-export { MIRROR_RGB, MIRROR_RUNS, Mirrors, mirrorFaces, mirrorEye };
+export { MIRROR_RGB, MIRROR_RUNS, MIRROR_SLOTS, Mirrors, mirrorFaces, mirrorEye };

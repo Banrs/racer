@@ -7,7 +7,7 @@
 // Distances, braking and grip all come from the car (RacingLine.brakeDecel / cornerSpeed and the collision box), so
 // the behaviour follows a retune of the car.
 
-import { clamp, saturate, lerp, smoothstep, mulberry32 } from '../core/math.js';
+import { clamp, saturate, lerp, mulberry32 } from '../core/math.js';
 import { G, aeroDownforce } from './params.js';
 import { curv } from './line.js';
 
@@ -227,31 +227,52 @@ class AIDriver {
 
   // ---------------------------------------------------------------- the cars around
   _look(dt, cars) {
-    const { car, line, track: tr } = this, p = car.p, s = car.s, lineD = line.offsetAt(s), d = this.off, av = Math.abs(car.forwardSpeed);
+    const { car, line } = this, p = car.p, s = car.s, lineD = line.offsetAt(s), d = this.off, av = Math.abs(car.forwardSpeed);
     const hx = p.halfExtents[0], hz = p.halfExtents[2], dirty = car.dirtyAir;
     this.latCap = Math.max(1, line.latAccelAt(av, s, 1 - dirty) * (this.gripK / this._grip0));   // (on its own tyres: setTyres)
     const use = Math.min(0.95, Math.abs(av * car.angVel[1]) / this.latCap), straight = Math.sqrt(1 - use * use);
     this.spare = this.latCap * (1 - use);
     this._sideGap = 0.45 + 0.005 * av + 0.35 * this.caution;            // room between two cars side by side (m)
     const here = this._speed(s + av * 0.12), stop = av * av / (2 * line.brakeDecel(av * 0.7, s, 0.92 * this.brakeK, 1 - dirty));
-    const turnIn = Math.abs(line.curvatureAt(s + clamp(av * 0.6, 12, 70))) > 0.005 && Math.abs(line.curvatureAt(s)) < 0.004;
+    const curve = Math.abs(line.curvatureAt(s)), noseD = this.nose - line.offsetAt(s + hz);
+    const turnIn = Math.abs(line.curvatureAt(s + clamp(av * 0.6, 12, 70))) > 0.005 && curve < 0.004;
     const reach = clamp(14 + av * 1.1 + stop, 25, 260);
+    let curbL = 0, curbR = 0;
     let laneMin = -Infinity, laneMax = Infinity, cap = Infinity, giveMin = 0, giveMax = 0;
     this.lead = this.block = this.chaser = this.left = this.right = null; this.leadGap = this.blockGap = this.chaserGap = Infinity;
     for (const o of cars) {
       const ds = this._ahead(o);
       if (o === car || o.ghost > 0 || ds > reach || ds < -90) continue;
-      const oa = o.ai, v = Math.max(0, o.forwardSpeed), rest = oa.stands, closing = av - v, oOff = oa.off, dd = oOff - d;
-      const long = hz + o.p.halfExtents[2], wide = hx + oa.across, gap = Math.abs(ds) - long;
+      const oa = o.ai, v = Math.max(0, o.forwardSpeed), rest = oa.stands, closing = av - v;
+      // Compare both cars in this driver's line, including where different classes converge.
+      const same = oa.line === line, oOff = same ? oa.off : o.d - line.offsetAt(o.s), dd = oOff - d;
+      const long = hz + o.p.halfExtents[2], wide = (rest ? hx : this.across) + oa.across, gap = Math.abs(ds) - long;
       // (just put back on the road and not solid yet: a car at a crawl that this car reaches before it is solid is driven through)
       if (car.ghost > 0 && v < 6 && gap < Math.max(closing, 5) * car.ghost) continue;
-      // (a car at rest off the road is passed as a wall is, with no more room than the road gives)
-      const off = rest && (o.d - oa.across > line.maxAt(o.s) + 0.5 || o.d + oa.across < line.minAt(o.s) - 0.5);
+      // A stopped car beyond the line takes away the verge that two rivals might use, even in a bend.
+      // Treat a partial obstruction on a wide exit the same way if nobody can fit on its outside. On a
+      // narrow road or with a choice of sides, leave the decision to _goRound and the normal braking plan.
+      const bend = rest && Math.abs(line.curvatureAt(o.s)) > 0.005;
+      if (rest) {
+        const l = line.maxAt(o.s), r = line.minAt(o.s), left = o.d > (l + r) * 0.5;
+        const outside = left ? o.d - l : r - o.d, clear = outside > oa.across + 0.5;
+        if (clear || (bend && outside > -wide - 0.45 && l - r + outside > 5 * wide)) {
+          if (ds > -1.4 * long && gap < 24 + 1.3 * av) {
+            const inset = Math.max(0.05, wide - outside + (clear ? 0.95 : 2.6));
+            if (left) curbL = Math.max(curbL, inset); else curbR = Math.max(curbR, inset);
+          }
+          if (clear || ds <= 0) continue;
+          // Slow on approach while aiming at it, and keep the stop available if still in its way up close.
+          const room = (left ? 1 : -1) * (o.d - this.nose) - wide;
+          if (gap > 0 && room < 4 && gap < 15 + av) cap = Math.min(cap, Math.sqrt(200 + 13 * gap));
+          if (room > 0.25 || gap > 11) continue;
+        }
+      }
       const mine = this.pass === o;
       // alongside, or about to be at the closing speed: its lane is its own
-      const beside = Math.abs(dd) > 0.62 * wide && gap < 1.3 + (off ? 0 : 0.7 * Math.max(0, ds > 0 ? closing : -closing));
+      const beside = Math.abs(dd) > 0.62 * wide && gap < 1.3 + 0.7 * Math.max(0, ds > 0 ? closing : -closing);
       if (beside) {
-        const left = mine && rest ? this.side < 0 : dd > 0, sgn = left ? 1 : -1, keep = wide + (off ? 0.3 : this._sideGap);
+        const left = mine && rest ? this.side < 0 : dd > 0, sgn = left ? 1 : -1, keep = wide + this._sideGap;
         // where it will be in a moment if it is coming this way; but a car run wide still gets its lane on the road back
         let od = oOff - sgn * Math.min(1, 0.3 * Math.max(0, sgn * (this.drift - oa.drift)));
         if (!rest) od = left ? Math.min(od, line.maxAt(o.s) - line.offsetAt(o.s)) : Math.max(od, line.minAt(o.s) - line.offsetAt(o.s));
@@ -270,11 +291,15 @@ class AIDriver {
       // it can still move over in that time (at a crawl, on the steering lock). And how far clear of the other that is,
       // where it stands now and where it is heading (one off the road: no further onto it than it is)
       const room = Math.max(0, gap), t = room / Math.max(closing, 1), soon = Math.min(t, 1.2), sm = o.s + v * soon, on = line.offsetAt(sm);
-      const onPath = this._pathD(sm) - on, stray = this.nose - lineD - onPath;
+      const onPath = this._pathD(sm) - on;
+      // Across a hairpin the line can move a metre from the centre to the front bumper.
+      const stray = bend || curve > 0.005 ? noseD - 0.5 * (d + onPath) : this.nose - lineD - onPath;
       const at = onPath + Math.sign(stray) * Math.max(0, Math.abs(stray) - Math.min(5 * t, 0.125 * this.latCap * t * t, (av * t) ** 2 / 30));
-      const then = clamp(oOff + oa.drift * soon, Math.min(oOff, line.minAt(sm) - 0.5 - on), Math.max(oOff, line.maxAt(sm) + 0.5 - on));
-      const clear = Math.min(Math.abs(oOff - at), Math.abs(then - at)) - wide - 0.3;
-      if (clear > (off ? 0 : CLEAR * Math.max(0, closing))) continue;
+      const path = same ? oOff : oa.off + oa.line.offsetAt(sm) - on;
+      const then = clamp(path + oa.drift * soon, Math.min(oOff, line.minAt(sm) - 0.5 - on), Math.max(oOff, line.maxAt(sm) + 0.5 - on));
+      // Signed distance to the whole interval swept by the other car. Two clear ends can still straddle our path.
+      const clear = Math.max(Math.min(oOff, then) - at, at - Math.max(oOff, then)) - wide - 0.3;
+      if (clear > CLEAR * Math.max(0, closing)) continue;
       if (clear > 0 && mine) { cap = Math.min(cap, v + clear / CLEAR); continue; }      // (past it no faster than that room allows)
       if (gap < this.leadGap) { this.lead = o; this.leadGap = gap; }
       // Gipps' following speed (1981): what still lets this car stop behind it if it goes on braking as it is seen to, a
@@ -306,10 +331,16 @@ class AIDriver {
       // (side by side at a standstill, the car further down the grid)
       const long = hz + o.p.halfExtents[2];
       if (av < REST && o.speed < REST) { if (ds > 0.1 || (ds > -0.1 && o.index < car.index)) cap = 0; }
-      else if (ds > 0 && !(o === this.right ? giveMin : giveMax)) cap = Math.min(cap, Math.max(0, o.forwardSpeed) - clamp((long + 1 - ds) / Math.max(0.3, (sq - s) / Math.max(av, 5)), 1, 8));
+      else if (ds > 0 && !(o === this.right ? giveMin : giveMax)) {
+        // On the inside, matching the other car's speed still runs into its rear quarter.
+        // Match progress along the bend first (the shorter arc), then open the gap.
+        const speed = Math.max(0, o.forwardSpeed);
+        const shorten = speed * clamp(line.curvatureAt(sq) * (car.d - o.d), 0, 0.28);
+        cap = Math.min(cap, speed - shorten - clamp((long + 1 - ds) / Math.max(0.3, (sq - s) / Math.max(av, 5)), 1, 8));
+      }
       break;
     }
-    this._giveMin = giveMin; this._giveMax = giveMax;
+    this._giveMin = Math.max(giveMin, curbR); this._giveMax = Math.max(giveMax, curbL);
     // (a lane that closes on this car moves it over, it does not throw it across)
     this._laneMin = Math.min(laneMin, d + 0.5); this._laneMax = Math.max(laneMax, d - 0.5);
     this.follow = Math.max(0, cap);
@@ -318,7 +349,7 @@ class AIDriver {
   // ---------------------------------------------------------------- racecraft
   _race(dt, cars) {
     const { car, line, traits: T } = this, s = car.s, av = Math.abs(car.forwardSpeed);
-    const here = this._speed(s + av * 0.12), lineD = line.offsetAt(s), hz = car.p.halfExtents[2];
+    const here = this._speed(s + av * 0.12), hz = car.p.halfExtents[2];
     const corner = Math.abs(line.curvatureAt(s)) > 0.004, turnIn = Math.abs(line.curvatureAt(s + clamp(av * 0.25, 5, 25))) > 0.005;
     const braking = this._speed(s + clamp(av * 0.9, 15, 120)) < av - 4, brakeSoon = this._speed(s + clamp(av * 1.7, 30, 250)) < av - 4;
     const { lead, leadGap: gap, block, chaser } = this;
@@ -503,7 +534,7 @@ class AIDriver {
 
     // ---- steering: the path's curvature ahead, and what brings the car back onto it, gentler the faster it goes, for
     // the same steering turns the car's course faster (a constant gain had it swing at 4 to 6 Hz above 40 m/s)
-    const La = clamp(4 + av * 0.22, 6, 24), k = this._curvature(s + 1, La);
+    const La = clamp(4 + av * 0.18, 6, 24), sample = 0.8, k = this._curvature(s + sample, La);
     const F = car.fwd, fl = length(F[0], F[2]) || 1, fx = F[0] / fl, fz = F[2] / fl;
     const psi = Math.atan2(fx * CHORD.hz - fz * CHORD.hx, fx * CHORD.hx + fz * CHORD.hz) + k * CHORD.lab * 0.5;   // + = nose left of the path
     // the car yawing past its course, as it will be a tenth of a second on, for a slide caught late is a spin: opposite lock
@@ -512,11 +543,18 @@ class AIDriver {
     const slide = askew + 0.1 * Math.max(0, this._yawV);
     // (and firmer again the more of the grip the path asks for: near their limit the tyres answer less)
     const load = Math.abs(k) * av * av / this.latCap;
+    // Anticipate the loss of support coming out of a steep bank. Near the lateral limit a small
+    // lift as the trajectory opens up is more effective than asking the loaded front for more lock.
+    const bank = Math.abs(line.slope[line.index(s + 0.4 * av)]);
+    if (bank > 0.09) vt = Math.min(vt, free * (1 - 0.085 * saturate((bank - 0.09) / 0.115)));
+    const cross = d - CHORD.d0, drift = v * (psi + k * sample) - car.lateralSpeed;
+    const wide = -Math.sign(k) * (cross + 0.12 * drift);
+    vt = Math.min(vt, free - 2 * saturate(wide - 0.15) * saturate((load - 0.65) * 4));
     const gain = lerp(Math.min(1, 22 / av), 1, Math.max(saturate((slide - 0.05) / 0.05), 0.7 * saturate((load - 0.4) / 0.5))), most = clamp(0.3 + (10 - av) * 0.035, 0.3, 0.6);                 // (wider at a crawl: round a stopped car)
     // (on its path the nose points out of the corner by half the wheelbase and into it by the rear tyres' slip, the more the harder they work)
     const nose = psi + k * (0.5 * p.wheelbase - 0.04 * av * av / this.latCap);
-    const lock = Math.atan(p.wheelbase * k) - gain * 1.15 * nose - clamp(Math.atan(1.9 * gain * (d - CHORD.d0) / (av + 4)), -most, most)
-      - 0.12 * gain * gain * (car.angVel[1] - av * k);
+    const lock = Math.atan(p.wheelbase * k) - gain * 1.15 * nose - clamp(Math.atan(2.15 * gain * cross / (av + 4)), -most, most)
+      - 0.08 * gain * gain * (car.angVel[1] - av * k);
     const turn = (clamp((v < -0.5 ? lock : -lock) / p.steerLock, -1, 1) - this.steerOut) * Math.min(1, dt / 0.045);
     this.steerOut += clamp(turn, -4 * dt, 4 * dt);                    // (hands: lock to lock in half a second)
 

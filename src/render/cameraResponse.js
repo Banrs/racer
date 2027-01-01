@@ -1,7 +1,8 @@
 // Alpenglow camera. Afterlight's exposure, optical and film models expressed in the racing
 // renderer's units. Incoming colour is cd/m² times view.preExp.x, not display-linear RGB.
 // Keep the first 16 bytes of the meter compatible with the temporal resolvers and CPU readback.
-import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY, WGSL_EXPO_STATE } from './common.js';
+import { bindings, tex2d, depth2d, uniform, read, readWrite } from './bindings.js';
+import { WGSL_VIEW, WGSL_VIEW_RAY, WGSL_EXPO_STATE, WGSL_SHARED } from './common.js';
 import { WGSL_LIGHT_TYPES } from './lights.js';
 import { wgslLocalExposure } from './localexposure.js';
 import { wgslHeat } from './heat.js';
@@ -17,18 +18,14 @@ struct Meter {
 // Only the two moving main lamps participate in highlight protection. Test the visible
 // receiver in each cone, so a nearby white wall closes the aperture but a bright HUD never can.
 const METER_CS = /* wgsl */`
-${WGSL_VIEW}
-${WGSL_COMMON}
+${WGSL_SHARED}
 ${WGSL_LIGHT_TYPES}
 ${METER}
 struct MeterU { v: vec4f }   // x the goal's upper clamp (times the guide), y dt (s), z 1 in the cockpit, w 1: the guide is the exposure
-@group(0) @binding(0) var<uniform> view: View;
-@group(0) @binding(1) var image: texture_2d<f32>;
-@group(0) @binding(2) var lin: sampler;
-@group(0) @binding(3) var<storage, read_write> meter: Meter;
-@group(0) @binding(4) var depthTex: texture_depth_2d;
-@group(0) @binding(5) var<uniform> lights: LightU;
-@group(0) @binding(6) var<uniform> params: MeterU;
+${bindings({
+  view: uniform('View'), image: tex2d, lin: 'sampler', meter: readWrite('Meter'),
+  depthTex: depth2d, lights: uniform('LightU'), params: uniform('MeterU'),
+})}
 ${WGSL_VIEW_RAY}
 var<workgroup> sceneSum: array<vec4f, 256>;
 var<workgroup> spotSum: array<vec4f, 256>;
@@ -129,19 +126,23 @@ fn readLight(uv: vec2f) -> f32 {
 const BLOOM_LEVELS = 6;
 const BLOOM_FS = /* wgsl */`
 ${METER}
-@group(0) @binding(0) var<uniform> prm: vec4f;
-@group(0) @binding(1) var src: texture_2d<f32>;
-@group(0) @binding(2) var lin: sampler;
-@group(0) @binding(3) var<storage, read> meter: Meter;
-@group(0) @binding(4) var<uniform> view: View;
+${bindings({
+  prm: uniform('vec4f'), src: tex2d, lin: 'sampler', meter: read('Meter'), view: uniform('View'),
+})}
 ${WGSL_VIEW}
-fn tap(uv: vec2f) -> vec3f { return textureSampleLevel(src, lin, uv, 0.0).rgb; }
+fn tap(uv: vec2f) -> vec4f { return textureSampleLevel(src, lin, uv, 0.0); }
+// Carry a bright-source flag in the unused alpha. The broadest spike
+// requires a pair brighter than 1.2. Every parent covers its children's
+// centres, even for odd sizes. Dilating the flag costs no extra taps.
+fn reduceGlow(c: vec4f) -> vec4f {
+  return vec4f(c.rgb, step(0.0001, c.a));
+}
 @fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
   if (prm.w > 0.5 && prm.z < 0.5) {
     let d = 0.89 * prm.xy; let e = vec2f(d.x, -d.y);
-    return vec4f(0.25 * (tap(in.uv - d) + tap(in.uv + d) + tap(in.uv - e) + tap(in.uv + e)), 1.0);
+    return reduceGlow(0.25 * (tap(in.uv - d) + tap(in.uv + d) + tap(in.uv - e) + tap(in.uv + e)));
   }
-  var sum = vec3f(0.0);
+  var sum = vec4f(0.0);
   let e = meter.exposure.e / view.preExp.x;
   for (var y = -1; y <= 1; y++) {
     for (var x = -1; x <= 1; x++) {
@@ -150,7 +151,7 @@ fn tap(uv: vec2f) -> vec3f { return textureSampleLevel(src, lin, uv, 0.0).rgb; }
       // same value as its diffuser, with the shoulder applied to RGB together. The bound also keeps a single bright
       // glint from flashing the whole halo as it crosses a pixel.
       if (prm.z > 0.5) {
-        c *= e;
+        c = vec4f(c.rgb * e, 0.0);
         let peak = max(c.r, max(c.g, c.b));
         let extra = max(peak - 10.0, 0.0);
         let bound = 10.0 + 30.0 * extra / (30.0 + extra);
@@ -159,18 +160,36 @@ fn tap(uv: vec2f) -> vec3f { return textureSampleLevel(src, lin, uv, 0.0).rgb; }
       sum += c * f32((2 - abs(x)) * (2 - abs(y)));
     }
   }
-  return vec4f(sum * 0.0625, 1.0);
+  let c = sum * 0.0625;
+  if (prm.z > 0.5) { return vec4f(c.rgb, step(0.59, max(c.x, max(c.y, c.z)))); }
+  return reduceGlow(c);
 }`;
 
 // Compact high-intensity sources diffract around the same five aperture
 // edges as the sun. Subtract a broader neighbourhood first. A bright sky,
 // white panel or lit asphalt has little signal at this spatial frequency.
 // Filtering in the exposed pyramid keeps subpixel headlights stable.
+const SCATTER = 'vec3f(0.06, 0.05, 0.045)';
 const GLARE_FS = /* wgsl */`
-@group(0) @binding(0) var fine: texture_2d<f32>;
-@group(0) @binding(1) var mediumGlow: texture_2d<f32>;
-@group(0) @binding(2) var broad: texture_2d<f32>;
-@group(0) @binding(3) var lin: sampler;
+${WGSL_SHARED}
+${bindings({
+  fine: tex2d, mediumGlow: tex2d, broad: tex2d, halo3: tex2d, halo4: tex2d, halo5: tex2d,
+  lin: 'sampler', view: uniform('View'), display: uniform('vec4f'),
+})}
+// A cubic B-spline from four bilinear reads: the widest halos are magnified up to 64 times, where a bilinear read shows
+// the texel grid as diamonds around a lamp.
+fn haloSoft(t: texture_2d<f32>, uv: vec2f) -> vec3f {
+  let size = vec2f(textureDimensions(t));
+  let q = uv * size - 0.5;
+  let i = floor(q); let f = q - i; let g = 1.0 - f;
+  let w0 = g * g * g / 6.0;
+  let w1 = 2.0 / 3.0 - 0.5 * f * f * (2.0 - f);
+  let w3 = f * f * f / 6.0;
+  let s0 = w0 + w1; let s1 = 1.0 - s0;
+  let a = (i - 0.5 + w1 / s0) / size; let b = (i + 1.5 + w3 / s1) / size;
+  return (textureSampleLevel(t, lin, a, 0.0).rgb * s0.x + textureSampleLevel(t, lin, vec2f(b.x, a.y), 0.0).rgb * s1.x) * s0.y
+       + (textureSampleLevel(t, lin, vec2f(a.x, b.y), 0.0).rgb * s0.x + textureSampleLevel(t, lin, b, 0.0).rgb * s1.x) * s1.y;
+}
 fn compact(uv: vec2f) -> vec3f {
   let a = textureSampleLevel(fine, lin, uv, 0.0).rgb;
   let b = textureSampleLevel(broad, lin, uv, 0.0).rgb;
@@ -189,16 +208,34 @@ fn wing(uv: vec2f, d: vec2f) -> vec3f {
            + 0.2 * (compact(uv + 1.5 * d) + compact(uv - 1.5 * d));
   return 0.7 * near + 0.18 * outer(uv, 2.0 * d) + 0.12 * outer(uv, 3.0 * d);
 }
+// Level five holds one flag per 16 x 16 quarter-size pixels. Check
+// the entire footprint of the outermost wing, including interpolation.
+fn possibleSource(q: vec2i, radius: f32) -> bool {
+  let reach = i32(ceil(3.0 * radius)) + 1;
+  let end = vec2i(textureDimensions(halo5)) - 1;
+  let lo = clamp((q - reach) / 16, vec2i(0), end);
+  let hi = min((q + reach) / 16, end);
+  for (var y = lo.y; y <= hi.y; y++) { for (var x = lo.x; x <= hi.x; x++) {
+    if (textureLoad(halo5, vec2i(x,y), 0).a > 0.0) { return true; }
+  } }
+  return false;
+}
 @fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
+  // Reconstruct the three broadest halos here at 1/4 scale. The film
+  // pass then needs one read for their sum, the spikes and local meter.
+  let low = 0.16 * haloSoft(halo3, in.uv) + 0.13 * haloSoft(halo4, in.uv) + 0.11 * haloSoft(halo5, in.uv);
   let px = 1.0 / vec2f(textureDimensions(mediumGlow));
-  var sum = vec3f(0.0);
-  var axis = vec2f(0.99795, -0.06396);
   let radius = max(1.02, 0.0059 / px.y);
-  for (var j = 0; j < 5; j++) {
-    sum += wing(in.uv, px * axis * radius);
-    axis = mat2x2f(0.809017, 0.587785, -0.587785, 0.809017) * axis;
+  var sum = vec3f(0.0);
+  if (display.w > 0.0 && possibleSource(vec2i(in.pos.xy), radius)) {
+    var axis = vec2f(0.99795, -0.06396);
+    for (var j = 0; j < 5; j++) {
+      sum += wing(in.uv, px * axis * radius);
+      axis = mat2x2f(0.809017, 0.587785, -0.587785, 0.809017) * axis;
+    }
   }
-  return vec4f(sum * 0.1, 1.0);
+  let star = sum * (0.0052 * (0.84 + 0.56 * view.misc.z));
+  return vec4f(low * ${SCATTER} + star, luma(textureSampleLevel(halo5, lin, in.uv, 0.0).rgb));
 }`;
 
 // The camera's one white balance outdoors, for daylight at about 6000 K: white paint in the sun is a trace warm at noon and
@@ -212,26 +249,17 @@ FILM.f = 0.18 ** FILM.s * (0.2 ** (-1 / FILM.t) - 1);
 // The visor already has geometry and the HUD is aligned to the pinhole projection. Leave
 // straight lines straight. Apply dispersion, diffraction and the sensor response after AA.
 const FINAL_FS = (hdr) => /* wgsl */`
-${WGSL_VIEW}
-${WGSL_COMMON}
+${WGSL_SHARED}
 ${METER}
 // display: peak, paper white, how far the picture is overexposed (0 .. 1), 1 for the lens (flare, edge dispersion)
-// balance: the white balance
+// balance: white balance RGB, display ceiling in extended sRGB
 struct PostU { display: vec4f, balance: vec4f }
-@group(0) @binding(0) var<uniform> view: View;
-@group(0) @binding(1) var scene: texture_2d<f32>;
-@group(0) @binding(2) var<storage, read> meter: Meter;
-@group(0) @binding(3) var lin: sampler;
-@group(0) @binding(4) var<uniform> pu: PostU;
-@group(0) @binding(5) var halo0: texture_2d<f32>;
-@group(0) @binding(6) var halo1: texture_2d<f32>;
-@group(0) @binding(7) var halo2: texture_2d<f32>;
-@group(0) @binding(8) var halo3: texture_2d<f32>;
-@group(0) @binding(9) var halo4: texture_2d<f32>;
-@group(0) @binding(10) var halo5: texture_2d<f32>;
-@group(0) @binding(11) var glare: texture_2d<f32>;
-${wgslLocalExposure(12)}
-${wgslHeat(13, 14)}
+${bindings({
+  view: uniform('View'), scene: tex2d, meter: read('Meter'), lin: 'sampler',
+  pu: uniform('PostU'), halo0: tex2d, halo1: tex2d, halo2: tex2d, glare: tex2d,
+})}
+${wgslLocalExposure(9)}
+${wgslHeat(10, 11)}
 
 // Film: density over log exposure. Each channel's print is (q / (q + f))^t, q its exposure to the power s: s t is the
 // slope the shadows fall away with, about 1.5 as in a negative printed for a screen, and the shoulder is long: a white
@@ -287,20 +315,6 @@ fn diffraction(pos: vec2f, aspect: vec2f) -> vec3f {
     + vec3f(0.23, 0.45, 0.36) * (0.012 * ring) + vec3f(0.95, 0.49, 0.21) * (0.056 * ghost));
 }
 fn colourAt(uv: vec2f) -> vec3f { return textureSampleLevel(scene, lin, uv, 0.0).rgb; }
-// A cubic B-spline from four bilinear reads: the widest halos are magnified up to 64 times, where a bilinear read shows
-// the texel grid as diamonds around a lamp.
-fn haloSoft(t: texture_2d<f32>, uv: vec2f) -> vec3f {
-  let size = vec2f(textureDimensions(t));
-  let q = uv * size - 0.5;
-  let i = floor(q); let f = q - i; let g = 1.0 - f;
-  let w0 = g * g * g / 6.0;
-  let w1 = 2.0 / 3.0 - 0.5 * f * f * (2.0 - f);
-  let w3 = f * f * f / 6.0;
-  let s0 = w0 + w1; let s1 = 1.0 - s0;
-  let a = (i - 0.5 + w1 / s0) / size; let b = (i + 1.5 + w3 / s1) / size;
-  return (textureSampleLevel(t, lin, a, 0.0).rgb * s0.x + textureSampleLevel(t, lin, vec2f(b.x, a.y), 0.0).rgb * s1.x) * s0.y
-       + (textureSampleLevel(t, lin, vec2f(a.x, b.y), 0.0).rgb * s0.x + textureSampleLevel(t, lin, b, 0.0).rgb * s1.x) * s1.y;
-}
 @fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
   let uv = in.uv; let px = view.outSize.zw;
   let bend = heatBend(uv); let seen = uv + bend;
@@ -320,15 +334,11 @@ fn haloSoft(t: texture_2d<f32>, uv: vec2f) -> vec3f {
   // Scatter: the share leaving each pixel falls off by octaves of radius. Red spreads a little further than blue, in the
   // glass and in the film base, which is the warm edge around a lamp or a window.
   let glow = 0.22 * textureSampleLevel(halo0, lin, uv, 0.0).rgb + 0.20 * textureSampleLevel(halo1, lin, uv, 0.0).rgb
-           + 0.18 * textureSampleLevel(halo2, lin, uv, 0.0).rgb + 0.16 * haloSoft(halo3, uv)
-           + 0.13 * haloSoft(halo4, uv) + 0.11 * haloSoft(halo5, uv);
-  rgb = mix(rgb, glow, vec3f(0.06, 0.05, 0.045));
-  if (pu.display.w > 0.0) {
-    let star = textureSampleLevel(glare, lin, uv, 0.0).rgb;
-    rgb += star * (0.052 * (0.84 + 0.56 * view.misc.z));
-  }
+           + 0.18 * textureSampleLevel(halo2, lin, uv, 0.0).rgb;
+  let wide = textureSampleLevel(glare, lin, uv, 0.0);
+  rgb = mix(rgb, glow, ${SCATTER}) + wide.rgb;
   rgb += diffraction(p * aspect * 0.5, aspect);
-  rgb *= localGain(rgb, textureSampleLevel(halo5, lin, uv, 0.0).rgb, uv);
+  rgb *= localGain(rgb, wide.a, uv);
   let lag = clamp(meter.sensor.x / max(1e-8, meter.exposure.e), -0.5, 0.62);
   // (the lens loses a third of a stop into the corners)
   rgb *= exp2(0.21 * lag) * (1.0 + 0.12 * lag) * (1.0 - 0.2 * r2);
@@ -346,13 +356,16 @@ fn haloSoft(t: texture_2d<f32>, uv: vec2f) -> vec3f {
   let tick = u32(view.camUp.w);
   let roll = vec2f(f32((tick * 97u) & 1023u), f32((tick * 211u) & 1023u));
   let a = hash21(in.pos.xy + roll); let b = hash21(in.pos.yx + roll + 14.0);
-  var code = pow(max(rgb, vec3f(0.0)), vec3f(1.0 / 2.2));
+  // The canvas expects encoded sRGB even for extended rgba16float output.
+  // Its linear toe keeps dark tyre rubber and unlit interiors from turning grey.
+  let light = max(rgb, vec3f(0.0));
+  var code = select(12.92 * light, 1.055 * pow(light, vec3f(1.0 / 2.4)) - 0.055, light > vec3f(0.0031308));
   let shadow = 1.0 - smoothstep(0.057, 0.58, luma(code));
   let chroma = vec3f(0.211, -0.096, 0.33) * (0.86 * (a + b - 1.0) * shadow);
   // At least one step of the display either way: with less, the rounding shows as bands in a clear sky.
   let grain = max(0.009 * (0.13 + shadow * (0.67 + 0.76 * gain)), ${hdr ? '1.0 / 1023.0' : '1.0 / 255.0'});
   code += (vec3f(a - b) + chroma) * grain;
-  return vec4f(clamp(finite3(code), vec3f(0.0), vec3f(pow(pu.display.x, 1.0 / 2.2))), 1.0);
+  return vec4f(clamp(finite3(code), vec3f(0.0), vec3f(pu.balance.w)), 1.0);
 }`;
 
 export { DAYLIGHT, METER_CS, BLOOM_LEVELS, BLOOM_FS, GLARE_FS, FINAL_FS };

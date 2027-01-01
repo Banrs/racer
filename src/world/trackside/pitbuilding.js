@@ -1,14 +1,7 @@
-// The building over the garages, in the pit complex's frame F (a along the lane, l away from the track, h up).
-//
-// It speaks the language of the stands (grandstands.js). A folded balcony runs over the garage doors: its underside is the
-// canopy of the working apron, a display let into its face carries the teams' names, and a clear rail stands on it.
-// Behind it is a glazed storey. Both turn the building's free corners in a curve and run on round it, the balcony
-// drawing in as it leaves the lane, a screen of fins before the glass at the back. On top, clear of the storey on slim
-// struts: one roof from end to end (kit.js), or the same over a second storey of suites.
-//
-// The front follows the surveyed garages. Two storeys, about 16 m to the roof, stand over the main straights, as at the
-// real Spa (12 to 17 m) and Le Mans (21 to 23 m, with a public stand on top); the real Nuerburgring has one. A second row
-// of garages, Spa's boxes down the hill (garages.js), has one storey and stands about 11 m high.
+// Pit frame F runs along the lane, away from the track and up. The balcony
+// follows the surveyed doors and wraps the corners with the glazed suites.
+// Its fascia carries the team displays. The main roof is about 16 m high
+// with two storeys, the downhill Spa boxes about 11 m with one.
 import { SM } from '../../render/static.js';
 import { UP, DOWN, pt } from '../geom.js';
 import { SIGNS } from './signs.js';
@@ -113,7 +106,33 @@ function pitBuilding(B, glass, F, a0, a1, bays, o) {
     pane(0.8, 0.28, 0.015, SM.PAINT, GRAPHITE); pane(0.72, 0.2, 0.03, SM.LAMP, LAMP, [90000, 0, 90000, 0]);
     flood ||= { l, h: under(a, l)[1] - at(a).y };
   }
+  if (!o.at) flood.occludes = mb => behindWall(mb, F, rear, a0, a1, foot + 0.1, 4.5);
   return flood;
+}
+
+// Looking back through a rectangular wall from a vertex gives four half
+// spaces of possible eye positions. All vertices share the same wall edges,
+// so only the tightest slope at each edge survives their intersection.
+// Work in the pit's sheared frame. The wall above extends beyond all four
+// edges to allow for depth and raster precision.
+function behindWall(mb, F, wall, left, right, low, high) {
+  const gy = F.gy || 0;
+  let l = -Infinity, r = Infinity, b = -Infinity, t = Infinity;
+  for (let i = 0; i < mb.vcount * 8; i += 8) {
+    const x = mb.f32[i] - F.x, z = mb.f32[i + 2] - F.z;
+    const d = x * F.lx + z * F.lz - wall;
+    if (d <= 0) return null;
+    const a = x * F.tx + z * F.tz, h = mb.f32[i + 1] - F.y - gy * a;
+    l = Math.max(l, (left - a) / d); r = Math.min(r, (right - a) / d);
+    b = Math.max(b, (low - h) / d); t = Math.min(t, (high - h) / d);
+  }
+  return ({ pos, near, proj }) => {
+    const x = pos[0] - F.x, z = pos[2] - F.z, d = wall - x * F.lx - z * F.lz;
+    // Keep the mesh when the near plane might cut through the wall.
+    if (d <= 0 || !proj[11] || d <= near * (1 + (1 + Math.abs(proj[8])) / proj[0] + (1 + Math.abs(proj[9])) / proj[5])) return false;
+    const a = x * F.tx + z * F.tz, h = pos[1] - F.y - gy * a;
+    return a > left + l * d && a < right + r * d && h > low + b * d && h < high + t * d;
+  };
 }
 
 export { pitBuilding, planLine };

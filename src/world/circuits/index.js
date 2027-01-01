@@ -1,16 +1,8 @@
-// The circuits the game can race on. Each definition is one plain object:
-//   id, name, shortName, laps (default race length), officialLength,
-//   credits (attribution lines shown with the circuit),
-//   layout { startHeadingDeg, closeWith, segments, elev, elevSmooth } for procedural circuits. For surveys,
-//   prepareCircuit loads the paired edges, timing axis, road, pits,
-//   named bends and surface fields into def.course.
-//   Procedural circuits also supply
-//   halfWidth, widths, zoneDefault, zones ([{ side, from, to, runoff, width, barrier ('armco' | 'wall' | 'wallFence' |
-//     'tires' | 'pitwall' | 'none': no barrier drawn) }]),
-//   kerbScheme ('redWhite' | 'redYellow' | 'yellowBlue'), sectors, formationDistance, straightModeZones, startGrid,
-//   env (terrain shape and texture extents, vegetation, lake, building sites), venue (trackside dressing: pits,
-//   bridges [position, sign, kind], gantries [position, clearance] for surveyed overhead portals, ...), signs.
-// Positions along the lap are [segment id, offset m, 'start' | 'end'] or a station in metres.
+// Circuit definitions include identity, credits, default laps and official length.
+// Procedural layouts supply segments, elevation, widths, runoff, barriers, kerbs,
+// grid and sectors. prepareCircuit supplies edges, timing axis, pits, bends and
+// surfaces for surveys. env and venue place scenery around either layout.
+// Stations are metres or [segment id, offset in metres, 'start' | 'end'].
 import { ARVENNE } from './arvenne.js';
 import { SARTHE } from './sarthe.js';
 import { SPA } from './spa.js';

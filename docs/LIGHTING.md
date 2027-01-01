@@ -4,6 +4,14 @@ In the RB17, press **L** to cycle through Auto, On and Off. For a clear view of 
 
 [Afterlight · Piscine des Ormes](https://afterlight-piscine-des-ormes.openai.chatgpt.site/) provided a code reference for the illumination, moving rain and camera pipeline. Alpenglow implements those techniques in WGSL for its own scene, lights and car models. Short DriveClub clips of [the blade moving across wet glass](https://www.imgdumper.nl/uploads8/549710b447909/549710b44369a-gsdgsd.gif) and [water on the car and windows](https://i.makeagif.com/media/5-25-2016/dMRSX7.gif) provided motion references. The measurements below are for this game.
 
+## Sun and moon shadows
+
+The [cascade scheduler](../src/render/shadows.js) estimates motion in shadow texels from wind, the sun’s changing angle and the camera’s travel. The first cascade updates every frame. The other three redraw static casters when they lose coverage or their error grows, with an age limit to prevent starvation. Cars and other moving casters draw over the cached depth. Before that draw, a compute pass saves just the 16 × 16 tiles it can touch. A draw restores those tiles before the next use. If a caster would overflow the tile list, the layer gets a fresh static pass.
+
+With WebGPU [depth clamping](https://www.w3.org/TR/webgpu/#depth-clip-control), four orthographic depth maps use 16 bits per sample. The light space includes the receiver sphere and enough depth toward the light to reach the maximum penumbra. At filter radius `r` in texels, texel size `t` in metres and angular spread `s`, that extra distance is `2rt/s`, up to the scene’s caster limit. More distant casters still cast a silhouette. The CPU keeps at least the whole receiver sphere plus 90 m toward the light, including at ultrawide aspect ratios. The near cascade no longer spends most of its precision on empty sky.
+
+At 4096², the four maps use 128 MiB and the three tile stores can hold 10.5 MiB. Each saved word holds two neighbouring depth samples. Slope bias remains in the rasterizer and the shader still offsets the receiver. A second constant bias would separate the tyres from their shadows. Without depth clamping, maps and backups use floating-point depth at 32 bits. Perspective headlights always retain float depth. See [GPU Gems 3, chapter 10](https://developer.nvidia.com/gpugems/gpugems3/part-ii-light-and-shadows/chapter-10-parallel-split-shadow-maps-programmable-gpus) on fitting the light volume and [Microsoft’s depth bias equations](https://learn.microsoft.com/en-us/windows/win32/direct3d11/d3d10-graphics-programming-guide-output-merger-stage-depth-bias).
+
 ## From the lamp to the road
 
 1. [Game](../src/game/game.js) transforms each lens position, aim and right vector by the interpolated car pose. This keeps the cutoff aligned with the body through banking and braking. [Lights](../src/render/lights.js) packs the followed car’s lamps first. Other cars use one combined beam each to limit the cost of a full grid.
@@ -15,11 +23,55 @@ In the RB17, press **L** to cycle through Auto, On and Off. For a clear view of 
 
 Each projector draws the animated wheel and body meshes from its own lens. It uses the medium model at close range and the far model at distance. The shadow comes from the nearest surface in each map. The two beams overlap, so a wheel can block one beam while the other still lights the road. A low light can reach under the rear diffuser.
 
-The old contact term put a dark rectangle across that opening. Only lights without a projector depth map now use a soft contact term. Rival beams and distant sunlight use a [rounded hull and canopy](../src/render/carProfile.js) beyond the available depth maps. The same approximation handles collisions between rain and moving cars. The lighting model estimates one diffuse bounce and uses raster shadows. It does not trace full light paths.
+For lamps without a projector, the sector mask tests other cars against a [rounded hull and canopy](../src/render/carProfile.js). Distant sunlight and rain collisions also use that shape. A soft contact term darkens the ground under the chassis.
+
+At a point on the receiving car, those simple shapes would either block every lamp or let light through the cabin wall. The [body shadow field](../src/render/bodyShadows.js) uses the actual opaque body mesh. This adapts the object-space idea in [Zhou et al., *Precomputed Shadow Fields for Dynamic Scenes*](https://www.microsoft.com/en-us/research/wp-content/uploads/2016/02/shadowfields.pdf) to directional depth comparisons on the object itself.
+
+Once per set of cars, five instanced draws pack 37 views per model into a shared third layer of the projector texture (6 MiB). Each 128 × 64 view fits the projected body. Receivers transform the lamp direction to car space, interpolate between adjacent directions and discount back-facing samples. Nearly horizontal beams need two filtered comparisons. Higher lamps need up to four. This approximates the body at medium detail in its rest pose. It misses moving wheels and doors, and light from below the car uses the horizontal views.
+
+A following car can light the point from almost the same direction as several more cars behind it.
+A fragment records which of the 16 lowest directions have zero visible contribution. Two such
+neighbours block a whole interval. The shortcut applies only where no higher ring contributes.
+We test these headlights against the body before shading them, since individually faint beams
+can otherwise add up to a glow inside the cabin.
 
 The RB17’s six LEDs per side and the continuous running-light guide use separate material zones, including in reflections. The guide’s output follows the incident exposure estimate, keeping the line legible beside the brighter LED cores. Both emitters switch off together.
 
 The nearest running lights and brake lamps illuminate wet tarmac from their own anchors. The spray pass skips lamps already present in the dynamic light list. This keeps two separate reflections beside the central rain light without duplicating the red haze.
+
+### Finite sources
+
+If a lamp fills a glossy reflection, the bright region follows the shape of the lamp. Simply increasing roughness flattens its centre and brightens the tails. The sun, local lamps, dashboard and lake use the same [disk integral](../src/render/lighting.js). The sun uses the same projected area as the sky shader. A lamp uses its emitter radius and distance. Range, beam pattern, occlusion and surface roughness stay independent.
+
+With GGX parameter α, write A = α². In a plane of half-vector slopes, the normalized GGX kernel is A / (π(A + r²)²). Its mean over a disk of radius R at radial offset s is (1 − q/t)/(2πR²), where q = s² + A − R² and t² = q² + 4AR². The shader rationalizes the quotient to keep the point-source limit finite. Projection into half-vector space stretches the light across the view plane by 1/(V·H). We match this ellipse with a disk using the geometric mean of the two broadened widths and a direction-dependent radial offset. This approximation is least accurate for a nearby source crossing the horizon. When the source fills the lobe we move the Fresnel angle towards the mirror ray.
+
+The wheel renderer resolves the number of lit LEDs once per car. The reflected and visible LEDs share that fraction, colours and 7 Hz clock. The nearby trim receives diffuse and specular light from the projected area of the LCD, with average brightness estimated from linear-light samples of the generated dashboard. The assumed lens area and single diffuse return from the trim are approximations.
+
+The light follows the display's actual mount. On the 499P, SF-26 and RB17 the LCD rotates with the steering column. In the 296 and Arête the LCD stays on the dashboard. A separate hooded light above the column illuminates the controls with a cone, inverse-square falloff and a cosine receiver term. It fades at dawn. Pale legends on textured steering wheels transmit a little light. The 1.5 cd lamp limit and 2 cd/m² limit on the legends are game calibrations. The [NHTSA display glare guidance](https://www.nhtsa.gov/sites/nhtsa.gov/files/documents/812360_humanfactorsdesignguidance.pdf) on page 6-14 informed the dark backgrounds and automatic night dimming.
+
+Background reading includes [PBRT on area lights](https://www.pbr-book.org/4ed/Light_Sources/Area_Lights), [Karis on finite light sources](https://blog.selfshadow.com/publications/s2013-shading-course/karis/s2013_pbs_epic_notes_v2.pdf#page=15) and [Heitz et al. on polygonal light integration](https://eheitzresearch.wordpress.com/415-2/).
+
+### Sampling the cars
+
+[Diffuse rays](../src/render/ssr.js) sample a cosine-weighted hemisphere. They start on one of four subgrids in turn. On a miss in screen space, the tracer tests the originating car first. Every time it finds a closer body or wheel it intersects the remaining candidates with the bins of the shorter segment. Doors, windows and the driver's helmet retain their usual visibility rules.
+
+For 5, 6 and 8 rays we [stratify squared radius](https://www.pbr-book.org/4ed/Sampling_and_Reconstruction/Stratified_Sampler) and advance the azimuth by 0.4, 0.30142 and 0.375 turns respectively. Each frame shifts the whole pattern. The original increment of about 0.755 turns sent rays 1 and 5 in nearly the same direction. The new shifts were selected by comparing the variance of visibility and broad to narrow lighting lobes, both on consecutive frames and at the four-frame return interval. Medium keeps its original three-ray pattern.
+
+To check the effect after denoising, the same depth, previous radiance and vehicle poses drove parallel [GI histories](../src/render/gi.js) at 3, 5, 6, 8 and 96 rays. Against the 96-ray estimate, weighted RMS luminance error fell 7.2%, 6.8% and 3.1% for 5, 6 and 8 rays over 24 moving frames on the Nordschleife. The changes were 6.3%, 6.7% and 5.3% over 32 sunny frames at Val d’Arvenne. Errors are divided by reference luminance plus its median across car pixels for that frame. This measures sampling noise relative to a higher ray count with the same renderer. The 96-ray image has its own noise and display filtering further changes the result.
+
+The car filter follows [Schied et al.](https://research.nvidia.com/sites/default/files/pubs/2017-07_Spatiotemporal-Variance-Guided-Filtering%3A/svgf_preprint.pdf).
+Bilinear reprojection combines the second moments of valid taps, including differences in their means.
+We update the variance in full precision and store its square root. In a night cockpit much of the
+squared signal would fall below the normal range of half precision. A separate estimate from this
+frame’s neighbourhood widens the filter on newly visible surfaces. Each step works on occupied
+tiles only, alternating between the previous history and the car pixels of the final image. The
+depth test protects the surrounding probe light.
+
+We replayed 24 frames per view at 960 × 540 with identical ray inputs for the old and new filters.
+Against an independent 48-ray estimate with full-precision histories, weighted RMS luminance error
+on the cars fell 5.5% in the 499P cockpit in a storm at night, 2.1% in the SF-26 cockpit in sunshine
+and 0.2% behind a 296 in night rain. The cockpits used Medium and the chase view used Ultra. These
+are comparisons of the filtered indirect light before compositing and tone mapping.
 
 ## From the road to the display
 
@@ -51,6 +103,19 @@ Light panels stand at every marshal post, before corners and on the side of the 
 
 The detail noise moves the surface of a [cumulus](../src/render/clouds.js) in and out by up to 210 m (`gRe`) instead of thinning its density, and clouds within a few kilometres get a finer octave. The clear preset in `main.js` is mostly open sky with a few heaps of cumulus. Medium traces the four pixels of a tile in turn, and the lighting pass averages them, so cloud edges show no checkerboard. The air in front of a cloud follows the sky model's own medium (`airTrans`), so a far cloud loses its blue before its red. Under a low sun the ridges shade the haze as well as the ground (`shaftVis`).
 
+## Floodlit air
+
+The fog grid stores scattering per metre. At 60 m a Medium slice spans over 8 m, enough to miss a
+lamp's brightest region with a single jittered lookup. For a fixed emitter within two slice widths,
+`airLamp` averages the source along the centre ray with four equal angular intervals. Their lengths
+follow [Kulla and Fajardo, equations 5–7](https://fpsunflower.github.io/ckulla/data/egsr_2012_volume_paper.pdf).
+The sampling distance includes a 1 m soft core. The weight undoes this change of variable so the cone,
+phase function and inverse-square attenuation still set the brightness. Distant lights use the midpoint.
+
+Surface shading reads integrated light and transmission at its depth. The sky uses the terminal slice,
+filtered at three samples per cell along both axes. A one-cell box over the bilinear grid gives a quadratic
+B-spline, evaluated with four filtered reads using the [paired weights in GPU Gems 2, chapter 20](https://developer.nvidia.com/gpugems/gpugems2/part-iii-high-quality-rendering/chapter-20-fast-third-order-texture-filtering).
+
 ## Rain and suspended particles
 
 [Rain](../src/render/rain.js) keeps its six size classes and world-space drop field. It adapts the wind curl and vertical pulse from [Afterlight](https://afterlight-piscine-des-ormes.openai.chatgpt.site/). Each drop’s velocity includes the derivative of its displacement. A streak is exposed for a broadcast camera’s 1/50 s at any frame rate and has the drop’s own coverage, its disc spread along that path and over the pixel and the blur circle, without a gain. A class is drawn as far off as its largest drop still covers 0.2% of a pixel (`reachOf`), or as much more as keeps the streaks within the tier (`faintest`). So single drops show near the lens, against the dark and beside lamps, and heavy rain is mainly the veil, the splashes and the spray. The projection test removes the blocked lamp’s contribution while preserving the sky. See [Garg and Nayar on rain streaks](https://cave.cs.columbia.edu/old/publications/pdfs/Garg_TOG06.pdf) and [Carnegie Mellon’s light interception experiment](https://www.cs.cmu.edu/~ILIM/projects/IL/smartHeadlight/index1.html).
@@ -65,17 +130,95 @@ The new spray pass separates the optical area of the continuous sheet from the i
 
 ## Wet roads and reflections
 
-The [metric Gallaway equation in TII DN-GEO-03031, section 11.3.2](https://cdn.tii.ie/publications/DN-GEO-03031-11.pdf#page=92) relates rainfall, drainage length, slope and pavement texture. [The drainage of a circuit](../src/world/track/drainage.js) is worked out once at load: the run-off goes down the surveyed cross-falls and gradients in several directions at once ([Freeman 1991](https://doi.org/10.1016/0098-3004(91)90048-I)), over 13 lanes, so banked corners, dips and level stretches fill as their shape has it. Kerbs hold the water back between their gullies, and a road without a survey gets a crown. [The road shader](../src/world/track/roadmesh.js) turns that into a depth and subtracts the local texture. No pixel of it is half a mirror (`wetBed`): the stones' tops spread as the scan's heights do, so a share of the pixel lies under water and the rest is stone in a wet skin, each with a lobe of its own, and at a glancing angle the stones that stand out hide the water behind them. The water's face is as rough as the relief still showing through it, the rain beating on it and the gusts crossing it make it. Where the road is all but level the water stands in long smooth hollows of a millimetre; on a slope it is a sheet that thickens downhill and breaks into low roll waves (Balmforth & Mandre 2004). [The tyre emitters](../src/game/game.js) use the wheel positions and survey frame, with a mean texture depth of 0.71 mm. They include water within the texture, and on the line the cars have dried they meet the thinner film the road draws there (`lineFilm`). The entrained fractions are for 70 m/s. Stored wetness controls the transition to a drying road. The depth is that of steady rain; it does not follow a shower from minute to minute. Tyre grip does not use this depth but the simulation's own water (`waterAt`).
+Medium evaluates screen reflections directly. High and Ultra trace misses in a second dispatch.
+The [ray queue](../src/render/ssr.js) holds a 32-byte header and one 24-byte slot per pixel of a row
+batch. Larger images use successive batches aligned to 16 rows so both parities and full-resolution
+rough quads keep the same neighbours. Sealing each batch resets its producer count and advances the
+row offset. The cumulative count survives until the next frame. Queue memory stays under 48 MiB.
+The car poses share one storage binding, with all bodies followed by front wheels then rear wheels.
+This fits the world and clearcoat passes within WebGPU’s eight storage buffers per stage.
+
+A half-size reflection ray starts on an even scene pixel. On an odd coordinate the two neighbours carry equal
+bilinear weights. The upsample fetches 1, 2 or 4 samples and weighs them by relative depth, normal and roughness.
+It gathers the depth-only fallback at the same time. The trace marks lacquer with alpha −3, distinct from a skipped
+ray (−1) and a miss (−2). After the temporal pass only lacquer retains a negative value. Both averages exclude it
+without reading the material again. Lacquer has a separate full-size reflection at every tier that traces rays.
+
+The [metric Gallaway equation in TII DN-GEO-03031, section 11.3.2](https://cdn.tii.ie/publications/DN-GEO-03031-11.pdf#page=92) relates rainfall, drainage length, slope and pavement texture. [The drainage of a circuit](../src/world/track/drainage.js) is worked out once at load: the run-off goes down the surveyed cross-falls and gradients in several directions at once ([Freeman 1991](https://doi.org/10.1016/0098-3004(91)90048-I)), over 13 lanes, so banked corners, dips and level stretches fill as their shape has it. Kerbs hold the water back between their gullies, and a road without a survey gets a crown. [The road shader](../src/world/track/roadmesh.js) turns that into a depth and subtracts the local texture. No pixel of it is half a mirror (`wetBed`): the stones' tops spread as the scan's heights do, so a share of the pixel lies under water and the rest is stone in a wet skin, each with a lobe of its own, and at a glancing angle the stones that stand out hide the water behind them. The water's face is as rough as the relief still showing through it, the rain beating on it and the gusts crossing it make it. Where the road is all but level the water stands in long smooth hollows of a millimetre; on a slope it is a sheet that thickens downhill and breaks into low roll waves (Balmforth & Mandre 2004). [The tyre emitters](../src/game/game.js) use the wheel positions and survey frame, with a mean texture depth of 0.71 mm. They include water within the texture, and on the line the cars have dried they meet the thinner film the road draws there (`lineFilm`). The entrained fractions are for 70 m/s. Stored wetness controls the transition to a drying road. The depth is that of steady rain; it does not follow a shower from minute to minute. Tyre grip uses each wheel's local wetness (`waterAt`). At speed in standing water, the drainage depth also shifts the onset of partial lift. The [tyre model](../src/sim/tire.js) bounds the inverse sixth-root correction to ±10% around the onset set by the tread and wear.
 
 [Rain](../src/render/rain.js) drops 16,384 simulated drops ahead of the camera. Those that land feed the splash ring in the particle system, and within 14 m write position, age and strength to a 128 × 128 grid. Each quarter-metre cell keeps the strongest event. Nearby splashes and expanding ring normals share this record. Smaller distant ripples remain procedural. The wheel displacement map tilts reflections along the raised edges of the tyre tracks. The capillary wave packets use `ω² = (gk + σk³/ρ) tanh(kh)`. Group velocity moves the envelope independently of the crests, following [MIT’s interfacial phenomena notes](https://ocw.mit.edu/courses/18-357-interfacial-phenomena-fall-2010/04759cfc15c79928ca9f72a18b3864dd_MIT18_357F10_lec_all.pdf#page=80). Subpixel waves broaden the reflection.
 
 On devices with at least 18 sampled textures per shader stage, [reflections](../src/render/ssr.js) sample this frame’s local scattering and extinction over eight intervals. Their lengths increase with distance from the reflector. The first sample stays close enough to pick up nearby spray even for rays that end at the sky. The visible volume fades at the view boundary. Its phase function still uses the primary view direction. A traced ray that lands on a wet road adds the sky mirrored in its film (`wetRoad`). The passes that gather noisy rays reach as far as the lobe does on the screen: along the plane of reflection, and across it less by the sine of the grazing angle, so a tree or a lamp stands in a wet road as a long narrow streak.
+
+### Reflected bodywork
+
+A binary shadow query can stop at any blocker. For returned radiance we need the nearest surface
+even when several bounds overlap. Taking the first triangle could pick a seat through its shell or
+a panel behind a wheel. In two sets of captured diffuse rays (499P at Sarthe and SF-26 at Arvenne),
+changing the traversal corrected the material zone on 59,993 of 593,167 car intersections.
+This excludes rays that missed the car or asked only whether a lamp was visible.
+
+To isolate this effect, hold the view and previous radiance fixed and run the diffuse filter for
+eight frames. For the 296 GT3 at Arvenne on a drying track, compare the 1080p linear lighting buffers
+against closest hits with full precision boxes. The RGB error (root sum of squared differences divided
+by the reference RGB norm) fell from 0.512% to 0.00023%. This check ends before the atmosphere and
+display effects and uses the same eight directions in each version.
+
+[World rays](../src/render/rtscene.js) traverse a fixed body tree and small trees for active wings.
+Each moving tree uses its own hinge transform. Rotating rays into its rest frame keeps the geometry
+shared across instances and avoids rebuilding the hierarchy. The [visibility cache](../src/render/ssr.js)
+distinguishes endpoint poses within reach of a wing. During a transition the shader samples the
+actual pose directly there. Panels outside the 1.2 m visibility radius of the swept bounds share
+one entry throughout the motion.
+For frequently reflected panels, each workgroup samples
+four points with 16 [cosine-weighted directions](https://pbr-book.org/4ed/Sampling_Algorithms/Sampling_Multidimensional_Functions#Cosine-WeightedHemisphereSampling)
+per point. The result is a distance-weighted estimate of how open the hemisphere is, with a 1.2 m cutoff
+and a 15% floor for multiple scattering. Lighting, paint, wheel motion and other cars stay out of the cache.
+
+The vertex normals use octahedral encoding with Y as the pole. The geometric face determines which
+side emits secondary rays. Place the origin 0.1 mm above that face in local space and reject directions
+below it. This follows the [geometric normal approach](https://pbr-book.org/4ed/Shapes/Managing_Rounding_Error#RobustSpawnedRayOrigins)
+with a fixed tolerance for car-scale coordinates. Only rays crossing from the detailed raster mesh to
+the reduced mesh need the larger allowance for back faces.
+
+The longest edge sets the number of divisions, one per 6 cm up to six. Interpolate three values towards
+the corners of the resulting subtriangle and apply a smooth centroid correction that vanishes on its edges.
+The cache tag and address identify the triangle, subtriangle, side and visibility of the cockpit glass.
+A miss still traces two direct rays. Eight visits qualify a patch for the queue of 128 jobs per frame.
+A full queue can delay an update, and a collision can require direct sampling. Neither can return a
+different surface's visibility. Rebuilding the car hierarchy replaces the entire table.
 
 ## Water on the windscreen
 
 In the RB17, **K** cycles through Auto, On and Off. Off finishes the half-stroke and parks at the centre. The camera uses the windscreen mesh and a depth test to keep water off the wheel, gloves, dashboard and roof. An open car can still have a wet visor. The cameras on the cars have a lens simulation of their own; the chase view is a broadcast camera's, hooded and dry. The door panes share 8,192 additional bead slots and move with their hinges. The glazing pass supplies surface normals and depth for the masks. Both convex side mirrors use a virtual eye whose axial and transverse offsets contract together.
 
 The on-board lens and open-car visor use a separate 1,536-slot pool. Wind, speed and acceleration are projected onto the cover. The lens model groups captured spray below optical resolution. The collision radius briefly expands on impact, using the quarter-power dependence on Weber number from [Clanet et al.](https://doi.org/10.1017/S0022112004000904). That paper studies a particular impact regime. The splash cap, retention, coating response and pupil scale here are fitted approximations. The spread radius affects encounters only. It does not enlarge the settled bead or add water. The lens and visor remain available with lens flare off, including Low with motion blur off.
+
+A visor bead sees a wide field through a tiny patch of water. A point sample can hit a lamp and
+turn the whole bead white. The [lens shader](../src/render/lens.js) uses
+[filtered importance sampling](https://developer.nvidia.com/gpugems/gpugems3/part-iii-rendering/chapter-20-gpu-based-importance-sampling)
+to estimate radiance over each ray’s solid angle. Let r be its radius in the transmitted disk.
+For water with refractive index 4/3, the incident and outgoing angles are i = asin(3r/4) and
+o = asin(r). The rotation is o − i. Each of the 32 samples represents a solid angle
+
+    Ω = (π/32) (cos i − 0.75 cos o)² / (cos i cos o).
+
+We tabulate direction, Ω and unpolarized Fresnel transmission once. A perspective camera with focal
+lengths fx and fy in texture pixels sees Ω fx fy / z³ pixels, where z is the outgoing ray’s forward
+cosine. Half the base-two logarithm of this area gives the mip level. A 2n+1 to n reduction splits
+the boundary texel between neighbours to conserve the energy of small lights. The projected pupil
+still sets each drop’s coverage.
+
+The windscreen needs the result inside the window mask. It uses four directions at r² = 1/2
+over the part of the pupil that can see through the drop. At this radius Ω is about 0.168 π/4.
+We halve the filter width to limit colour bleeding across the edge of the window. Integrating
+[unpolarized transmission](https://pbr-book.org/4ed/Reflection_Models/Specular_Reflection_and_Transmission)
+over the exit disk gives 0.934, compared with 0.972 at the sample centres. The shader corrects
+that difference for the full disk and fades the correction as the pupil clips the drop.
+The first reduction to coarse colour weights each sample by the coverage of exterior glass.
+Alpha carries the weight through all the levels. A lookup divides by this sum to keep the dark
+interior from dimming a bright drop near the edge of the windscreen. Both camera paths use the
+same four levels of filtered scene colour. Dry cameras skip the reductions.
 
 The [blade](../src/world/cars/rb17/wiper.js) sweeps 32° either side of centre. Each of 25 stations tracks the curved glass while preserving the distance to its neighbour. Its cross-section and shading normal rotate together. The rigid arm attaches at the raised clip, including the sideways offset when the rubber rolls. To wipe a point, the solver interpolates the inner and outer contact radii at the angle that passed through it. This matters near the shoulder where the projected tip radius changes by about 33 mm. The arm and rubber geometry use the same poses in the game and in the inspection viewer.
 

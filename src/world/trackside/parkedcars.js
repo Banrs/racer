@@ -1,8 +1,10 @@
 // The cars in the car parks: a few body types, each a shape lofted once from a road car's proportions, drawn as instances
 // from the places venuelife.js finds for them. Glass, pillars, lamps, seams and plates are drawn in the shader, from
 // where a point lies on the body, so they stay sharp and cost no triangles.
-import { gpu, shader, renderPipeline, buffer } from '../../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_WET, WGSL_LAYERS, WGSL_PUDDLES, MODEL, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, shadowPrimitive } from '../../render/common.js';
+import { bindings, tex2d, uniform, read, readWrite } from '../../render/bindings.js';
+import { gpu, layoutGroup, bindGroup, shader, buffer, computePassPipeline, bindLayout, pipelineLayout } from '../../gpu/device.js';
+import { WGSL_FARTHEST } from '../../render/fardepth.js';
+import { MODEL, WGSL_VIEW, frameBindGroupLayout, gbufferPipeline, shadowPipelines, WGSL_TEXTURED } from '../../render/common.js';
 import { aabbInFrustum } from '../../core/math.js';
 
 // Lengths in metres from the nose. L, W: length and width; top: the outline from the side, [from the nose, height]; belt:
@@ -87,14 +89,16 @@ function shape(C) {
 
 // The triangles, the same for every type: all the points, or every few of them.
 function faces(far) {
-  const out = [], rows = far ? [0, 2, 4, 7, 9, 11, 14, 17, 19, 21, 24, 26] : Array.from({ length: ROWS }, (_, i) => i);
-  const half = far ? [0, 2, 4, 6, 7] : Array.from({ length: HALF - 1 }, (_, i) => i), ring = [...half, HALF - 1, ...half.map((j) => RING - 1 - j).reverse()];
+  const tiny = far === 2;
+  const out = [], rows = tiny ? [0, 7, 11, 17, 21, 26] : far ? [0, 2, 4, 7, 9, 11, 14, 17, 19, 21, 24, 26] : Array.from({ length: ROWS }, (_, i) => i);
+  const half = tiny ? [0, 4, 6] : far ? [0, 2, 4, 6, 7] : Array.from({ length: HALF - 1 }, (_, i) => i), ring = [...half, HALF - 1, ...half.map((j) => RING - 1 - j).reverse()];
   for (let i = 0; i + 1 < rows.length; i++) for (let j = 0; j + 1 < ring.length; j++) {
     const a = rows[i] * RING + ring[j], b = rows[i + 1] * RING + ring[j], s = ring[j + 1] - ring[j];
     out.push(a, b, b + s, a, b + s, a + s);
   }
   let base = ROWS * RING;
   for (let k = 0; k < 2; k++, base += RING + 1) for (let j = 0; j + 1 < ring.length; j++) out.push(base, base + 1 + ring[j], base + 1 + ring[j + 1]);
+  if (tiny) return out;
   for (let k = 0; k < 4; k++, base += 1 + 3 * SPOKES) for (let i = 0; i < SPOKES; i++) {
     const j = (i + 1) % SPOKES, rim = base + 1, a = rim + SPOKES, b = a + SPOKES;
     out.push(base, rim + i, rim + j);
@@ -105,17 +109,14 @@ function faces(far) {
 }
 
 const f = (v) => v.toFixed(4);
+// dir holds the heading in XZ, slope and body type. Keep wheel phase
+// with the colour so it survives compaction into any instance slot.
+const PARKED = 'struct Parked { at: vec3f, paint: u32, dir: vec4f }';
 const CODE = (stride) => /* wgsl */`
 diagnostic(off, derivative_uniformity);
-${WGSL_VIEW}
-${WGSL_COMMON}
-${WGSL_GBUFFER}
-${WGSL_FRAME_BINDINGS}
-${WGSL_WET}
-${WGSL_PUDDLES}
-${WGSL_LAYERS}
+${WGSL_TEXTURED}
 struct Point { place: vec4f, normal: vec4f }
-struct Parked { at: vec4f, dir: vec4f }          // at: the ground under its middle, and its colour; dir: forward x and z, the ground's slope along it, type
+${PARKED}
 @group(1) @binding(0) var<storage, read> points: array<Point>;
 @group(1) @binding(1) var<storage, read> parked: array<Parked>;
 struct Type { size: vec4f, glass: vec4f, doors: vec4f, more: vec4f }     // more: axles, belt at the nose and the tail
@@ -131,7 +132,7 @@ struct VOut {
   @location(5) @interpolate(flat) look: vec4u,   // type, part, colour, a number of its own
 }
 fn stand(q: Parked, p: vec3f) -> vec3f {
-  return q.at.xyz + vec3f(q.dir.x, 0.0, q.dir.y) * p.x + vec3f(q.dir.y, 0.0, -q.dir.x) * p.z + vec3f(0.0, p.y + q.dir.z * p.x, 0.0);
+  return q.at + vec3f(q.dir.x, 0.0, q.dir.y) * p.x + vec3f(q.dir.y, 0.0, -q.dir.x) * p.z + vec3f(0.0, p.y + q.dir.z * p.x, 0.0);
 }
 @vertex fn vs(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) -> VOut {
   var o: VOut;
@@ -140,9 +141,9 @@ fn stand(q: Parked, p: vec3f) -> vec3f {
   let n = v.normal.xyz - vec3f(q.dir.z * v.normal.y, 0.0, 0.0);     // (stand() leans the car along the slope)
   o.normal = vec3f(q.dir.x * n.x + q.dir.y * n.z, n.y, q.dir.y * n.x - q.dir.x * n.z);
   o.place = vec3f(TYPES[kind].size.x * 0.5 - v.place.x, v.place.yz); o.round = v.normal.w;
-  o.pos = view.viewProj * vec4f(o.world, 1.0);
-  o.prev = (view.prevViewProjNJ * vec4f(o.world, 1.0)).xyw;
-  o.look = vec4u(kind, u32(v.place.w), bitcast<u32>(q.at.w), k);
+  o.pos = worldClip(o.world);
+  o.prev = lastClip(o.world);
+  o.look = vec4u(kind, u32(v.place.w), q.paint, q.paint >> 24u);
   return o;
 }
 @vertex fn vs_shadow(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) -> @builtin(position) vec4f {
@@ -162,7 +163,7 @@ fn band(x: f32, a: f32, b: f32) -> f32 { return max(within(x - a) + within(b - x
   if (part == 2u) {
     // a tyre, its rim set in it: five spokes with the dark of the brake between them
     let c = vec2f(x - select(T.more.x, T.more.y, x > L * 0.5), y - ${f(WHEEL)}); let r = v;
-    let spoke = cos(5.0 * atan2(c.y, c.x) + f32(in.look.w % 7u));
+    let spoke = cos(5.0 * atan2(c.y, c.x) + f32(in.look.w));
     let rim = within(0.225 - r); let open = within(-0.15 - spoke) * band(r, 0.06, 0.2);
     s.albedo = mix(vec3f(0.018), mix(vec3f(0.42, 0.43, 0.44), vec3f(0.012), open), rim);
     s.roughness = mix(0.85, 0.32, rim); s.metallic = 0.7 * rim * (1.0 - open);
@@ -215,6 +216,35 @@ fn band(x: f32, a: f32, b: f32) -> f32 { return max(within(x - a) + within(b - x
 
 const NEAR = 75, FAR = 900, TILE = 60;
 
+// Test the cars against this frame's circuit, racing cars and vegetation.
+// Each lot keeps the same distance limits in the primary and reflected views.
+const CULL = /* wgsl */`
+${WGSL_VIEW}
+${WGSL_FARTHEST}
+${PARKED}
+struct Lot { lo: vec3f, first: u32, hi: vec3f, count: u32 }
+${bindings({
+  view: uniform('View'), pyramid: tex2d, lots: read('array<Lot>'), parked: read('array<Parked>'),
+  args: readWrite('array<atomic<u32>>'), closeCars: readWrite('array<Parked>'),
+  farCars: readWrite('array<Parked>'),
+})}
+@compute @workgroup_size(64) fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lane: u32) {
+  let b = lots[group.x];
+  let d = view.camPos.xyz - clamp(view.camPos.xyz, b.lo, b.hi);
+  if (dot(d,d) > ${FAR * FAR}.0) { return; }
+  let m = view.viewProj;
+  let wide = 2.8 * sqrt(m[0]*m[0] + m[2]*m[2]);
+  for (var j = lane; j < b.count; j += 64u) {
+    let car = parked[b.first + j];
+    let p = (car.at - view.camPos.xyz) - view.eyeLo.xyz;
+    let c = projectLocal(m, p + vec3f(0, 1, 0));
+    let e = wide + abs(m[1]) * (1.2 + 2.8 * abs(car.dir.z));
+    if (coveredByDepth(pyramid, c, e)) { continue; }
+    if (dot(d,d) < ${NEAR * NEAR}.0) { closeCars[atomicAdd(&args[1], 1u)] = car; }
+    else { farCars[atomicAdd(&args[6], 1u)] = car; }
+  }
+}`;
+
 class ParkedCars {
   // places: [{ x, y, z, tx, tz, slope, type (0 .. 1), colour: [r, g, b] }]
   constructor(places) {
@@ -233,44 +263,77 @@ class ParkedCars {
       for (const p of list) {
         const o = k++ * 8;
         this.data.set([p.x, p.y, p.z, 0, p.tx, p.tz, p.slope, TYPE_OF(p.type)], o);
-        words[o + 3] = p.colour.reduce((c, v, i) => c | Math.round(Math.sqrt(sat(v)) * 255) << (8 * i), 0) >>> 0;
+        words[o + 3] = p.colour.reduce((c, v, i) => c | Math.round(Math.sqrt(sat(v)) * 255) << (8 * i), ((k - 1) % 7) << 24) >>> 0;
         [p.x, p.y, p.z].forEach((v, i) => { t.min[i] = Math.min(t.min[i], v - (i === 1 ? 0.6 : 2.7)); t.max[i] = Math.max(t.max[i], v + 2.7); });
       }
       this.tiles.push(t);
     }
   }
 
-  async init() {
-    const d = gpu.device, S = GPUBufferUsage, shapes = TYPES.map(shape), near = faces(false), far = faces(true);
-    this.near = [near.length, 0]; this.far = [far.length, near.length];
-    this.index = buffer('parked-index', Uint16Array.from([...near, ...far]), S.INDEX);
+  async init(depth, view) {
+    if (!this.tiles.length) return;
+    const S = GPUBufferUsage, shapes = TYPES.map(shape), near = faces(0), far = faces(1), tiny = faces(2);
+    this.far = [far.length, near.length];
+    this.tiny = [tiny.length, near.length + far.length];
+    this.index = buffer('parked-index', Uint16Array.from([...near, ...far, ...tiny]), S.INDEX);
     this.points = buffer('parked-points', Float32Array.from(shapes.flat()), S.STORAGE);
     this.parked = buffer('parked-cars', this.data, S.STORAGE);
     const entry = (binding) => ({ binding, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } });
-    this.layout = d.createBindGroupLayout({ label: 'parked', entries: [entry(0), entry(1)] });
-    this.group = d.createBindGroup({ label: 'parked', layout: this.layout, entries: [this.points, this.parked].map((b, binding) => ({ binding, resource: { buffer: b } })) });
-    const module = shader('parked', CODE(shapes[0].length / 8)), layout = d.createPipelineLayout({ bindGroupLayouts: [frameBindGroupLayout(), this.layout] });
-    [this.pipeG, this.pipeS] = await Promise.all([
-      renderPipeline({ label: 'parked-gbuffer', layout, vertex: { module, entryPoint: 'vs' }, fragment: { module, entryPoint: 'fs', targets: gbufferTargets() }, primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: DEPTH_MAIN }),
-      renderPipeline({ label: 'parked-shadow', layout, vertex: { module, entryPoint: 'vs_shadow' }, primitive: shadowPrimitive('none'), depthStencil: depthShadow(2, 2.2) }),
+    this.layout = bindLayout({ label: 'parked', entries: [entry(0), entry(1)] });
+    this.group = layoutGroup(this.layout, [this.points, this.parked], 'parked');
+    const module = shader('parked', CODE(shapes[0].length / 8)), layout = pipelineLayout(frameBindGroupLayout(), this.layout);
+    const lots = new Float32Array(8 * this.tiles.length), u = new Uint32Array(lots.buffer);
+    this.tiles.forEach((t, i) => {
+      lots.set(t.min, 8 * i); u[8 * i + 3] = t.first;
+      lots.set(t.max, 8 * i + 4); u[8 * i + 7] = t.count;
+    });
+    this.args = new Uint32Array([near.length, 0, 0, 0, 0, far.length, 0, near.length, 0, 0]);
+    this.draws = buffer('parked-draws', this.args.byteLength, S.INDIRECT | S.COPY_DST | S.STORAGE);
+    const visible = [0, 1].map(() => buffer('parked-visible', this.data.byteLength, S.STORAGE));
+    this.groups = visible.map(b => layoutGroup(this.layout, [this.points, b], 'parked-visible'));
+    [this.pipeG, this.pipeS, this.pipeCull] = await Promise.all([
+      gbufferPipeline('parked-gbuffer', layout, module, { buffers: [], fs: 'fs' }),
+      shadowPipelines('parked-shadow', layout, { module, entryPoint: 'vs_shadow' }),
+      computePassPipeline('parked-cull', CULL, 'main'),
     ]);
+    this.cullGroup = bindGroup(this.pipeCull, 0, [view.ubo, depth, buffer('parking-lots', lots, S.STORAGE), this.parked, this.draws, ...visible]);
   }
 
-  drawLamp(pass, view) { this.draw(pass, 'shadow', 0, view); }
+  cullGround(pass) {
+    if (!this.tiles.length) return;
+    gpu.device.queue.writeBuffer(this.draws, 0, this.args);
+    pass.setPipeline(this.pipeCull); pass.setBindGroup(0, this.cullGroup);
+    pass.dispatchWorkgroups(this.tiles.length);
+  }
+
+  drawLamp(pass, view) { this.draw(pass, 'lamp', 0, view); }
 
   draw(pass, kind, viewIndex, view) {
-    if (kind !== 'gbuffer' && kind !== 'shadow') return;
-    const shadow = kind === 'shadow', P = view.pos;
+    if (!this.tiles.length) return;
+    if (kind === 'tufts') {
+      pass.setPipeline(this.pipeG); pass.setIndexBuffer(this.index, 'uint16');
+      for (let i = 0; i < 2; i++) { pass.setBindGroup(1, this.groups[i]); pass.drawIndexedIndirect(this.draws, i * 20); }
+      return;
+    }
+    if (kind !== 'shadow' && kind !== 'lamp' && !(kind === 'gbuffer' && view.isMirror)) return;
+    const shadow = kind === 'shadow' || kind === 'lamp', P = view.pos;
     let bound = false;
     // (a cascade whose texels are half a metre wide has nothing to show of a car)
     if (shadow && view.sphere && 2 * view.sphere[3] / view.width > 0.5) return;
+    // Skip distant lots once even a two-metre car is less than a pixel wide.
+    const focal = shadow ? 0 : view.height * Math.abs(view.proj[5]) * 0.5;
+    const reach = Math.min(FAR, focal * 2);
     for (const t of this.tiles) {
       if (!aabbInFrustum(view.planes, view.planeCount, t.min[0], t.min[1], t.min[2], t.max[0], t.max[1], t.max[2])) continue;
-      const dist = shadow ? NEAR : Math.hypot(...[0, 1, 2].map((i) => Math.max(t.min[i] - P[i], 0, P[i] - t.max[i])));
-      if (dist > FAR) continue;
-      if (!bound) { bound = true; pass.setPipeline(shadow ? this.pipeS : this.pipeG); pass.setBindGroup(1, this.group); pass.setIndexBuffer(this.index, 'uint16'); }
-      const [count, first] = dist < NEAR && !view.isMirror ? this.near : this.far;
-      pass.drawIndexed(count, t.count, first, 0, t.first);
+      let range = this.far;
+      if (!shadow) {
+        const dx = Math.max(t.min[0] - P[0], 0, P[0] - t.max[0]), dz = Math.max(t.min[2] - P[2], 0, P[2] - t.max[2]);
+        const d2 = dx * dx + dz * dz;
+        if (d2 > reach * reach) continue;
+        if (d2 > 0.25 * focal * focal) range = this.tiny;
+      }
+      if (!bound) { bound = true; pass.setPipeline(shadow ? this.pipeS[kind] : this.pipeG); pass.setBindGroup(1, this.group); pass.setIndexBuffer(this.index, 'uint16'); }
+      pass.drawIndexed(range[0], t.count, range[1], 0, t.first);
     }
   }
 }

@@ -4,7 +4,8 @@
 // from any side what is in front covers what is behind. A wall is lit by the way it faces and coloured by its height.
 // It turns about its middle in one scale, whichever way it is seen, and lies down flat into the title's plan of it when it is
 // chosen (fly).
-import { DEG, clamp, damp, smoothstep, wrapAngle } from '../core/math.js';
+import { DEG, clamp, smoothstep, wrapAngle } from '../core/math.js';
+import { Orbit } from '../game/orbit.js';
 
 const START = { turn: -0.5, tilt: 34 * DEG }, TILT = [14 * DEG, 90 * DEG];       // (tilt: 90 degrees looks straight down)
 const DRIFT = 0.06, IDLE = 3.5, TRACE = 1.3, FLY = 0.7;       // turning by itself (rad/s) once left alone this long (s); drawing the line, and lying down (s)
@@ -29,10 +30,11 @@ function middle({ points: P }) {
 }
 const RAMP = [[34, 48, 72], [58, 92, 134], [128, 122, 138], [226, 124, 84]];          // the base's rim, low ground, middle, high
 
-class Relief {
+class Relief extends Orbit {
   constructor(canvas) {
+    super(TILT, 5);
     this.canvas = canvas; this.ctx = canvas.getContext('2d'); this.frame = null; this.still = false;
-    this.turn = this.wantTurn = START.turn; this.tilt = this.wantTilt = START.tilt; this.spin = 0; this.idle = 0; this.held = false;
+    this.resetOrbit(START);
     this.shape = null; this.traced = 1; this.lap = 0; this.flight = null;
   }
   show(shape) {
@@ -47,20 +49,20 @@ class Relief {
       const a = (i - EVEN + n) % n * 2, b = (i + 1 + EVEN) % n * 2, x = P[b] - P[a], z = P[b + 1] - P[a + 1], l = Math.hypot(x, z) || 1;
       this.normals[i * 2] = -z / l; this.normals[i * 2 + 1] = x / l;
     }
-    this.paints = null; this.middle = middle(shape);
+    this.marks = new Map(shape.sectorMarks.map(i => [i % n, 1]));
+    this.marks.set(0, 2);
+    this.middle = middle(shape);
   }
-  drag(dx, dy, dt = 1 / 60) {
-    this.idle = 0; this.held = true;
-    this.wantTurn -= dx * 3.4; this.wantTilt = clamp(this.wantTilt + dy * 1.9, ...TILT);
-    this.spin = clamp(-dx * 3.4 / Math.max(dt, 1 / 240), -5, 5);
-  }
-  release() { this.held = false; }
   steer(turn, tilt) { if (turn || tilt) { this.idle = this.spin = 0; this.wantTurn += turn; this.wantTilt = clamp(this.wantTilt + tilt, ...TILT); } }
 
   // Lies down into the plan drawn in rect (CSS pixels) by front.js courseSvg. Resolves when it lies there.
   fly(rect) { return new Promise((done) => { this.flight = { t: 0, rect, turn: this.turn, tilt: this.tilt, done }; }); }
 
   update(dt) {
+    if (this.still && !this.flight) {
+      this.traced = 1; this.spin = 0; this.turn = this.wantTurn; this.tilt = this.wantTilt;
+      return;
+    }
     this.traced = Math.min(1, this.traced + dt / TRACE);
     if (this.traced >= 1 && !this.still) this.lap = (this.lap + dt * PACE) % 1;
     const f = this.flight;
@@ -70,10 +72,7 @@ class Relief {
       this.turn = f.turn - wrapAngle(f.turn) * k; this.tilt = f.tilt + (90 * DEG - f.tilt) * k;
       return;
     }
-    this.idle += dt;
-    if (!this.held && this.spin) { this.wantTurn += this.spin * dt; this.spin *= Math.exp(-dt * 3.2); if (Math.abs(this.spin) < 0.01) this.spin = 0; }
-    if (this.idle > IDLE && !this.still) this.wantTurn += DRIFT * dt * clamp((this.idle - IDLE) / 1.5, 0, 1);
-    this.turn = damp(this.turn, this.wantTurn, 14, dt); this.tilt = damp(this.tilt, this.wantTilt, 14, dt);
+    this.orbit(dt, this.still, IDLE, DRIFT);
   }
 
   // Where every point stands in the picture, w x h pixels: x, y of the road, y of the base under it (this.at)
@@ -94,6 +93,7 @@ class Relief {
       k += (plan * long - k) * u; ox += (R.left + R.width / 2 + mx * plan * long - ox) * u; oy += (R.top + R.height / 2 + mz * plan * long - oy) * u;
     }
     for (let i = 0; i < n * 3; i += 3) { at[i] = ox + at[i] * k; at[i + 1] = oy + at[i + 1] * k; at[i + 2] = oy + at[i + 2] * k; }
+    this.ox = ox; this.oy = oy;
     return k;
   }
 
@@ -130,6 +130,24 @@ class Relief {
 
     // the base: level ground inside the course, with a soft shadow round it, that the walls stand on
     if (u < 1) {
+      // Square survey grid in the same projection as the ground. Space
+      // the lines in metres and fade them out before the text and controls.
+      const spacing = (extent(s) > 3000 ? 500 : 200) * scale;
+      const radius = this.middle.reach * scale * 1.38;
+      c.save();
+      c.translate(this.ox, this.oy);
+      c.scale(1, Math.sin(this.tilt));
+      c.rotate(this.turn);
+      const grid = c.createRadialGradient(0, 0, 0, 0, 0, radius);
+      grid.addColorStop(0, 'rgba(147,186,221,.20)'); grid.addColorStop(1, 'rgba(147,186,221,0)');
+      c.globalAlpha = 1 - u;
+      c.beginPath();
+      for (let i = -Math.floor(radius / spacing); i * spacing < radius; ++i) {
+        const q = i * spacing;
+        c.moveTo(q, -radius); c.lineTo(q, radius); c.moveTo(-radius, q); c.lineTo(radius, q);
+      }
+      stroke(grid, 1.2);
+      c.restore();
       road(0, n, 2);
       c.globalAlpha = ease * (1 - u);
       stroke('rgba(0,0,0,.16)', 22); stroke('rgba(0,0,0,.2)', 12);
@@ -140,7 +158,7 @@ class Relief {
     // the heights a wall's paint is spread over, in pixels
     const over = heightScale(s) * Math.cos(this.tilt) * scale, foot = FOOT * extent(s) * Math.cos(this.tilt) * scale, full = Math.max(s.rise * over + foot, 1e-3), paints = this._paints();
     const lap = this.traced >= 1 && !this.still && u < 1, head = Math.floor(this.lap * n), tail = Math.round(n * 0.05);
-    const marks = new Map(s.sectorMarks.map((i) => [i % n, 1])); marks.set(0, 2);
+    const { marks } = this;
     const dot = (i, r, fill, edge) => { const o = i * 3; c.beginPath(); c.arc(at[o], at[o + 1], r * size, 0, 2 * Math.PI); c.fillStyle = fill; c.fill(); if (edge) stroke(edge, 1.6); };
     const mark = (i) => { if (marks.get(i) === 2) dot(i, 6.4, '#ff8655', '#fff8ee'); else dot(i, 4, '#fff', '#1a2130'); };
     for (const i of this.sort()) {

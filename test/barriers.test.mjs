@@ -175,6 +175,31 @@ for (const def of CIRCUITS.filter(c=>gates[c.id])) {
   });
 }
 
+test('a rail seam does not present a head-on face to a passing car', async () => {
+  // Surveyed gaps of 0.23 m and 0.98 m at Spa and a 0.39 m seam at Le Mans.
+  // Straddle the seam with the front corner 1 cm past it and 4 cm into
+  // the rail, moving parallel to it. Check the back of each barrier too.
+  for (const [id, runs] of [['spa', [5510, 5766]], ['sarthe', [5480]]]) {
+    const track = await course(id), road = track.surveyRoad;
+    const car = new Car(track, makeCarParams(classParams('lmh')), 0, []);
+    const [hx,,hz] = car.p.halfExtents;
+    for (const i of runs) {
+      const x = road.data.walls[2*i], z = road.data.walls[2*i+1];
+      const seg = road.nearWalls(x,z).find(s => s.run === i && s.x === x && s.z === z);
+      const l = Math.hypot(seg.dx,seg.dz), fx = seg.dx/l, fz = seg.dz/l;
+      for (const sign of [-1,1]) {
+        car.reset(0,0);
+        car.fwd.set([fx,0,fz]); car.right.set([-fz,0,fx]); car.up.set([0,1,0]);
+        car.vel.set([60*fx,0,60*fz]);
+        const d = sign*(hx-0.04), s = 0.01-hz-car.p.cgLocal[2];
+        car.pos.set([x-d*fz+s*fx,road.data.wallBase[i]+car.p.cgHeight,z+d*fx+s*fz]);
+        assert.ok(car.collideWalls(1/SIM_HZ));
+        assert.ok(car.vel[0]*fx + car.vel[2]*fz > 59, id+' '+i);
+      }
+    }
+  }
+});
+
 // The speed kept 8 steps after a hit on a straight stretch of barrier, one car every 23 m along both sides.
 function glance(track, deg, speed) {
   const car = new Car(track, makeCarParams(classParams('lmh')), 0, []), a = deg*Math.PI/180, n = track.n, kept = [];

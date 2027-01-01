@@ -4,7 +4,9 @@ import { SM } from '../../render/static.js';
 import { BARRIER } from '../track/track.js';
 import { addKeepOut } from '../terrain/terraingen.js';
 import { UP, DOWN, GeomBuilder, lin, pt } from '../geom.js';
+import { crewLod } from './crew.js';
 import { commandWall } from './pitwall.js';
+import { pitPlan } from './placing.js';
 import { bspline, along, skins, wingStyle } from './kit.js';
 
 const alloy = lin('#aeb5ba'), white = lin('#e1e4df');
@@ -13,7 +15,7 @@ const accents = { spa: lin('#bd2b27'), nurburgring24h: lin('#d12435'), sarthe: l
 // A light panel (FIA standard 3504-2019): a matt black cabinet 0.97 m square and 0.18 m deep for Grade 1, a shallow visor
 // over it, its lit field (at least 0.45 square metres of it) facing the approach and a second one for the marshals
 // behind. w, t: the cabinet's width and height where it is another make (the Nordschleife's are 1.0 by 0.8 m).
-function flagPanel(B,F,a,l,h,w=.97,t=w) {
+function flagPanel(B,F,id,a,l,h,w=.97,t=w) {
   const r=w/2, k=t/2, black=[.016,.017,.019];
   B.box(F,a-.09,a+.09,l-r,l+r,h-k,h+k,SM.PAINT,black,'');
   // visor: a folded sheet over the top and a hand's breadth down both sides
@@ -23,11 +25,11 @@ function flagPanel(B,F,a,l,h,w=.97,t=w) {
   for (const sg of [-1,1]) for (const side of [-1,1]) B.tri(V(-.09,sg*r,k),V(-.3,sg*(r-.02),k-.03),V(-.09,sg*r,k-.55),SM.PAINT,black,[F.lx*sg*side,0,F.lz*sg*side]);
   for (const sg of [-1,1]) {
     const x=a+.093*sg, e=.045;
-    B.quad(pt(F,x,l-r+e,h-k+e),pt(F,x,l+r-e,h-k+e),pt(F,x,l+r-e,h+k-e),pt(F,x,l-r+e,h+k-e),SM.MATRIX,white,[F.tx*sg,0,F.tz*sg],[0,0,w-2*e,t-2*e]);
+    B.panel(F, x, l-r+e, l+r-e, h-k+e, h+k-e, SM.MATRIX, [id/255,0,0], [F.tx*sg,0,F.tz*sg], [0,0,w-2*e,t-2*e]);
   }
 }
 
-function stadiumSignals(track,scene) {
+function stadiumSignals(track,scene,posts) {
   for (const [s,side] of track.def.venue.stadium?.signals || []) {
     const i = track.nearestIndex(s), t = track.barType[side][i];
     if (t === BARRIER.NONE) continue;
@@ -47,7 +49,7 @@ function stadiumSignals(track,scene) {
     for (const sg of [-1,1]) for (const f of [[0,1,2,7],[7,2,3,6],[6,3,4,5]]) B.quad(...f.map(i => X(...blade[i],sg*.035)),SM.PAINT,white,[F.tx*sg,0,F.tz*sg]);
     for (let i=1;i<blade.length;i++) { const p=blade[i], q=blade[(i+1)%blade.length]; B.quad(X(...p,-.035),X(...p,.035),X(...q,.035),X(...q,-.035),SM.PAINT,white,[F.lx*(q[1]-p[1]),-(q[0]-p[0]),F.lz*(q[1]-p[1])]); }
     B.box(F,-.12,.18,-.16,.16,base,base+.03,SM.GALV,alloy);
-    flagPanel(B,F,-.16,-1.22,height);
+    flagPanel(B,F,posts.push(track.wrapS(s))-1,-.16,-1.22,height);
     scene.add(B.mb,true,'signal');
   }
 }
@@ -103,25 +105,31 @@ function timingDeck(road,scene) {
   scene.add(B.mb,true,'pit-deck');
 }
 
-// The command line on the strip between the surveyed walls.
-function timingStations(track,scene,bays,bw,display) {
-  const road=track.surveyRoad, garage=road.garage, B={}, surface={};
-  timingDeck(road,scene);
-  const open = () => Object.assign(B,{ shell:new GeomBuilder(), detail:new GeomBuilder() });
-  const flush = () => { scene.add(B.shell.mb,true,'timing'); scene.add(B.detail.mb,false,'timing-crew',{near:104}); open(); };
+// Both the surveyed lane and the authored straight split the pit wall
+// into the same groups of consoles and close-up crew.
+function timingStations(track, scene, bays, bw, display, { F, garage, a0, a1 } = pitPlan(track)) {
+  const road = track.surveyRoad, B = {}, surface = {}, gantry = track.def.startGrid.gantry;
+  if (garage) timingDeck(road, scene);
+  const open = () => Object.assign(B,{ shell: new GeomBuilder(2048), detail: new GeomBuilder(6656, 30720) });
+  const flush = (more = true) => {
+    scene.add(B.shell.mb, true, 'timing');
+    scene.add(B.detail.mb, false, 'timing-crew', crewLod(B.detail, 104));
+    if (more) open();
+  };
   open();
   // The start gantry has its foot on this strip.
-  let foot=null;
-  for (let a=0;a<garage.length;a++) {
+  let foot = garage ? null : [gantry, 2.6];
+  for (let a = 0; garage && a < garage.length; a++) {
     const p=wallSection(road,a);
     if (!p) continue;
     const [x,,z]=pt(garage,a,p.front,0);
     track.locate(x,z,-1,surface);
-    const d=Math.abs(track.deltaS(surface.s,track.def.startGrid.gantry));
+    const d=Math.abs(track.deltaS(surface.s, gantry));
     if (d<1 && (!foot || d<foot[2])) foot=[a,2.6,d];
   }
-  commandWall(garage,a => wallSection(road,a),1.5,garage.length-1.5,B,{ id:track.id, display, bays, bw, start:0, clear:foot, flush });
-  flush();
+  const at = garage ? a => wallSection(road, a) : () => ({ front: 10.1, back: 13, y: F.y + 0.06 });
+  commandWall(garage || F, at, a0 + 1.5, a1 - 1.5, B, { id: track.id, display, bays, bw, start: a0, clear: foot, flush });
+  flush(false);
 }
 
 // The Nuerburgring's round race control, beside the pit building and in its language: the building's ribbon and glazed

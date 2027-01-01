@@ -1,17 +1,9 @@
-// Alpenglow audio DSP kernel: every sound in the game is synthesised here, sample by sample.
-// createKernel() references nothing but paramLayout() and defaultParams(): audio.js embeds the source text of the three
-// functions in the AudioWorklet module.
-//
-// The engine: each cylinder follows its engine's firing order and sends out a blowdown pulse of its own, whose strength, sharpness and
-// timing vary from cylinder to cylinder and cycle to cycle. The pulses run through an exhaust per bank (primary, collector junction,
-// tail pipe, open end, all as travelling waves, so the pipe's resonances stay put while the pulse train sweeps through them), and harden
-// and roar at the outlet; the steady stream of gas between them makes jet noise too. The intake (runner, airbox, scoop) roars at wide
-// throttle. The gears carry the torque those pulses add up to, so their whine rises and falls with the engine's.
-// The space: the car's sound comes back from the barriers, the stands and buildings behind them and the bridges overhead, each with its own
-// delay, loss and dullness, and what is left after that decays as the place lets it: at once in the open, long in a hall. A closed cabin
-// is a small room of its own. The listener is behind the car, on its nose, in a helmet or behind glass; a rival is heard over the way
-// its sound has come.
-
+// AudioWorklet embeds paramLayout, defaultParams and createKernel by source.
+// Keep their dependencies inside those functions. Each cylinder excites its
+// bank's travelling-wave exhaust at its firing phase. Cycle variation, outlet
+// jet noise, intake flow and torque-dependent gear whine share that clock.
+// Roadside returns have independent delays, losses and filters. The cabin adds
+// its own decay. The listener pose determines the mix of local and rival cars.
 // Layout of the parameter vector the game posts once per frame, plus one-shot event codes.
 function paramLayout() {
   return {
@@ -39,10 +31,10 @@ function paramLayout() {
     OVER: 61,                     // under a bridge 0..1
     HALL: 62,                     // in a closed hall 0..1
     CHARGE: 63,                   // what a full throttle burns now (revs, boost), as a share of the engine's best
-    RIVALS: 64, RIVAL_STRIDE: 13, RIVAL_COUNT: 10,
+    RIVALS: 64, RIVAL_STRIDE: 16, RIVAL_COUNT: 10,
     R_GAIN: 0, R_RPM: 1, R_THROTTLE: 2, R_PAN: 3, R_DIST: 4, R_DDOT: 5, R_LOWPASS: 6, R_SEND: 7, R_WHOOSH: 8,
-    R_REAR: 9, R_CUT: 10, R_CYLINDERS: 11, R_ID: 12,
-    COUNT: 194,
+    R_REAR: 9, R_CUT: 10, R_CYLINDERS: 11, R_RADIUS: 12, R_DRIFT: 13, R_CROSS: 14, R_ID: 15,
+    COUNT: 224,
     EV_UI: 1, EV_IMPACT: 2, EV_BACKFIRE: 3, EV_SHIFT: 4, EV_SCRAPE: 5, EV_THUNDER: 6,
   };
 }
@@ -115,9 +107,9 @@ function createKernel(sampleRate) {
   K[L.RAIN] = K[L.WET] = kc(0.6); K[L.ROOF] = kc(0.12);
   for (let v = 0; v < NR; v++) {
     const o = RIV0 + v * RS;
-    K[o + L.R_GAIN] = kc(0.06); K[o + L.R_THROTTLE] = kc(0.02); K[o + L.R_PAN] = kc(0.05);
+    K[o + L.R_RPM] = K[o + L.R_DIST] = K[o + L.R_DDOT] = 0;    // glide and propagation clocks below
+    K[o + L.R_GAIN] = kc(0.06); K[o + L.R_THROTTLE] = kc(0.02); K[o + L.R_PAN] = kc(0.018);
     K[o + L.R_LOWPASS] = kc(0.08); K[o + L.R_SEND] = kc(0.1); K[o + L.R_WHOOSH] = kc(0.1); K[o + L.R_REAR] = kc(0.1);
-    K[o + L.R_CUT] = 1; K[o + L.R_DIST] = 1; K[o + L.R_DDOT] = 1;
   }
   let sinceParams = 0, ctlN = 0;                       // samples since the last parameter frame (for extrapolating distances)
   // Engine speeds go straight from one frame's value to the next, in a frame's time: in steps they put a 60 Hz buzz on a sweep.
@@ -313,7 +305,7 @@ function createKernel(sampleRate) {
   // propagation delay line: the read point sits at the retarded distance, so Doppler, including the shift of the pipe
   // resonances and of the car's wind noise, comes out of the geometry. A second reading, a little later, is the sound that came by
   // way of the ground: the two take notches out of each other that sweep as the car goes by. Then air absorption, distance, direction.
-  const RDM = pow2(Math.ceil(sr * 0.95)) - 1;
+  const RDM = pow2(Math.ceil(sr * 0.95)) - 1, EAR = pow2(Math.ceil(sr * 0.0007) + 2) - 1;
   class Rival {
     constructor() {
       this.id = -1; this.on = false; this.t = 0; this.next = 0; this.ev = 0; this.w = 0;          // phase in cycles, next firing, its cylinder
@@ -322,9 +314,16 @@ function createKernel(sampleRate) {
       this.gl = 0; this.gr = 0; this.gs = 0; this.c = 0; this.del = 0; this.dInc = 0;              // pan, send, air, delay and its glide
       this.gap = 0; this.gInc = 0;                                                  // how much later the sound by way of the ground is
       this.pulse = new Pulse(); [this.body, this.road] = many(2, Svf); [this.loop, this.jetLp, this.tiltLp, this.air, this.ground] = many(5, Lp);
+      this.ear = new Float32Array(EAR + 1); this.itd = this.itdInc = this.age = 0;
       this.buf = new Float32Array(1024); this.line = new Float32Array(RDM + 1);
     }
-    clear() { this.line.fill(0); this.air.y = 0; }
+    clear() {
+      // Ignore air older than this voice. Clearing ten full delay
+      // lines in one worklet callback makes a cut expensive.
+      this.age = 0; this.buf.fill(0); this.ear.fill(0);
+      this.loop.y = this.jetLp.y = this.tiltLp.y = this.air.y = this.ground.y = 0;
+      this.body.low = this.body.b = this.road.low = this.road.b = this.pulse.d = this.pulse.r = 0;
+    }
   }
   const rivals = many(NR, Rival);
   const cTiltR = ks(2600);
@@ -820,10 +819,12 @@ function createKernel(sampleRate) {
     const vE = S[L.VOL_ENGINE];
     for (let r = 0; r < NR; r++) {
       const o = RIV0 + r * RS, v = rivals[r];
-      const fresh = P[o + L.R_ID] !== v.id;
+      const id = P[o + L.R_ID];
+      if (id < 0) { v.id = -1; v.on = false; S[o] = 0; continue; }
+      const fresh = id !== v.id || v.engine !== engineOf(P[o + L.R_CYLINDERS]);
       if (fresh) {
-        v.id = P[o + L.R_ID];
-        for (i = 1; i < RS - 1; i++) S[o + i] = P[o + i];
+        v.id = id;
+        for (i = 1; i < L.R_CUT; i++) S[o + i] = P[o + i];
         // this car's own voice: cylinder trims, pipe length, body formant, roughness
         let h = (Math.imul((v.id | 0) + 0x9e37, 0x2c1b3c6d) ^ 0x5bd1e995) | 0;
         const hr = () => { h = (Math.imul(h, 1664525) + 1013904223) | 0; return (h >>> 0) * U01; };
@@ -831,20 +832,34 @@ function createKernel(sampleRate) {
         v.pipe = Math.round(sr * (0.0029 + 0.0016 * hr())); v.fc = svf(700 + 520 * hr()); v.cov = 0.025 + 0.025 * hr();
         v.engine = engineOf(P[o + L.R_CYLINDERS]); v.cylinders = v.engine.order.length;
         v.t = hr(); v.next = v.t + 0.1 * hr(); v.ev = (hr() * v.cylinders) | 0;
-        v.clear();
       }
-      for (i = 0; i < L.R_CYLINDERS; i++) if (i !== L.R_RPM) S[o + i] += (P[o + i] - S[o + i]) * K[o + i];
+      for (i = 0; i < L.R_CUT; i++) if (K[o + i]) S[o + i] += (P[o + i] - S[o + i]) * K[o + i];
       glide(o + L.R_RPM);
       const g = S[o] * vE;
-      const target = clamp((P[o + L.R_DIST] + P[o + L.R_DDOT] * Math.min(sinceParams * isr, 0.2)) / C_AIR * sr, 2, RDM - 300);
-      if (fresh || !v.on) v.del = target;
-      v.dInc = clamp((target - v.del) / CB, -0.45, 0.45);
-      const gap = 1.5 / Math.max(P[o + L.R_DIST], 2) / C_AIR * sr;           // (an outlet 0.5 m up, heard 1.5 m up)
-      if (fresh || !v.on) v.gap = gap;
+      if (g <= 2e-4) { v.on = false; continue; }
+      // Evaluate the emission time and its derivative at audio rate.
+      // The sideways component rounds the pitch sweep through a pass.
+      const elapsed = Math.min(sinceParams * isr, 0.2), radius = P[o + L.R_RADIUS];
+      const drift = P[o + L.R_DRIFT], speed = P[o + L.R_DDOT] / C_AIR + drift;
+      const x = radius + speed * elapsed, y = P[o + L.R_CROSS] * elapsed;
+      const rNow = Math.sqrt(x * x + y * elapsed);
+      const slope = elapsed < 0.2 ? (speed * x + y) / Math.max(rNow, 1e-5) - drift : 0;
+      const lag = P[o + L.R_DIST] / C_AIR + rNow - radius - drift * elapsed;
+      const target = clamp(lag * sr, 2, RDM - 0.003 * sr);
+      const gap = 1.5 / Math.max(lag * C_AIR, 2) / C_AIR * sr;
+      // Woodworth's spherical head, ears 17.5 cm apart. Only the
+      // seated view has a head between the ears and the passing car.
+      const side = clamp(S[o + L.R_PAN] / 0.9, -1, 1);
+      const itd = cock * sr * 0.0875 / C_AIR * (side + Math.asin(side));
+      if (fresh || !v.on || Math.abs(target - v.del) > 0.15 * sr) {
+        v.clear(); v.del = clamp(target - CB * slope, 2, RDM - 0.003 * sr); v.gap = gap; v.itd = itd;
+      }
+      v.on = true;
+      // Smooth prediction errors over 25 ms when the next frame arrives.
+      const glideRate = slope + (target - v.del - CB * slope) * isr / 0.025;
+      v.dInc = clamp(clamp(glideRate, -0.55, 0.55), (2 - v.del) / CB, (RDM - 0.003 * sr - v.del) / CB);
       v.gInc = clamp((gap - v.gap) / CB, -0.05, 0.05);
-      if (!v.on && g > 2e-4) v.clear();      // a voice waking up must not replay stale air
-      v.on = g > 2e-4;
-      if (!v.on) continue;
+      v.itdInc = (itd - v.itd) / CB;
       const re = v.engine, rIdle = re.idle, rMax = re.max;
       const rr = clamp(S[o + 1], 500, 17000), ld = Math.max(Math.pow(clamp(S[o + 2], 0, 1), 0.8), 0.16 * clamp((rIdle + 1200 - rr) / 1200, 0, 1));
       const rn = clamp((rr - rIdle) / (rMax - rIdle), 0, 1);
@@ -854,12 +869,13 @@ function createKernel(sampleRate) {
       v.gz = 0.3 + 0.5 * ld * rn;
       const hot = ld * ld * (0.25 + 0.75 * rn);
       v.jet = 0.9 * re.jet * hot * (0.4 + 0.6 * rn);
-      v.amp = g * 0.5 * (0.62 + 0.38 * rn);
+      v.amp = 0.5 * (0.62 + 0.38 * rn);
       v.tilt = (0.35 + 0.65 * clamp(S[o + L.R_REAR], 0, 1)) * (1 - 0.35 * re.turbine);                 // behind the car: the outlet faces you
       const a = panAng(S[o + 3]);
-      v.gl = Math.cos(a) * 1.2; v.gr = Math.sin(a) * 1.2; v.gs = S[o + L.R_SEND];
+      // Distance and pan belong at the listener, after propagation.
+      v.gl = g * Math.cos(a) * 1.2; v.gr = g * Math.sin(a) * 1.2; v.gs = g * S[o + L.R_SEND];
       v.c = ks(clamp(S[o + L.R_LOWPASS], 250, sr * 0.45));
-      v.wh = g * vFx * 0.12 * S[o + L.R_WHOOSH];
+      v.wh = vFx * 0.12 * S[o + L.R_WHOOSH];
     }
 
     flG = S[L.FLOOR] > 1e-3 ? S[L.VOL_EFFECTS] * 0.6 * S[L.FLOOR] * (0.6 + 0.4 * S[L.INTERIOR]) : 0;
@@ -998,7 +1014,8 @@ function createKernel(sampleRate) {
   function rivalBlock(v, m) {
     const { cylinders, trims, pipe, fc, cov, inc, gz, ld, cut, amp, jet, tilt, wh, gl, gr, gs, c, dInc, gInc } = v;
     const { pulse, body, road, loop, jetLp, tiltLp, air, ground, buf, line } = v;
-    let { t, next, ev, w, del, gap } = v;
+    const { ear, itdInc } = v;
+    let { t, next, ev, w, del, gap, age, itd } = v;
     for (let i = 0; i < m; i++) {
       const nn = noise();
       t += inc;
@@ -1017,12 +1034,17 @@ function createKernel(sampleRate) {
       // propagation: write at the source, read at the retarded distance
       const dw = (now + i) & RDM;
       line[dw] = tl + (s - tl) * tilt + (road.band(nn, cRoad, 1.2) + 0.25 * nn) * wh;
-      const at = dw + RDM + 1 - del, x = air.run(0.85 * tap(line, RDM, at) + 0.6 * ground.run(tap(line, RDM, at - gap), cGround), c);
-      del += dInc; gap += gInc;
-      mL[i] += x * gl; mR[i] += x * gr; mS[i] += x * gs;
+      const at = dw + RDM + 1 - del;
+      const x = air.run(0.85 * (del <= age ? tap(line, RDM, at) : 0)
+        + 0.6 * ground.run(del + gap <= age ? tap(line, RDM, at - gap) : 0, cGround), c);
+      const e = dw & EAR;
+      ear[e] = x;
+      const later = tap(ear, EAR, e + EAR + 1 - Math.abs(itd));
+      mL[i] += (itd > 0 ? later : x) * gl; mR[i] += (itd < 0 ? later : x) * gr; mS[i] += x * gs;
+      age++; del += dInc; gap += gInc; itd += itdInc;
     }
     if (t >= 1024) { t -= 1024; next -= 1024; }
-    v.t = t; v.next = next; v.ev = ev; v.w = w; v.del = del; v.gap = gap;
+    v.t = t; v.next = next; v.ev = ev; v.w = w; v.del = del; v.gap = gap; v.age = age; v.itd = itd;
   }
   const cLoopR = ks(3400), cGround = ks(2600), cRoad = svf(950);         // (tyres on asphalt are loudest near 1 kHz)
 

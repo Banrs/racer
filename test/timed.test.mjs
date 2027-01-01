@@ -2,6 +2,7 @@
 // for the leader once the time is up, a lapped car is classified a lap down, and a trial's medals and stored best lap.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { CAR_FERRARI_499P } from '../src/world/cars/ferrari_499p.js';
 import { Race } from '../src/sim/race.js';
 import { course, gamesOn } from './helpers.mjs';
 
@@ -175,4 +176,99 @@ test('a medal is earned at its time or better, the best one a lap reaches', () =
   const times = [72, 68, 66, 65];
   assert.deepEqual([80, 72.001, 72, 70, 68, 66.5, 66, 65.2, 65, 60].map((lap) => medalFor(lap, times)), [-1, -1, 0, 0, 1, 1, 2, 2, 3, 3]);
   assert.equal(medalFor(0, times), -1, 'no lap, no medal');
+});
+
+test('the helmet and cockpit use the same physics samples across steady and irregular display rates', async () => {
+  const create = await gamesOn(track, [CAR_FERRARI_499P]);
+  const runs = [[1, 1], [1, 1, 1, 1, 1], Array(12).fill(1), [3, 1, 2, 5, 1]].map(parts => {
+    const g = create();
+    g.start({ hotlap: true, car: CAR_FERRARI_499P.id });
+    g.camera.mode = 4;
+    g.update(0.001, null);
+    return { g, frames: parts.map(k => k / (12 * parts.reduce((a, b) => a + b))) };
+  });
+  for (let i = 0; i < 96; i++) {
+    let ref;
+    for (const { g, frames } of runs) {
+      if (i === 51) g.respawn();
+      for (const dt of frames) g.update(dt, { throttle: 0.65, steer: 0.03 * Math.sin(i * 0.15), brake: i % 30 < 5 ? 0.9 : 0 });
+      const pose = [g.race.tick, ...g.heads[0].pose, ...g.camera.eye, ...g.camera.world];
+      ref ??= pose;
+      assert.ok(pose.every((x, k) => Math.abs(x - ref[k]) < 1e-8), `frame ${i} at ${frames.length * 12} Hz`);
+    }
+  }
+});
+
+test('flashback resumes at the displayed instant between uneven frames with gear, head and assist state intact', () => {
+  const g = game(), ref = game();
+  for (const a of [g, ref]) a.start({ hotlap: true, car: 'redbull_rb17', laps: 2, weather: 'drying', assists: { autoGears: false } });
+  const frame = i => [0.011, 0.017, 0.008, 0.035, 0.012, 0.023, 0.011, 0.010, 0.031, 0.005][i % 10];
+  const input = i => ({ throttle: 0.52, brake: 0, steer: 0.02 * Math.cos(i / 24), shiftUp: i % 40 < 2, boostHit: i === 35 || i === 118 });
+  const state = a => {
+    const c = a.player;
+    return [a.race.tick, ...c.pos, ...c.vel, ...c.quat, c.gear, c.shiftTimer, c.boostEnergy, c.steer, c.raceDist,
+      ...c.wheels.flatMap(w => [w.comp, w.defl, w.omega, w.spin]), ...a.trace, ...a.sectorTime, a.overtakeOn, a.race._prevUp];
+  };
+  const car = g.player, wheel = car.wheels[0], pose = car.pos, trace = g.trace, aids = car.assists;
+  for (let i = 0; i < 80; ++i) {
+    ref.update(frame(i), input(i));
+    g.update(frame(i), input(i));
+  }
+  const part = 0.0035;
+  ref.update(part, input(80));
+  let back = -part;
+  for (let i = 80; i < 181; ++i) {
+    if (i === 88) g.race.setAssists({ abs: 0 });
+    g.update(frame(i), input(i));
+    back += frame(i);
+  }
+  for (let i = 0; back > 1e-9; ++i) {
+    const dt = Math.min(frame(i), back / 3);
+    g.update(dt, { rewind: true });
+    assert.deepEqual(g.events.map(e => e.type), i ? [] : ['flashback']);
+    back -= 3 * dt;
+  }
+  assert.deepEqual(state(g), state(ref));
+  assert.ok(Math.abs(g.race.alpha - ref.race.alpha) < 1e-9);
+  assert.deepEqual(g.rs[0].pos, ref.rs[0].pos);
+  assert.ok(g.heads[0].pose.every((x, k) => Math.abs(x - ref.heads[0].pose[k]) < 1e-9));
+  assert.ok(g.player === car && car.wheels[0] === wheel && car.pos === pose && g.trace === trace && car.assists === aids);
+  assert.equal(aids.abs, 0, 'the setting stays as the player left it');
+  ref.race.setAssists({ abs: 0 });
+  for (const a of [g, ref]) a.update(1 / 144, input(81));
+  assert.deepEqual(state(g), state(ref));
+  // A second rewind follows the new branch, including its first partial step.
+  const branch = state(g);
+  g.update(0.06, { brake: 1 });
+  g.update(0.02, { rewind: true });
+  assert.equal(g.flashback.used, 2);
+  assert.deepEqual(state(g), branch);
+});
+
+test('a held flashback crosses a reset and stops at the beginning or the 15 second history limit', () => {
+  const g = game();
+  g.start({ hotlap: true, car: 'ferrari_499p' });
+  const start = [...g.player.pos];
+  for (let i = 0; i < 90; ++i) g.update(1 / 60, { throttle: 0.3 });
+  g.respawn();
+  g.update(1 / 60, { throttle: 0.1 });
+  assert.equal(g.player.respawns, 1);
+  let cuts = 0;
+  g.cars.resetMotion = g.people.resetMotion = () => ++cuts;
+  g.update(1 / 60, { rewind: true });
+  assert.equal(g.player.respawns, 0);
+  assert.ok(g.camera.cut, 'crossing the reset in reverse cuts back to the old pose');
+  for (let i = 1; i < 90; ++i) g.update(1 / 60, { rewind: true });
+  assert.equal(cuts, 2, 'one cut each for the car and driver');
+  assert.equal(g.race.tick, 0);
+  assert.equal(g.flashback.used, 1);
+  assert.deepEqual([...g.player.pos], start);
+  g.update(1 / 60, { throttle: 0.4 });
+  const elapsed = () => g.race.time + g.race.acc;
+  assert.ok(Math.abs(elapsed() - 1 / 60) < 1e-9);
+  for (let i = 0; i < 193; i++) g.update(0.091, { brake: 1 });
+  const end = elapsed();
+  for (let i = 0; i < 56; i++) g.update(0.1, { rewind: true });
+  assert.ok(Math.abs(end - elapsed() - 15) < 1e-8);
+  assert.equal(g.flashback.used, 2);
 });

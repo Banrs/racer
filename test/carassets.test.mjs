@@ -8,7 +8,7 @@ import { CAR_FERRARI_499P } from '../src/world/cars/ferrari_499p.js';
 import { CAR_FERRARI_296GT3 } from '../src/world/cars/ferrari_296gt3.js';
 import { mountsClear } from './helpers.mjs';
 
-for (const [car, bodyVertices, glass] of [[CAR_FERRARI_SF26, 155603, 114], [CAR_FERRARI_499P, 276789, 100], [CAR_FERRARI_296GT3, 264487, 82]]) {
+for (const [car, bodyVertices, glass] of [[CAR_FERRARI_SF26, 155603, 114], [CAR_FERRARI_499P, 276789, 100], [CAR_FERRARI_296GT3, 264427, 82]]) {
   test(`${car.id} geometry decodes with valid meshes and its mirror glass`, async () => {
     const model = await decodeCarGeometry(car);
     for (const name of ['body', 'wheel', 'wheelRear']) {

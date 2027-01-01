@@ -1,12 +1,92 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SM } from '../src/render/static.js';
+import { StaticScene, SM } from '../src/render/static.js';
 import { CIRCUITS } from '../src/world/circuits/index.js';
-import { configureTerrain } from '../src/world/terrain/terraingen.js';
+import { configureTerrain, TerrainSampler, reserveSite, addKeepOut, blocked } from '../src/world/terrain/terraingen.js';
 import { buildTrackside, bridge, planBridge, FB } from '../src/world/trackside/trackside.js';
 import { buildStand, straightStand, cornerKind } from '../src/world/trackside/grandstands.js';
-import { planLodge, venueStands } from '../src/world/trackside/placing.js';
+import { finish } from '../src/core/pieces.js';
+import { layGrounds } from '../src/world/terrain/grounds.js';
+import { floorLight, BAY_SIZE } from '../src/render/floor.js';
+import { gpu } from '../src/gpu/device.js';
+import { MeshBuilder } from '../src/render/common.js';
+import { pt } from '../src/world/geom.js';
+import { pitPlan, planLodge, venueStands } from '../src/world/trackside/placing.js';
 import { course } from './helpers.mjs';
+
+test('opaque chunks merge across sorting while cutouts, wires and mirror ranges stay separate', t => {
+  const device = gpu.device, usage = globalThis.GPUBufferUsage;
+  t.after(() => { gpu.device = device; globalThis.GPUBufferUsage = usage; });
+  globalThis.GPUBufferUsage = { VERTEX: 1, INDEX: 2 };
+  gpu.device = { limits: { maxBufferSize: 65536 }, createBuffer({size}) {
+    return { getMappedRange: () => new ArrayBuffer(size), unmap() {} };
+  } };
+  const s = new StaticScene();
+  for (const id of [SM.CONCRETE, SM.PERSON, SM.BELT, SM.PANE, SM.FENCE]) {
+    const b = new MeshBuilder();
+    for (const material of id === SM.PERSON ? [SM.PAINT, id] : [id]) {
+      const i = b.vcount;
+      for (const [x, y] of [[0, 0], [4, 0], [0, 4]]) b.vertex(x, y, 0, 0, 0, 1, 0, 0, 1, 1, 1, material / 255);
+      b.tri(i, i + 1, i + 2);
+    }
+    s.add(b, id !== SM.PANE, String(id), id === SM.PERSON ? { near: 60 } : null, id === SM.PANE);
+  }
+  s._pack();
+  Object.assign(s, { pipeG: 'solid', pipeCut: 'mask', pipeS: { shadow: 'depth' }, pipeWire: 'wire' });
+  function draw(kind, isMirror = false) {
+    const calls = []; let active;
+    s.draw({ setPipeline(p) { active = p; }, setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {},
+      drawIndexed(n, b, i) { calls.push([active, n, i]); } }, kind, 0,
+      { pos: [1, 1, 20], planeCount: 0, proj: [1, 0, 0, 0, 0, 1], height: 1080, isMirror });
+    return calls;
+  }
+  assert.deepEqual(draw('gbuffer'), [['solid', 6, 0], ['mask', 9, 6]]);
+  assert.deepEqual(draw('gbuffer', true), [['solid', 6, 0], ['mask', 6, 12]]);
+  assert.deepEqual(draw('shadow'), [['depth', 15, 0]]);
+  assert.deepEqual(draw('wire'), [['wire', 3, 15]]);
+});
+
+test('garage floor distinguishes projected light occlusion from ambient contact', () => {
+  const n = BAY_SIZE, pixels = new Uint8Array(2 * n * n).fill(255);
+  const at = (x, y, channel) => pixels[2 * (x + y * n) + channel];
+  const i = n * 3 / 8, j = n / 4;
+  floorLight(8, [[3 + 4 / n, 28 + 4 / n, 32 / n, 32 / n]], pixels);
+  assert.equal(at(i, j, 0), 0);
+  assert.equal(at(i + 4, j, 0), Math.round(255 * (1 - Math.SQRT1_2 / 2)));
+  assert.equal(at(i, j - 4, 1), 0);
+  assert.equal(at(i, j + 4, 1), 255);
+  assert.equal(at(i, j - 4, 0), at(i, j + 4, 0));
+  assert.equal(at(0, 0, 0), 255);
+});
+
+test('planting respects rotated and circular clearings across cell and circuit boundaries', () => {
+  const env = CIRCUITS[0].env;
+  configureTerrain(env);
+  const h = Math.SQRT1_2;
+  reserveSite({ x: -32, z: 32, hx: 24, hz: 5, cos: h, sin: h });
+  addKeepOut(192, -96, 4);
+  for (const m of [1, 4, 6, 8]) {
+    assert.ok(blocked(-32 - 23*h, 32 - 23*h, m));
+    assert.ok(blocked(-32 - (4.9 + m)*h, 32 + (4.9 + m)*h, m));
+    assert.ok(!blocked(-32 - (5.1 + m)*h, 32 + (5.1 + m)*h, m));
+    assert.ok(blocked(195, -96, m) && !blocked(197, -96, m));
+  }
+  configureTerrain(env);
+  assert.ok(!blocked(-32, 32) && !blocked(192, -96));
+});
+
+test('tree density follows the same texel centres and bilinear filter as the terrain', () => {
+  const env = CIRCUITS[0].env, T = configureTerrain({ terrain: {
+    ...env.terrain, center: [0, 0], nearSize: 16, forestRes: 2, farSize: 64, farRes: 2,
+  } });
+  const sample = new TerrainSampler({ forest: new Uint8Array([0, 255, 255, 0]), forestFar: new Uint8Array([0, 0, 0, 255]) });
+  assert.equal(sample.forest(-4, -4), 0);
+  assert.equal(sample.forest(0, -4), 0.5);
+  assert.equal(sample.forest(6, -4), 1);
+  assert.equal(sample.forest(16, 0), 0.5);
+  assert.equal(sample.forest(T.farSize, 0), 0);
+  configureTerrain(env);
+});
 
 // Chunks of objects that stand behind the barrier: none of them may reach into the run-off, where cars drive through.
 const BEHIND = new Set(['mast', 'misc', 'misc-fence', 'grandstand', 'building', 'bridge-pier', 'marshals', 'pit-crew', 'timing', 'timing-crew', 'pit-deck', 'endurance-boxes', 'lodge']);
@@ -110,6 +190,24 @@ function blockedPits(track, chunks) {
 }
 
 // (Spa and Le Mans with what they plan to build: all that stands there today, and the new)
+test('the meadow mask covers the whole pit lane, open bays and paddock', async () => {
+  const track = await course('arvenne');
+  const { F, lane, a0, a1 } = pitPlan(track);
+  const T = { nearSize: 640, nearRes: 320, nearOrigin: [F.x - 320, F.z - 320] };
+  const { paving, pavingRes: n } = finish(layGrounds(track, T));
+  function paved(a, l) {
+    const [x, , z] = pt(F, a, l, 0);
+    const u = Math.floor((x - T.nearOrigin[0]) * n / T.nearSize);
+    const v = Math.floor((z - T.nearOrigin[1]) * n / T.nearSize);
+    return paving[(v * n + u) * 2] / 255;
+  }
+  for (let a = lane[0] + 2; a < lane[1] - 2; a += 2) {
+    for (const l of [12, 16, 20.2, 26.5, 54, 78]) assert.ok(paved(a, l) > 0.42, 'clear lane at ' + a + ', ' + l);
+    if (a > a0 && a < a1) assert.ok(paved(a, 31) > 0.42);
+  }
+  assert.equal(paved(20, 5), 0, 'paving stays within the pit grounds');
+});
+
 for (const def of CIRCUITS) {
   test(def.id + ': trackside geometry is finite, stays behind the barrier and leaves the pit lanes clear', async (t) => {
     const track = await course(def.id);
@@ -117,8 +215,36 @@ for (const def of CIRCUITS) {
     t.after(() => track.showPlanned(false));
     configureTerrain(def.env);
     const chunks = [];
-    const { lights } = buildTrackside(track, { height: () => 0 }, { add(mb, shadow, label, lod) { chunks.push({ mb, label, lod }); } });
+    const scene = { add(mb, shadow, label, lod) { chunks.push({ mb, label, lod }); } };
+    const { lights, posts: sites } = buildTrackside(track, { height: () => 0 }, scene);
+    assert.ok(sites.length > 0 && sites.length <= 128);
+    const faces = new Uint8Array(sites.length);
+    const floors = scene.bays || [];
+    assert.ok(floors.length <= 256);
+    for (const [width, blockers] of floors) {
+      assert.ok(width > 0 && width <= 10);
+      for (const [x, z, r, h] of blockers) {
+        assert.ok(r > 0 && r <= h && h < 4.115 && x >= 0 && x <= width && z >= 26 && z <= 34);
+      }
+    }
     assert.ok(lights.every((l) => [...l.pos, ...l.at, l.cd].every(Number.isFinite)), `${def.id}: finite lights`);
+    const trucks = chunks.filter(c => c.label === 'transporter');
+    if (trucks.length) {
+      const { F, a0, a1 } = pitPlan(track), mid = (a0 + a1) / 2;
+      const proj = new Float32Array(16); proj[0] = proj[5] = 1; proj[11] = -1;
+      const view = (a, l, h) => ({ pos: pt(F, a, l, h), near: 0.1, proj });
+      for (const { lod, mb } of trucks) {
+        assert.ok(lod.distant.length < mb.icount / 2 && lod.distant.length % 3 === 0);
+        assert.ok(lod.distant.every(i => i >= 0 && i < mb.vcount));
+        const materials = ids => [...new Set(Array.from(ids, i => mb.u8[i * 32 + 31]))].sort();
+        assert.deepEqual(materials(lod.distant), materials(mb.indexData));
+        assert.ok(lod.hidden(view(mid, 0, 1.5)), 'the solid rear wall hides the truck from the grid');
+        assert.ok(!lod.hidden(view(mid, 0, 100)), 'aerial view');
+        assert.ok(!lod.hidden(view(mid, 64, 1.5)), 'paddock view');
+        assert.ok(!lod.hidden(view(mid, 44.99, 1.5)), 'the near plane intersects the wall');
+      }
+      assert.ok(!trucks[0].lod.hidden(view(a0 - 100, 40, 1)), 'looking past the end of the garages');
+    }
     const o = {}, bad = [], panels = [];
     const signals=chunks.filter(c=>c.label==='signal');
     const stadium=def.venue.stadium;
@@ -153,7 +279,21 @@ for (const def of CIRCUITS) {
       for (let i = 0; i < mb.vcount; i++) {
         const x = f[i * 8], y = f[i * 8 + 1], z = f[i * 8 + 2];
         if (!Number.isFinite(x + y + z)) { bad.push(`${label}: vertex ${i} is not finite`); continue; }
-        if (mb.u8[32*i+31]===SM.MATRIX) { track.locate(x,z,-1,o); panels.push(o.s); }
+        const id = mb.u8[i * 32 + 31];
+        if (id === SM.BAY) assert.ok(mb.u8[i * 32 + 28] < floors.length);
+        if (id === SM.UNIFORM || id === SM.BLANKET) {
+          const u = Math.round(f[i * 8 + 5] * 0.5), v = Math.round(f[i * 8 + 6] * 0.5);
+          const dx = Math.round(u / 64), dz = Math.round(v / 64);
+          assert.ok(Math.abs(Math.hypot(dx, dz) - (id === SM.UNIFORM ? 64 : 0)) < 1);
+          assert.ok(Math.hypot(u - 64 * dx, v - 64 * dz) <= 32);
+          assert.ok(mb.i16[i * 16 + 9] >= 0);
+        }
+        if (id === SM.MATRIX) {
+          track.locate(x, z, -1, o); panels.push(o.s);
+          const panel = mb.u8[i * 32 + 28];
+          assert.ok(Math.abs(track.deltaS(o.s, sites[panel])) < 8, `panel ${panel} at ${o.s}, expected ${sites[panel]}`);
+          faces[panel]++;
+        }
         if (OVER.has(label)) {
           const gap = track.wallGap(x, z, track.surface(x, z, -1, o));
           if (gap > 0 && y - o.y < 4.5) bad.push(`${label}: vertex at s ${o.s.toFixed(0)} is ${(y - o.y).toFixed(2)} m over the ground between the barriers`);
@@ -166,6 +306,7 @@ for (const def of CIRCUITS) {
         }
       }
     }
+    assert.ok(faces.every(n => n === 8));
     // Light panels: one post's at a time, sparse out in the country, and none missing over a long stretch.
     const posts=panels.sort((a,b)=>a-b).filter((s,i)=>i===0 || s-panels[i-1]>6);
     for (const [i,s] of posts.entries()) {
@@ -219,11 +360,13 @@ test('every kind of footbridge, built at every real site, clears the track on su
         }
       }
       const chunks = [], bad = [];
+      configureTerrain(def.env);
       bridge(track, { add(mb, shadow, label) { chunks.push({ mb, label }); } }, s, [0, 0, 1, 1], kind);
       assert.ok(chunks.some((c) => c.label === 'bridge-pier' && c.mb.vcount > 0), `${at}: supports built`);
       for (const { mb, label } of chunks) for (let i = 0; i < mb.vcount; i++) {
         const [x, y, z] = mb.f32.subarray(i * 8, i * 8 + 3);
         if (!Number.isFinite(x + y + z)) { bad.push(`${label}: not finite`); continue; }
+        if (!blocked(x, z, 1)) bad.push(`${label}: exposed to planting`);
         const gap = gapAt(x, z);
         if (label === 'bridge-pier' ? gap > 0.05 && y - o.y < 6 : gap > 0 && y - o.y < 4.5) bad.push(`${label} at ${(y - o.y).toFixed(2)} m, ${gap.toFixed(2)} m inside`);
       }

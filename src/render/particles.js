@@ -1,87 +1,48 @@
-// Particles & volumetric spray/smoke/dust: water thrown up by tyres and underfloors, tyre smoke, gravel/soil dust,
-// stones, grass cuttings, sparks and exhaust flames — simulated as one GPU particle system driven by the analytic
-// multi-car wake & tip-vortex field (airflow.js).
-//
-// The main view integrates a 3D grid when volumetrics are enabled. Mirrors and the
-// lower tiers can draw the same puffs as depth-faded sprites.
+// One GPU system for spray, smoke, dust, debris, sparks and flames, driven by the multi-car wake in airflow.js.
+// Mirrors and tiers without volumetrics use depth-faded sprites.
+import { bindings, tex2d, depth2d, texCube, uniform, read, readWrite, shadowSlots, lightSlots } from './bindings.js';
+import { WGSL_DROP, WGSL_RANDOM } from './rainPhysics.js';
 import { smoothstep, mulberry32 } from '../core/math.js';
 import { gpu, shader, renderPipeline, uniformBuffer, buffer, texture, sampler, computePassPipeline, entryBindGroup, bindGroup } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, HDR_FORMAT, transparentTargets, DEPTH_READ } from './common.js';
+import { transparentTargets, DEPTH_READ, WGSL_SHARED, WGSL_SCAN } from './common.js';
 import { WGSL_SHADOW_U, WGSL_SHADOW_TAP } from './shadows.js';
 import { WGSL_CLOUD_U, WGSL_CLOUD_SHADOW } from './clouds.js';
 import { WGSL_PROJECTOR } from './headlights.js';
 import { WGSL_LIGHTS_CORE } from './lights.js';
+import { MIRROR_SLOTS } from './mirrors.js';
 import { AirFlow, WGSL_AIR, WGSL_CABIN } from './airflow.js';
 
 const N = 131072;            // total GPU particles (parcels + volumetric spray/smoke/dust puffs)
 const NQ = 8192;             // GPU splash ring slots (last NQ slots)
 const NCPU = N - NQ;         // CPU-emitted particle ring
-const MAXD = 32768;          // max drawn particles per frame
 const MAXE = 1024;           // emitters per frame
 const EMF = 24;              // floats per emitter
 const REAR_LAMPS = 24;       // rear lamps of nearest cars (rain light + tail lamps)
 const PLANCK_N = 48, PLANCK_T0 = 600, PLANCK_DT = 60;
+const SPLASH_LIFE = 1.4;
 const MAX_LIFE = 6.5;        // longest particle life (s): stones and grass cuttings (emit, kinds 4 and 5)
 
 // Particle kinds (q.a.x):
 //   1 = coarse water drop, 4 = gravel stone, 5 = grass cutting, 6 = turf clod, 7 = titanium spark, 8 = exhaust flame
 //   10 = fine spray mist puff, 11 = coarse tyre roostertail sheet, 12 = tyre smoke, 13 = light gravel dust, 14 = dark soil dust
-// U floats: sim 0, sun 4, cam 8, cab 12 (3*4=12), cabLo 24, cabHi 28, cabCut 32, n 36, mirror 40, lamp 60..
-const U_CAB = 12, U_N = 36, U_MIRROR = 40, U_LAMP = 60, U_FLOATS = U_LAMP + REAR_LAMPS * 12;
+// U floats: sim 0, sun 4, cam 8, cab 12 (3*4=12), cabLo 24, cabHi 28, cabCut 32, n 36, mirror 40 (5 planes per view), then lamps
+const U_CAB = 12, U_N = 36, U_MIRROR = 40, U_LAMP = U_MIRROR + MIRROR_SLOTS * 20, U_FLOATS = U_LAMP + REAR_LAMPS * 12;
 
 const WGSL_PU = /* wgsl */`
 struct PU {
   sim: vec4f,      // x dt, y frame, z CPU ring head, w particles to emit this frame
   sun: vec4f,      // x sun visibility from far terrain, y road water film (m), z relative humidity, w emitter count
-  cam: vec4f,      // xyz camera velocity (m/s), w unused
+  cam: vec4f,      // xyz camera velocity (m/s), w first active CPU ring slot
   cab: array<vec4f, 3>, // world-to-car transform for camera's closed cabin
   cabLo: vec4f,    // cabin low corner, w = 1 if closed cabin
   cabHi: vec4f,    // cabin high corner
   cabCut: vec4f,   // windscreen plane (outward normal, d)
   n: vec4f,        // x rear lamps count, y 1 when the froxel volume draws the puffs in the main view (volume()),
-                   // z start of active particle range, w 1 when rear-view mirrors are drawn
-  mirror: array<vec4f, 5>, // planes of the frustum that holds every mirror's view (Mirrors.union)
+                   // z unused CPU slot count, w number of mirror views due this frame
+  mirror: array<vec4f, ${MIRROR_SLOTS * 5}>,
   lamp: array<vec4f, ${REAR_LAMPS * 3}>,
 }
 struct SkyUp { v: vec4f }`;
-
-// Shared droplet drag & physics helpers (used by rain.js too)
-const WGSL_DROP = /* wgsl */`
-const RHO_A = 1.2;
-const MU_A = 1.8e-5;
-const RHO_W = 1000.0;
-const SIG_W = 0.072;
-const MU_W = 1.0e-3;
-const GRAV = vec3f(0.0, -9.81, 0.0);
-const GK = array<vec2f, 26>(vec2f(0.1, 0.27), vec2f(0.2, 0.72), vec2f(0.3, 1.17), vec2f(0.4, 1.62), vec2f(0.5, 2.06),
-  vec2f(0.6, 2.47), vec2f(0.7, 2.87), vec2f(0.8, 3.27), vec2f(0.9, 3.67), vec2f(1.0, 4.03), vec2f(1.2, 4.64), vec2f(1.4, 5.17),
-  vec2f(1.6, 5.65), vec2f(1.8, 6.09), vec2f(2.0, 6.49), vec2f(2.4, 7.18), vec2f(2.8, 7.71), vec2f(3.2, 8.14), vec2f(3.6, 8.46),
-  vec2f(4.0, 8.83), vec2f(4.4, 8.98), vec2f(4.8, 9.07), vec2f(5.2, 9.12), vec2f(5.6, 9.16), vec2f(5.8, 9.17), vec2f(8.0, 9.17));
-fn gunnKinzer(dmm: f32) -> f32 {
-  if (dmm <= 0.1) { return 0.27 * dmm * dmm / 0.01; }
-  var i = 0;
-  for (; i < 24; i++) { if (GK[i + 1].x >= dmm) { break; } }
-  let a = GK[i]; let b = GK[i + 1];
-  return mix(a.y, b.y, sat((dmm - a.x) / (b.x - a.x)));
-}
-fn cdU(d: f32, ur: f32) -> f32 {
-  let re = RHO_A * ur * d / MU_A;
-  if (re < 1000.0) { return 24.0 * MU_A / (RHO_A * d) * (1.0 + 0.15 * pow(re, 0.687)); }
-  return 0.44 * ur;
-}
-fn dropShape(d: f32) -> f32 {
-  let dmm = d * 1000.0;
-  if (dmm <= 0.8) { return 1.0; }
-  let vt = gunnKinzer(dmm);
-  let need = 4.0 / 3.0 * RHO_W * 9.81 * d / (RHO_A * vt * vt);
-  return max(need / (cdU(d, vt) / vt), 1.0);
-}
-fn dragTau(d: f32, rho: f32, ur: f32, f: f32) -> f32 { return 4.0 * rho * d / (3.0 * RHO_A * cdU(d, ur) * f); }
-fn dragStep(v: vec3f, ua: vec3f, tau: f32, dt: f32, g: vec3f) -> vec3f { return (v + dt * (ua / tau + g)) / (1.0 + dt / tau); }
-fn rh(n: u32) -> u32 { var x = n * 747796405u + 2891336453u; x = ((x >> ((x >> 28u) + 4u)) ^ x) * 277803737u; return (x >> 22u) ^ x; }
-fn rf(n: u32) -> f32 { return f32(rh(n)) / 4294967296.0; }
-fn gauss2(n: u32) -> vec2f { let a = max(rf(n), 1e-7); let b = rf(n + 7919u); let r = sqrt(-2.0 * log(a)); return r * vec2f(cos(6.2831853 * b), sin(6.2831853 * b)); }
-fn lognorm(n: u32, m: f32, s: f32) -> f32 { return m * exp(s * gauss2(n).x); }`;
 
 // How spray, smoke and dust scatter light, as sprites here and as the volume (volumetrics.js). The includer names its
 // Henyey-Greenstein function and the uniform with the rear lamps, and has its own phWater. Species, in the order of the
@@ -126,21 +87,16 @@ ${WGSL_MEDIA('hg', 'pu')}
 fn lampsAt(p: vec3f, toCam: vec3f, soft2: f32, sp: u32) -> vec3f {
   var sum = vec3f(0.0);
   let cb = lampCell(p);
-  var slots = cb.y;
-  while (slots != 0u) {
-    let k = countTrailingZeros(slots);
-    slots &= slots - 1u;
-    let id = cellLamp(cb.x, k);
+  for (var slots = cb.y; slots != 0u; slots &= slots - 1u) {
+    let id = firstLamp(cb.x, slots);
     let lv = staticLampLevel(id);
     let l = staticLights[id];
     let d3 = l.pos.xyz - p;
     let e = lightIrradiance(l, d3, dot(d3, d3), soft2) * lv;
     if (any(e > vec3f(0.0))) { sum += e * phaseOf(sp, dot(-normalize(d3), toCam)); }
   }
-  var candidates = dynamicMask(p);
-  while (candidates != 0u) {
+  for (var candidates = dynamicMask(p); candidates != 0u; candidates &= candidates - 1u) {
     let i = i32(countTrailingZeros(candidates));
-    candidates &= candidates - 1u;
     let l = lightU.dyn[i];
     let d3 = l.pos.xyz - p;
     var e = movingIrradiance(i, l, d3, dot(d3, d3), soft2);
@@ -158,8 +114,9 @@ fn lampsAt(p: vec3f, toCam: vec3f, soft2: f32, sp: u32) -> vec3f {
 }
 ${WGSL_PLANCK}`;
 
+const WGSL_P = 'struct P { p: vec4f, v: vec4f, a: vec4f, b: vec4f }';
 const WGSL_SPLASH = /* wgsl */`
-struct P { p: vec4f, v: vec4f, a: vec4f, b: vec4f }
+${WGSL_P}
 fn pushQueue(q: P) {
   let k = atomicAdd(&ctl[4], 1u);
   if (k < NQ) { queue[k] = q; }
@@ -184,18 +141,16 @@ fn splash(p: vec3f, worldVel: vec3f, surfaceVel: vec3f, d: f32, n: f32, nrm: vec
     let out = (t * cos(az) + b * sin(az));
     q.p = vec4f(p + nrm * 0.004, ds);
     q.v = vec4f(surfaceVel + vt * 0.6 + (out * 0.35 + nrm * (0.3 + 0.4 * rf(seed + j * 23u))) * vn, 0.0);
-    q.a = vec4f(1.0, 1.4, n * 0.2 / f32(ns) * pow(d / ds, 3.0), rf(seed + j * 29u));
+    q.a = vec4f(1.0, ${SPLASH_LIFE}, n * 0.2 / f32(ns) * pow(d / ds, 3.0), rf(seed + j * 29u));
     q.b = vec4f(0.0);
     pushQueue(q);
   }
   return true;
 }`;
 
-// The eddies of the wake as one flow that every puff is in (kinematic simulation: Kraichnan 1970; Fung, Hunt, Malik and
-// Perkins 1992): neighbours are carried together, so turbulence folds and draws out the spray, where a kick of its own for
-// each puff could only thin it to an even fog. A sum of plane waves, each with its velocity across its direction, so the
-// flow is free of divergence; wavelengths from the wake's width down to a hand's, with the k^-5/3 spectrum of the inertial
-// range (over octave bands a mode's speed goes as k^-1/3), each turning over at its own rate. Unit variance a component.
+// Shared divergence-free turbulence (Kraichnan 1970, Fung et al. 1992). Perpendicular plane waves keep nearby
+// puffs moving together. Octave speeds scale as k^(−1/3) for a k^(−5/3) spectrum with unit variance per
+// component.
 const EDDY_MODES = 12;
 const EDDIES_WGSL = (() => {
   const rnd = mulberry32(0x5eed1e), modes = [];
@@ -215,36 +170,29 @@ ${modes.map((m) => `  a = dot(p, vec3f(${v(m.k)})) + ${m.rate.toFixed(5)} * t; u
 }`;
 })();
 
+// Main list for solids and glints. Only CPU emitters make puffs, and their fourth vector
+// carries the shared lighting. Mirrors and non-volumetric views use the sorted indices.
+const FX_KERNELS = ['emit', 'step', 'flush', 'ctlNext', 'orderPuffs', 'skyUpConst'];
+const DRAW_LISTS = /* wgsl */`
+struct Item { rgb: vec3f, id: u32 }
+struct Lists { main: array<Item, ${N}>, puffs: array<u32, ${NCPU}>, keys: array<u32, ${NCPU}>, count: u32 }
+`;
+
 const CODE = /* wgsl */`
-${WGSL_VIEW}
-${WGSL_COMMON}
+${WGSL_SHARED}
 ${WGSL_SHADOW_U}
+${WGSL_CLOUD_U}
 ${WGSL_PU}
 struct Emit { p: vec4f, v: vec4f, a: vec4f, b: vec4f, c: vec4f, h: vec4f }
-struct D { p: vec4f, a: vec4f, c: vec4f, n: vec4f }
-@group(0) @binding(0) var<uniform> view: View;
-@group(0) @binding(1) var<uniform> pu: PU;
-@group(0) @binding(2) var<storage, read_write> parts: array<P>;
-@group(0) @binding(3) var<storage, read> emits: array<Emit>;
-@group(0) @binding(4) var<storage, read_write> ctl: array<atomic<u32>, 8>;
-@group(0) @binding(5) var<storage, read_write> drawList: array<D>;
-@group(0) @binding(6) var<uniform> airU: AirU;
-@group(0) @binding(7) var groundTex: texture_2d<f32>;
-@group(0) @binding(8) var<uniform> shadowU: ShadowU;
-@group(0) @binding(9) var shadowTex: texture_depth_2d_array;
-@group(0) @binding(10) var shadowCmp: sampler_comparison;
-@group(0) @binding(11) var irrCube: texture_cube<f32>;
-@group(0) @binding(12) var lin: sampler;
-@group(0) @binding(13) var<uniform> lightU: LightU;
-@group(0) @binding(14) var<storage, read> staticLights: array<Light>;
-@group(0) @binding(15) var<storage, read> lightCells: array<vec4u>;
-@group(0) @binding(16) var<storage, read_write> queue: array<P>;
-@group(0) @binding(17) var beamDepth: texture_depth_2d_array;
-${WGSL_CLOUD_U}
-@group(0) @binding(18) var<uniform> cu: CloudU;
-@group(0) @binding(19) var cloudShadowTex: texture_2d<f32>;
-@group(0) @binding(20) var skyCube: texture_cube<f32>;
-@group(0) @binding(21) var<storage, read_write> skyUp: SkyUp;
+${DRAW_LISTS}
+${bindings({
+  view: uniform('View'), pu: uniform('PU'), parts: readWrite('array<P>'),
+  emits: read('array<Emit>'), ctl: readWrite('array<atomic<u32>, 12>'),
+  drawList: readWrite('Lists'), airU: uniform('AirU'), groundTex: tex2d, ...shadowSlots,
+  irrCube: texCube, lin: 'sampler', ...lightSlots, queue: readWrite('array<P>'),
+  beamDepth: 'texture_depth_2d_array',
+  cu: uniform('CloudU'), cloudShadowTex: tex2d, skyCube: texCube, skyUp: readWrite('SkyUp'),
+})}
 ${WGSL_CLOUD_SHADOW}
 ${WGSL_LIGHTS_CORE}
 ${WGSL_PROJECTOR}
@@ -267,7 +215,8 @@ fn rnd3(i: u32, k: u32) -> vec3f { return vec3f(rnd(i, k), rnd(i, k + 1u), rnd(i
 
 ${EDDIES_WGSL}
 @compute @workgroup_size(64) fn emit(@builtin(global_invocation_id) gid: vec3u) {
-  let i = gid.x;
+  // On overflow retain the last lap of the ring so every slot has one writer.
+  let i = gid.x + u32(max(pu.sim.w - f32(NCPU), 0.0));
   if (f32(i) >= pu.sim.w) { return; }
   var lo = 0u; var hi = u32(pu.sun.w) - 1u;
   while (lo < hi) { let m = (lo + hi + 1u) >> 1u; if (emits[m].v.w <= f32(i)) { lo = m; } else { hi = m - 1u; } }
@@ -308,10 +257,8 @@ ${EDDIES_WGSL}
       } else {
         d = clamp(lognorm(s + 11u, 0.9e-3, 0.5), 0.25e-3, 3.8e-3);
         share = mix(0.6, 0.2, deep) / (1.0 - sides);
-        // Water carried in the tread is thrown out of the grooves by the wheel's own spin, a U^2 / R of a thousand g
-        // and more: it clears a groove of depth g in sqrt(2 g R) / U, by when the tread has turned sqrt(2 g / R)
-        // past the contact patch at any speed: 8.5 degrees for a 4 mm groove on a 0.36 m tyre. It leaves along the
-        // tangent there, so most of it goes out low and flat behind the tyre and little is carried further round
+        // Tread acceleration U²/R empties a groove of depth g in √(2gR)/U. The tangent at release is √(2g/R)
+        // radians past contact (8.5° for 4 mm on a 0.36 m tyre), independent of speed.
         let ph = min(-sqrt(0.008 / R) * log(max(r.y, 1e-3)), 1.3);
         q.p = vec4f(hub + R * (-f * sin(ph) - up * cos(ph)) + rt * (r.z - 0.5) * w, 0.0);
         q.v = vec4f(e.v.xyz + U * (-f * cos(ph) + up * sin(ph)) + rt * (rnd(s, 5u) - 0.5) * 0.1 * U, 0.0);
@@ -340,11 +287,8 @@ ${EDDIES_WGSL}
       q.a = vec4f(1.0, 2.8, vol / (0.5236 * d * d * d), q.a.w);
     }
     case 6u: {
-      // Gravel stones / grass cuttings / turf clods off a tyre (game.js throws as many as the power it spends in the
-      // ground). Most the tread picks up at the back of its contact patch and lets go a little way round, at its own
-      // velocity there, the car's plus the tread's turning (wr = w R) along the tangent: behind a wheel that rolls,
-      // low and slow (the tread is still on the ground), in a high fan behind one that spins; a locked one drags them.
-      // The rest it ploughs out ahead and to its sides.
+      // Emission follows power spent on loose ground. Most debris rides the tread off the rear of the contact
+      // patch. The rest sprays forward and sideways.
       let surf = e.b.w; let wr = e.a.w; let R = max(e.c.w, 0.2); let tw = max(e.h.x, 0.2);
       var vel: vec3f;
       if (r.x < 0.75) {
@@ -426,11 +370,8 @@ ${EDDIES_WGSL}
         }
       }
       var rad0 = e.h.x * (0.75 + 0.55 * rnd(s, 5u));
-      // The puffs stand for a continuous sheet of spray, and a handful a frame only read as one where several lie
-      // over each other, each of them thin: one that would start with an optical depth over 0.45 is drawn as
-      // wide as brings it down to that (its water is what it was, so the sheet is as dense to look through), where
-      // a few small ones at 40 per cent each showed as separate lumps
-      // (smoke and dust likewise, up to an optical depth of about one: a hard lock's trail is white as it leaves the tyre)
+      // Widen fresh puffs until optical depth falls below 0.45 for spray and about one for smoke and dust. This
+      // lets adjacent puffs overlap without adding water.
       let peak = select(1.2, select(0.24, 0.16, sheet), water);
       rad0 = max(rad0, sqrt(area / (0.865 * peak)));
       let life = e.h.y * (0.72 + 0.56 * rnd(s, 6u));
@@ -458,8 +399,6 @@ ${EDDIES_WGSL}
       q.v = vec4f(initV, 0.0);
       // q.a: x = kind, y = life, z = peak opacity, w = random spin/texture seed
       q.a = vec4f(f32(ek), life, area, select(q.a.w, diameter, water));
-      // q.b: xyz = eddy velocity, w = eddy timer (and initial spin rate in sign/frac)
-      q.b = vec4f(vec3f(gauss2(s + 19u), gauss2(s + 23u).x) * (0.4 + 0.03 * U), 0.03 + 0.05 * rnd(s, 10u));
     }
     default: { return; }
   }
@@ -478,10 +417,8 @@ fn litSolid(p: vec3f, alb: vec3f, toCam: vec3f, facing: f32) -> vec3f {
   let ls = lampsAt(p, toCam, 0.3, 4u);
   return alb * (irr + (view.sunColor.rgb * sunVis(p) * facing + ls * 0.5) / PI);
 }
-fn pushDraw(p: vec3f, w: f32, vel: vec3f, kind: f32, col: vec3f, op: f32, n: vec4f) {
-  let k = atomicAdd(&ctl[1], 1u);
-  if (k >= ${MAXD}u) { atomicSub(&ctl[1], 1u); return; }
-  drawList[k] = D(vec4f(p, w), vec4f(vel, kind), vec4f(col, op), n);
+fn pushDraw(i: u32, col: vec3f) {
+  drawList.main[atomicAdd(&ctl[1], 1u)] = Item(col, i);
 }
 
 // A stone or a spark meets the ground. In a bounce friction takes mu (1 + e) of the speed it lands with, once, off the
@@ -494,31 +431,33 @@ fn rebound(v: vec3f, e: f32, mu: f32, dt: f32) -> vec3f {
   return vt * max(0.0, 1.0 - loss / max(length(vt), 1e-4)) + vec3f(0.0, select(0.0, -e * v.y, bounces), 0.0);
 }
 
-@compute @workgroup_size(64) fn step(@builtin(global_invocation_id) gid: vec3u) {
-  let i = gid.x + u32(pu.n.z);
-  if (i >= ${N}u) { return; }
-  var q = parts[i];
-  if (q.a.y <= 0.0) { return; }
+// Include the full shutter path, billboard width and a little slack for projection roundoff.
+fn visible(p: vec3f, r: f32) -> bool {
+  let c = projectLocal(view.viewProj, (p - view.camPos.xyz) - view.eyeLo.xyz);
+  let k = 1.0 / view.misc.xy;
+  let j = 1.0 + abs(view.jitter.xy);
+  return c.w > 0.2 && all(abs(c.xy) <= c.w + (r + 0.01) * sqrt(k * k + j * j));
+}
+fn streakVisible(p: vec3f, v: vec3f, d: f32, water: bool, dist: f32) -> bool {
+  let px = dist * view.misc.y * 2.0 / view.size.y;
+  let path = length(v - pu.cam.xyz) * select(1.0 / 60.0, 0.00453, water);
+  return visible(p, 2.1 * max(d, 1.6 * px) + 0.5 * path);
+}
+
+fn advance(i: u32, kind: u32, old: P) -> P {
+  var q = old;
   let dt = pu.sim.x + min(0.0, q.v.w);
-  let kind = u32(q.a.x + 0.5);
   let seed = i * 0x2545F491u + u32(pu.sim.y) * 0x9E3779B9u;
   q.v.w += pu.sim.x;
-  if (q.v.w >= q.a.y) { parts[i].a.y = 0.0; return; }
+  if (q.v.w >= q.a.y) { return P(); }
   var p = q.p.xyz; var v = q.v.xyz;
   let ua = airAt(p);
   let wind = airU.wind.xyz;
   let gr = groundAt(p.xz);
-  let toCam = view.camPos.xyz - p;
-  let dist = length(toCam);
-  let tc = toCam / max(dist, 1e-3);
-
   // Volumetric spray / smoke / dust puffs (kinds 10..14)
   if (kind >= 10u) {
-    let frac = sat(q.v.w / q.a.y);
-    // Turbulent eddy dispersion driven by local wake velocity excess
-    // (the wake's turbulence: 18 per cent of its velocity excess, over the still air's 0.4 m/s)
-    // Spray is a smooth mist: half of that carries whole puffs about, and the rest widens them (below). All of it in the
-    // eddies drew the plume out into strands and holes.
+    // Wake turbulence adds 18% of the velocity excess to 0.4 m/s. Split it evenly between advection and
+    // spreading to keep mist continuous.
     let gusts = eddies(p - wind * view.camPos.w, view.camPos.w) * ((0.18 * length(ua - wind) + 0.4) * select(1.0, 0.5, kind <= 11u));
     let wallDamp = sat((p.y - gr.x) / 0.8);
     // (smoke leaves the tyre a few hundred degrees hot and mixes with the air within a second: it rises a little)
@@ -531,16 +470,12 @@ fn rebound(v: vec3f, e: f32, mu: f32, dt: f32) -> vec3f {
     // the roostertail carries about a metre at 250 km/h before the air has it, and falls at 1 m/s; smoke is the air
     var dP = q.a.w; var rhoP = RHO_W;
     if (kind == 12u) { dP = 2.0e-6; } else if (kind >= 13u) { dP = 50.0e-6; rhoP = 2650.0; }
-    v = dragStep(v, targetU, dragTau(dP, rhoP, length(v - targetU), 1.0), dt, GRAV);
-    p += v * dt;
+    v = dragStep(&p, v, targetU, dP, rhoP, 1.0, dt);
     // Grow puff radius over lifetime, capped physically so plumes never turn into giant milky screen walls
     let growRate = select(select(0.68, 0.82, kind == 10u), 0.48, kind == 11u);
     let maxRad = select(select(2.2, 4.0, kind == 10u), 1.5, kind == 11u);
     var grow = growRate * (1.0 + 0.025 * length(ua - wind)) / (1.0 + q.p.w * 0.65);
-    // The turbulence that carries the puffs of spray apart (the eddies above) spreads each of them too, at about
-    // its diffusivity over the puff's own radius: metres a second in the near wake, next to nothing in still
-    // air. Without it the plume was a scatter of small discs through a cone three metres wide, where the real one
-    // is a single even fog
+    // Spread by diffusivity over puff radius. This fills gaps in the turbulent near wake.
     if (kind <= 11u) { grow = max(grow, 0.9 * (0.18 * length(ua - wind) + 0.4) * 0.35 / max(q.p.w, 0.2)); }
     // Smoke and dust are spread by the same turbulence alone (and the air's own, slow mixing), so a puff's width goes
     // as the root of its age: a lock's trail is a metre across a second behind the car, where the wake still stirs
@@ -560,55 +495,7 @@ fn rebound(v: vec3f, e: f32, mu: f32, dt: f32) -> vec3f {
     if (kind >= 13u) { q.a.z *= exp(-dt * 0.2 / max(p.y - gr.x + rad, 0.3)); }
     q.p = vec4f(p, rad);
     q.v = vec4f(v, q.v.w);
-    parts[i] = q;
-    // The volume handles extinction. Near the tyres, resolve glints within a young
-    // sheet as well. Their footprint travels and disperses with the parent parcel.
-    let flecks = kind == 11u && dist < 16.0 && q.v.w < 0.18 && dot(-tc, view.camFwd.xyz) > 0.3;
-    var mirrored = pu.n.w > 0.5;
-    for (var k = 0; k < 5; k++) { mirrored = mirrored && dot(pu.mirror[k], vec4f(p, 1.0)) > -2.0 * rad; }
-    if (pu.n.y > 0.5 && !mirrored && !flecks) { return; }
-
-    // Frustum & distance cull before lighting (keep puffs within 120 m behind the camera that a mirror can see)
-    let behind = dot(-tc, view.camFwd.xyz) < -0.15;
-    if (dist > 240.0 || (behind && (!mirrored || dist > 120.0))) { return; }
-    // Smooth fade-in and inverse-area optical dilution as the puff expands (prevents milky wall washout!)
-    // (it fades in over a twentieth of a second, not over a share of its life: at 8 per cent of a dust puff's 2.2 s
-    // the puff was 0.18 s old before it showed, and at racing speed the car that raised it, and the chase camera
-    // six metres behind, had left it nine metres back: a car on the grass at 170 km/h trailed nothing one could see)
-    let env = smoothstep(0.0, 0.012, q.v.w) * (1.0 - smoothstep(0.12, 1.0, frac));
-    var op = 0.0;
-    if (kind >= 12u) {
-      // Smoke and dust carry a cross-section, q.a.z, as the spray does (below), and thin as they spread
-      op = min((1.0 - exp(-q.a.z / (0.865 * rad * rad))) * smoothstep(0.0, 0.015 / max(q.a.y, 0.05), frac) * (1.0 - smoothstep(0.7, 1.0, frac)), 0.6);
-    } else {
-      // A puff of spray carries a cross-section of water, q.a.z (m^2: 3 V / d for a volume V of drops d across, which
-      // put out twice their own shadow), and is as opaque as that cross-section over its own disc makes it. The
-      // disc as it is drawn, (1 - r^2)^2.15 under the billow and cut at the rim, covers 0.865 rad^2 at full
-      // strength, so the core's optical depth is q.a.z / (0.865 rad^2): dense where the puff is young and small,
-      // behind the tyre and the diffuser, and thinning as the square of its width, with the same water in the
-      // line of sight whatever the puffs have grown to
-      op = min((1.0 - exp(-q.a.z / (0.865 * rad * rad))) * env, 0.38);
-    }
-    if (op < 0.004) { return; }
-
-    // Species-specific Mie scattering: Sun (shadowed) + Sky/Ground ambient + Floodlights + Red Rain/Brake Lights
-    let cSun = dot(-view.sunDir.xyz, tc);
-    let sunE = view.sunColor.rgb * sunVis(p);
-    // (the probe holds E / pi of each hemisphere of open sky and land: a puff at road level sees some 60 per cent
-    // of that sky past the barriers, trees and cars, and below it wet asphalt, far darker than the land around;
-    // scattered evenly over the sphere, half of each. With the probe as it was, spray under an overcast stood out
-    // at three times the sky around it)
-    let up = textureSampleLevel(irrCube, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
-    let amb = 0.5 * (0.6 * up + min(textureSampleLevel(irrCube, lin, vec3f(0.0, -1.0, 0.0), 0.0).rgb, 0.12 * up));
-    let sp = max(kind, 11u) - 11u;
-    var ls = lampsAt(p, tc, 1.2, sp);
-    if (sp == 0u) { ls /= 1.0 + max(ls.r, max(ls.g, ls.b)) * view.sunColor.w / 0.62; }
-    let col = ALB[sp] * (sunE * phaseOf(sp, cSun) + amb + ls);
-    // Pack puff seed & age frac into n.xy for procedural animated billow in fragment shader
-    let pattern = select(q.a.w, rf(i * 7919u), kind <= 11u);
-    let glint = select(0.0, (1.0 - smoothstep(0.055, 0.18, q.v.w)) * (1.0 - smoothstep(6.0, 16.0, dist)), flecks);
-    pushDraw(p, rad, v, f32(kind), col, op, vec4f(pattern, frac, select(0.0, 1.0, kind == 11u), glint));
-    return;
+    return q;
   }
 
   var uf = ua;
@@ -633,33 +520,25 @@ fn rebound(v: vec3f, e: f32, mu: f32, dt: f32) -> vec3f {
         n *= d * d * d / (dn * dn * dn);
         d = dn;
       }
-      let tau = dragTau(d, RHO_W, ur, dropShape(d));
-      v = dragStep(v, uf, tau, dt, GRAV);
+      v = dragStep(&p, v, uf, d, RHO_W, dropShape(d), dt);
       let ur2 = length(v - uf);
       let re = RHO_A * ur2 * d / MU_A;
       let d2 = d * d - 8.0 * 2.5e-5 * 1.28e-5 * (1.0 - pu.sun.z) * (1.0 + 0.3 * sqrt(re) * 0.843) * dt;
-      if (d2 < 2.25e-8) { parts[i].a.y = 0.0; return; }
+      if (d2 < 2.25e-8) { return P(); }
       d = sqrt(d2);
-      p += v * dt;
       if (p.y < gr.x) {
         let film = select(0.0, pu.sun.y, gr.y < 1.5);
         splash(vec3f(p.x, gr.x, p.z), v, vec3f(0.0), d, n, vec3f(0.0, 1.0, 0.0), film, seed + 200u);
-        parts[i].a.y = 0.0; return;
+        return P();
       }
       var lq: vec3f;
-      if (carHit(p, &lq) >= 0) { parts[i].a.y = 0.0; return; }
+      if (carHit(p, &lq) >= 0) { return P(); }
       q.p = vec4f(p, d); q.v = vec4f(v, q.v.w); q.a.z = n;
-      if (d > 2.5e-4 && dist < 35.0) {
-        let col = lampsAt(p, tc, 0.3, 0u) + view.sunColor.rgb * sunVis(p) * phaseOf(0u, dot(-view.sunDir.xyz, tc));
-        pushDraw(p, d, v, 1.0, col, min(n, 2.0), vec4f(0.0, 0.0, 0.0, q.a.w));
-      }
     }
     case 4u, 6u: {
       let d = q.p.w;
       let rho = select(2650.0, 1500.0, kind == 6u);
-      let ur = length(v - ua);
-      v = dragStep(v, ua, dragTau(d, rho, ur, 1.3), dt, GRAV);
-      p += v * dt;
+      v = dragStep(&p, v, ua, d, rho, 1.3, dt);
       let r = 0.5 * d;
       if (p.y < gr.x + r) {
         p.y = gr.x + r;
@@ -668,11 +547,6 @@ fn rebound(v: vec3f, e: f32, mu: f32, dt: f32) -> vec3f {
         v = rebound(v, e, select(0.4, 0.7, soft), dt);
       }
       q.p = vec4f(p, d); q.v = vec4f(v, q.v.w);
-      if (dist < 110.0) {
-        let alb = select(vec3f(0.42, 0.39, 0.34), vec3f(0.16, 0.12, 0.08), kind == 6u);
-        let col = litSolid(p, alb, tc, 0.5);
-        pushDraw(p, d, v, select(4.0, 6.0, kind == 6u), col, sat(q.a.y - q.v.w), vec4f(0.0, 0.0, 0.0, max(q.a.z, 1.0)));
-      }
     }
     case 5u: {
       let L = q.p.w;
@@ -702,16 +576,11 @@ fn rebound(v: vec3f, e: f32, mu: f32, dt: f32) -> vec3f {
       p += v * dt;
       if (p.y < gr.x + 0.002) { p.y = gr.x + 0.002; v = vec3f(0.0); nrm = vec3f(0.0, 1.0, 0.0); om = 0.0; }
       q.p = vec4f(p, L); q.v = vec4f(v, q.v.w); q.b = vec4f(normalize(nrm), 0.0); q.a.z = om;
-      if (dist < 85.0) {
-        let col = litSolid(p, vec3f(0.10, 0.16, 0.05), tc, 0.5 + 0.5 * abs(dot(nrm, view.sunDir.xyz)));
-        pushDraw(p, L, v, 5.0, col, sat(q.a.y - q.v.w), vec4f(nrm, L * 0.25));
-      }
     }
     case 7u: {
       let d = q.p.w;
       let ur = length(v - ua);
-      v = dragStep(v, ua, dragTau(d, 4500.0, ur, 1.0), dt, GRAV);
-      p += v * dt;
+      v = dragStep(&p, v, ua, d, 4500.0, 1.0, dt);
       if (p.y < gr.x + 0.001) {
         p.y = gr.x + 0.001;
         v = rebound(v, 0.35, 0.4, dt);
@@ -724,19 +593,107 @@ fn rebound(v: vec3f, e: f32, mu: f32, dt: f32) -> vec3f {
         let loss = h * (T - 290.0) + 0.7 * 5.67e-8 * (T * T * T * T - 7.0e9);
         T -= loss * 6.0 / (4500.0 * 700.0 * d) * dt;
       }
-      if (T < 750.0) { parts[i].a.y = 0.0; return; }
+      if (T < 750.0) { return P(); }
       q.p = vec4f(p, d); q.v = vec4f(v, q.v.w); q.a.z = T;
-      pushDraw(p, d, v, 7.0, planck(T) * 0.7, 0.0, vec4f(0.0, 0.0, 0.0, q.a.w));
     }
     case 8u: {
       // (the next frame places the flame afresh at the pipe; while time stands still it stays)
-      if (q.a.y < 0.9 && pu.sim.x > 0.0) { parts[i].a.y = 0.0; return; }
+      if (q.a.y < 0.9) { return P(); }
       q.a.y = 0.8;
-      pushDraw(p, q.p.w, v, 8.0, q.b.xyz, 0.0, vec4f(q.b.w, q.a.z, q.a.w, 0.0));
     }
-    default: { parts[i].a.y = 0.0; return; }
+    default: { return P(); }
   }
-  parts[i] = q;
+  return q;
+}
+
+@compute @workgroup_size(64) fn step(@builtin(global_invocation_id) gid: vec3u) {
+  let slot = gid.x + u32(pu.n.z);
+  let i = select((gid.x + u32(pu.cam.w)) % NCPU, slot, slot >= NCPU);
+  var q = parts[i];
+  if (q.a.y <= 0.0) { return; }
+  let kind = u32(q.a.x + 0.5);
+  if (pu.sim.x > 0.0) {
+    q = advance(i, kind, q);
+    if (q.a.y <= 0.0) { parts[i].a.y = 0.0; return; }
+    parts[i] = q;
+  }
+  // Cull and light the position the vertex stage will actually see, even in a paused race.
+  let p = q.p.xyz;
+  let toCam = view.camPos.xyz - p;
+  let dist = length(toCam);
+  let tc = toCam / max(dist, 1e-3);
+
+  if (kind >= 10u) {
+    let frac = sat(q.v.w / q.a.y);
+    let rad = q.p.w;
+    // The volume handles extinction. Near the tyres, resolve glints within a young
+    // sheet as well. Their footprint travels and disperses with the parent parcel.
+    let flecks = kind == 11u && dist < 16.0 && q.v.w < 0.18 && dot(-tc, view.camFwd.xyz) > 0.3;
+    var mirrored = false;
+    for (var m = 0; m < i32(pu.n.w) && !mirrored; m++) {
+      mirrored = true;
+      for (var k = 0; k < 5; k++) {
+        if (dot(pu.mirror[5 * m + k], vec4f(p, 1.0)) <= -2.0 * rad) { mirrored = false; break; }
+      }
+    }
+    if (!mirrored && ((pu.n.y > 0.5 && !flecks) || !visible(p, 2.1 * rad))) { return; }
+
+    // Frustum & distance cull before lighting (keep puffs within 120 m behind the camera that a mirror can see)
+    let behind = dot(-tc, view.camFwd.xyz) < -0.15;
+    if (dist > 240.0 || (behind && (!mirrored || dist > 120.0))) { return; }
+    // A fixed 50 ms fade keeps short tyre trails visible. Opacity falls with inverse area.
+    let env = smoothstep(0.0, 0.012, q.v.w) * (1.0 - smoothstep(0.12, 1.0, frac));
+    var op = 0.0;
+    if (kind >= 12u) {
+      // Smoke and dust carry a cross-section, q.a.z, as the spray does (below), and thin as they spread
+      op = min((1.0 - exp(-q.a.z / (0.865 * rad * rad))) * smoothstep(0.0, 0.015 / max(q.a.y, 0.05), frac) * (1.0 - smoothstep(0.7, 1.0, frac)), 0.6);
+    } else {
+      // Extinction cross-section q.a.z = 3V/d in m². The clipped (1−r²)^2.15 profile integrates to 0.865
+      // radius², so dividing by that area conserves water as a puff expands.
+      op = min((1.0 - exp(-q.a.z / (0.865 * rad * rad))) * env, 0.38);
+    }
+    if (op < 0.004) { return; }
+
+    // Species-specific Mie scattering: Sun (shadowed) + Sky/Ground ambient + Floodlights + Red Rain/Brake Lights
+    let cSun = dot(-view.sunDir.xyz, tc);
+    let sunE = view.sunColor.rgb * sunVis(p);
+    // At road level assume 60% of open sky above and dark wet asphalt below. Each hemisphere contributes half
+    // of the probe's E/π.
+    let up = textureSampleLevel(irrCube, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
+    let amb = 0.5 * (0.6 * up + min(textureSampleLevel(irrCube, lin, vec3f(0.0, -1.0, 0.0), 0.0).rgb, 0.12 * up));
+    let sp = max(kind, 11u) - 11u;
+    var ls = lampsAt(p, tc, 1.2, sp);
+    if (sp == 0u) { ls /= 1.0 + max(ls.r, max(ls.g, ls.b)) * view.sunColor.w / 0.62; }
+    let col = ALB[sp] * (sunE * phaseOf(sp, cSun) + amb + ls);
+    let glint = select(0.0, (1.0 - smoothstep(0.055, 0.18, q.v.w)) * (1.0 - smoothstep(6.0, 16.0, dist)), flecks);
+    parts[i].b = vec4f(col, op);
+    if (mirrored || pu.n.y < 0.5) {
+      let bin = 511u - min(511u, u32(dist * 2.0));
+      drawList.keys[atomicAdd(&ctl[9], 1u)] = (bin << 17u) | i;
+    }
+    if (pu.n.y > 0.5 && glint > 0.0) { pushDraw(i, vec3f(glint)); }
+    return;
+  }
+
+  if (kind == 8u) {
+    if (visible(p, 2.0 * q.p.w)) { pushDraw(i, q.b.xyz); }
+    return;
+  }
+  if (kind == 1u && (q.p.w <= 2.5e-4 || dist >= 35.0)) { return; }
+  if (!streakVisible(p, q.v.xyz, q.p.w, kind == 1u, dist)) { return; }
+  switch kind {
+    case 1u: { pushDraw(i, lampsAt(p, tc, 0.3, 0u) + view.sunColor.rgb * sunVis(p) * phaseOf(0u, dot(-view.sunDir.xyz, tc))); }
+    case 4u, 6u: {
+      let alb = select(vec3f(0.42, 0.39, 0.34), vec3f(0.16, 0.12, 0.08), kind == 6u);
+      if (dist < 110.0) { pushDraw(i, litSolid(p, alb, tc, 0.5)); }
+    }
+    case 5u: {
+      let facing = 0.5 + 0.5 * abs(dot(q.b.xyz, view.sunDir.xyz));
+      if (dist < 85.0) { pushDraw(i, litSolid(p, vec3f(0.10, 0.16, 0.05), tc, facing)); }
+    }
+    case 7u: { pushDraw(i, planck(q.a.z) * 0.7); }
+    default: {}
+  }
 }
 
 @compute @workgroup_size(64) fn flush(@builtin(global_invocation_id) gid: vec3u) {
@@ -745,26 +702,50 @@ fn rebound(v: vec3f, e: f32, mu: f32, dt: f32) -> vec3f {
   parts[NCPU + (atomicLoad(&ctl[5]) + gid.x) % NQ] = queue[gid.x];
 }
 @compute @workgroup_size(1) fn ctlNext() {
+  atomicStore(&ctl[1], 0u);
+  atomicStore(&ctl[9], 0u);
+  drawList.count = 0u;
+  if (pu.sim.x == 0.0) { return; }
   let n = min(atomicLoad(&ctl[4]), NQ);
   atomicStore(&ctl[5], (atomicLoad(&ctl[5]) + n) % NQ);
   atomicStore(&ctl[4], 0u);
 }
-@compute @workgroup_size(1) fn ctlReset() { atomicStore(&ctl[1], 0u); }
+// Half-metre radial bins. A single workgroup counts, scans and scatters the visible puffs.
+var<workgroup> density: array<atomic<u32>, 512>;
+${WGSL_SCAN}
+@compute @workgroup_size(256) fn orderPuffs(@builtin(local_invocation_index) lid: u32) {
+  let n = atomicLoad(&ctl[9]);
+  if (lid == 0u) {
+    drawList.count = n;
+    if (pu.n.y < 0.5) { atomicAdd(&ctl[1], n); }
+  }
+  for (var i = lid; i < n; i += 256u) { atomicAdd(&density[drawList.keys[i] >> 17u], 1u); }
+  workgroupBarrier();
+  let k = lid * 2u;
+  let a = atomicLoad(&density[k]);
+  let start = exclusive256(a + atomicLoad(&density[k + 1u]), lid);
+  atomicStore(&density[k], start);
+  atomicStore(&density[k + 1u], start + a);
+  workgroupBarrier();
+  for (var i = lid; i < n; i += 256u) {
+    let key = drawList.keys[i];
+    drawList.puffs[atomicAdd(&density[key >> 17u], 1u)] = key & 0x1ffffu;
+  }
+}
+
 `;
 
 const DRAW = /* wgsl */`
-${WGSL_VIEW}
-${WGSL_COMMON}
+${WGSL_SHARED}
+${WGSL_RANDOM}
+${WGSL_P}
+@group(0) @binding(8) var<storage, read> parts: array<P>;
 ${WGSL_PU}
-struct D { p: vec4f, a: vec4f, c: vec4f, n: vec4f }
-@group(0) @binding(0) var<uniform> view: View;
-@group(0) @binding(1) var<uniform> pu: PU;
-@group(0) @binding(2) var<storage, read> drawList: array<D>;
-@group(0) @binding(3) var skyCube: texture_cube<f32>;
-@group(0) @binding(4) var lin: sampler;
-@group(0) @binding(5) var depthTex: texture_depth_2d;
-@group(0) @binding(6) var cockpitGlass: texture_2d<f32>;
-@group(0) @binding(7) var<storage, read> skyUp: SkyUp;
+${DRAW_LISTS}
+${bindings({
+  view: uniform('View'), pu: uniform('PU'), drawList: read('Lists'), skyCube: texCube,
+  lin: 'sampler', depthTex: depth2d, cockpitGlass: tex2d, skyUp: read('SkyUp'),
+})}
 
 // Integrate the projected Gaussian footprint over a Gaussian shutter. Return the time
 // nearest the pixel, the normalized integral and its peak. Evaluating the residual there
@@ -782,9 +763,9 @@ fn streakIntegral(offset: vec3f, path: vec3f, ray: vec3f, invSigma2: f32, window
 
 // Swept-body impostors; a water drop refracts the sky cube
 fn dropAxis(d: f32) -> f32 { let D = d * 100.0; return clamp(1.0048 + 0.0057 * D - 2.628 * D * D + 3.682 * D * D * D - 1.677 * D * D * D * D, 0.5, 1.0); }
-fn sweptBody(o: vec3f, d: vec3f, c: vec3f, D: vec3f, rd: f32, ab: f32, tlo: f32, thi: f32) -> vec4f {
+fn sweptBody(d: vec3f, c: vec3f, D: vec3f, rd: f32, ab: f32, tlo: f32, thi: f32) -> vec4f {
   let S = vec3f(1.0, 1.0 / ab, 1.0);
-  let co = (c - o) * S;
+  let co = c * S;
   let dn = normalize(d * S);
   let Ds = D * S;
   let q0 = co - dn * dot(co, dn);
@@ -819,7 +800,7 @@ fn waterLook(d: vec3f, n: vec3f) -> vec3f {
 
 struct VOut {
   @builtin(position) pos: vec4f,
-  @location(0) wp: vec3f,
+  @location(0) wp: vec3f,  // eye-relative, as is the centre
   @location(1) @interpolate(flat) col: vec4f,
   @location(2) @interpolate(flat) c: vec4f,        // centre xyz, w kind
   @location(3) @interpolate(flat) mv: vec4f,       // motion xyz (or puff seed/frac/sheet), w true radius
@@ -831,44 +812,46 @@ struct FOut { @location(0) color: vec4f, @location(1) vel: vec4f, @location(2) m
 
 ${WGSL_CABIN('pu')}
 
-@vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+@vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut { return projectFx(vi, ii, false); }
+@vertex fn vs_mirror(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut { return projectFx(vi, ii, true); }
+fn projectFx(vi: u32, ii: u32, mirror: bool) -> VOut {
   var o: VOut;
-  let d = drawList[ii];
+  var item: Item;
+  let n = select(drawList.count, 0u, pu.n.y > 0.5);
+  if (mirror || ii < n) { item.id = drawList.puffs[ii]; } else { item = drawList.main[ii - n]; }
+  let d = parts[item.id];
   // B,C,A,D strip retains the original ABC / ACD diagonal and winding.
   let q = vec2f(select(-1.0, 1.0, vi < 2u), select(-1.0, 1.0, (vi & 1u) != 0u));
-  let kind = d.a.w;
-  let pc = d.p.xyz;
-  let rel = pc - view.camPos.xyz;
+  let kind = d.a.x;
+  let rel = (d.p.xyz - view.camPos.xyz) - view.eyeLo.xyz;
   let dist = length(rel);
   let linZ = dot(rel, view.camFwd.xyz);
 
-  // In mirror views (view.pad.z > 0.5), render only volumetric spray/smoke/dust puffs (skip tiny drops/sparks).
-  if (view.pad.z > 0.5 && kind < 9.5) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
-
   // Volumetric spray / smoke / dust puffs (kinds 10..14)
-  if (kind >= 9.5) {
+  if (mirror || kind >= 9.5) {
     let rad = d.p.w;
-    let integrated = view.pad.z < 0.5 && pu.n.y > 0.5;
-    if (linZ <= 1.3 || (integrated && d.n.w <= 0.0)) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
+    let integrated = !mirror && pu.n.y > 0.5;
+    if (linZ <= 1.3) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
     // A field of twenty cars carries thousands of puffs that have thinned to a few per cent, each a quad of soft,
     // noise-shaped fragments over the ones behind it: 8 ms of a frame. Together they are the wall of spray behind
     // pack. Thin only smoke and dust. Give each puff a fixed threshold so it cannot flicker with age.
-    var puffA = d.c.a;
-    if (kind < 11.5 && view.pad.z < 0.5) { puffA *= chaseWater(rel, view.follow); }
+    let pattern = select(d.a.w, rf(item.id * 7919u), kind < 11.5);
+    let frac = sat(d.v.w / d.a.y);
+    let sheet = kind == 11.0;
+    var puffA = d.b.a;
+    if (kind < 11.5 && !mirror) { puffA *= chaseWater(rel, view.follow); }
     if (kind >= 11.5 && puffA < 0.045) {
-      if (fract(d.n.x * 7.31) * 0.045 > puffA) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
+      if (fract(pattern * 7.31) * 0.045 > puffA) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
       puffA = 0.045;
     }
-    // Keep puffs from popping right inside the driver's eye in a closed cockpit (main view only)
-    if (view.pad.z < 0.5 && pu.cabLo.w > 0.5 && linZ < 1.05 && dist < 1.45) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
     // Velocity-elongated billboard for coarse tyre roostertails (kind 11) and spray sheets
-    let camRelV = d.a.xyz - pu.cam.xyz;
+    let camRelV = d.v.xyz - pu.cam.xyz;
     let spd = length(camRelV);
     let toCam = -rel / max(dist, 1e-3);
     var upAxis = view.camUp.xyz;
     var rtAxis = view.camRight.xyz;
     var rx = rad; var ry = rad;
-    if (d.n.z > 0.5 && spd > 4.0) {
+    if (sheet && spd > 4.0) {
       let vProj = camRelV - toCam * dot(camRelV, toCam);
       let vl = length(vProj);
       if (vl > 1.0) {
@@ -880,7 +863,7 @@ ${WGSL_CABIN('pu')}
       }
     } else {
       // Gentle per-puff rotation so no two billows look alike
-      let ang = d.n.x * 6.2831853 + d.n.y * 1.1;
+      let ang = pattern * 6.2831853 + frac * 1.1;
       let ca = cos(ang); let sa = sin(ang);
       rtAxis = view.camRight.xyz * ca + view.camUp.xyz * sa;
       upAxis = -view.camRight.xyz * sa + view.camUp.xyz * ca;
@@ -888,21 +871,22 @@ ${WGSL_CABIN('pu')}
     // Bound the fragment test below. Outside this radius even the brightest
     // noise sample cannot reach the cutoff. Keep UVs in the original units
     // (including the spray flecks) and allow for world-space rounding.
-    let alphaMax = 1.32 * puffA;
+    let peak = select(1.32, 0.87, kind < 11.5);
+    let alphaMax = select(peak * min(puffA * smoothstep(1.3, 4.2, linZ), 0.8), 1.32 * puffA, integrated);
     if (alphaMax <= 0.004) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
     let edge2 = 1.0 - pow(0.004 / alphaMax, 1.0 / 2.15);
     let extent = min(1.0, sqrt(clamp(edge2, 0.0, 0.84)) + 0.005 + 0.003 / max(rx, 0.001));
     let uv = q * extent;
-    let wp = pc + rtAxis * (uv.x * rx) + upAxis * (uv.y * ry);
-    o.pos = view.viewProj * vec4f(wp, 1.0);
+    let wp = rel + rtAxis * (uv.x * rx) + upAxis * (uv.y * ry);
+    o.pos = projectLocal(view.viewProj, wp);
     o.wp = wp;
-    o.col = vec4f(d.c.rgb, puffA);
-    o.c = vec4f(pc, kind);
-    o.mv = vec4f(d.n.x, d.n.y, d.n.z, rad);
+    o.col = vec4f(d.b.rgb, puffA);
+    o.c = vec4f(rel, kind);
+    o.mv = vec4f(pattern, frac, select(0.0, 1.0, sheet), rad);
     // Number of fleck cells across the radius and their projected size in pixels.
     let cells = max(3.0, rad / 0.036);
     let pixels = rx * view.size.y / (max(linZ, 0.1) * 2.0 * view.misc.y * cells);
-    o.rd = vec4f(cells, max(linZ, 0.1), pixels, select(0.0, d.n.w, integrated));
+    o.rd = vec4f(cells, max(linZ, 0.1), pixels, select(0.0, item.rgb.x, integrated));
     o.uv = uv;
     o.keep = vec2f(-0.5, 0.5);
     return o;
@@ -912,47 +896,49 @@ ${WGSL_CABIN('pu')}
   if (linZ < 0.25) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
   if (kind > 7.5) {
     // The exhaust flame's box: a card across its middle, facing the camera, that holds all of it from any side.
-    let mid = pc + d.c.xyz * (0.5 * d.p.w);
-    let look = normalize(mid - view.camPos.xyz);
-    let flat3 = d.c.xyz - look * dot(d.c.xyz, look); let slant = length(flat3);
+    let mid = rel + item.rgb * (0.5 * d.p.w);
+    let look = normalize(mid);
+    let flat3 = item.rgb - look * dot(item.rgb, look); let slant = length(flat3);
     let up = select(view.camUp.xyz, flat3 / max(slant, 1e-4), slant > 0.02);
     let wide = FLAME_WIDE * d.p.w;
     let wp = mid + up * (q.y * (0.5 * d.p.w * slant + wide) * 1.1) + normalize(cross(up, look)) * (q.x * wide * 1.1);
-    o.pos = view.viewProj * vec4f(wp, 1.0);
-    o.wp = wp; o.col = vec4f(d.c.xyz, d.p.w); o.c = vec4f(pc, kind); o.mv = d.n; o.uv = q;
+    o.pos = projectLocal(view.viewProj, wp);
+    o.wp = wp; o.col = vec4f(item.rgb, d.p.w); o.c = vec4f(rel, kind); o.mv = vec4f(d.b.w, d.a.z, d.a.w, 0.0); o.uv = q;
     return o;
   }
   // Afterlight's detached beads light up for a fraction of the shutter. Keep one
   // duration per bead throughout its flight, also for secondary road splashes.
   let shutter = clamp(view.pad.x * view.camFwd.w, 1.0 / 480.0, 1.0 / 60.0);
-  let sh = select(shutter, min(shutter, 0.00261 + 0.00191 * d.n.w), kind < 1.5);
-  let path = (d.a.xyz - pu.cam.xyz) * sh;
+  let sh = select(shutter, min(shutter, 0.00261 + 0.00191 * d.a.w), kind < 1.5);
+  let path = (d.v.xyz - pu.cam.xyz) * sh;
   let len = length(path);
   let axis = select(normalize(cross(toCam, view.camRight.xyz)), path / max(len, 1e-6), len > 1e-5);
   // Clip coarse water drop streaks strictly outside the closed cockpit cabin!
   var keep = vec2f(0.0, 1.0);
   if (kind < 1.5 && pu.cabLo.w > 0.5) {
-    let a0 = pc - axis * (0.5 * len);
+    let a0 = d.p.xyz - axis * (0.5 * len);
     keep = outsideCabin(a0, a0 + axis * len);
     if (keep.y <= keep.x) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
   }
-  let pm = pc + axis * (len * ((keep.x + keep.y) * 0.5 - 0.5));
+  let pm = rel + axis * (len * ((keep.x + keep.y) * 0.5 - 0.5));
   let lk = len * (keep.y - keep.x);
   let px = dist * view.misc.y * 2.0 / view.size.y;
   let flake = kind > 4.5 && kind < 5.5;
   let r = 0.5 * d.p.w;
   let spark = kind > 6.5 && kind < 7.5;
-  let rd = max(select(r, d.n.w, flake), px * select(0.7, 1.58, spark));
+  let width = select(select(max(d.a.z, 1.0), d.a.w, kind < 1.5 || spark), d.p.w * 0.25, flake);
+  let rd = max(select(r, width, flake), px * select(0.7, 1.58, spark));
   let L = select(lk + 2.0 * rd, max(lk + 2.0 * r, 2.0 * rd), flake);
   let side = normalize(cross(axis, toCam) + vec3f(1e-5, 0.0, 0.0));
   let wp = pm + axis * (q.y * 0.5 * L) + side * (q.x * rd * 1.05);
-  o.pos = view.viewProj * vec4f(wp, 1.0);
+  o.pos = projectLocal(view.viewProj, wp);
   o.wp = wp;
-  o.col = d.c;
+  let opacity = select(sat(d.a.y - d.v.w), min(d.a.z, 2.0), kind < 1.5);
+  o.col = vec4f(item.rgb, select(opacity, 0.0, spark));
   if (kind < 1.5) { o.col.a *= chaseWater(rel, view.follow); }
-  o.c = vec4f(pc, kind);
+  o.c = vec4f(rel, kind);
   o.mv = vec4f(path, r);
-  o.rd = vec4f(rd, select(1.0, dropAxis(d.p.w), kind < 1.5), d.n.w, select(0.0, 1.0, flake));
+  o.rd = vec4f(rd, select(1.0, dropAxis(d.p.w), kind < 1.5), width, select(0.0, 1.0, flake));
   o.uv = q;
   o.keep = keep - 0.5;
   return o;
@@ -1021,7 +1007,7 @@ fn burning(q: vec3f, reach: f32, age: f32, seed: f32) -> vec2f {
 }
 fn flame(in: VOut) -> vec4f {
   let axis = in.col.xyz; let reach = in.col.w; let age = in.mv.x; let power = in.mv.y; let seed = in.mv.z;
-  let ray = normalize(in.wp - view.camPos.xyz); let eye = view.camPos.xyz - in.c.xyz;
+  let ray = normalize(in.wp); let eye = -in.c.xyz;
   let ex = normalize(cross(axis, vec3f(0.0, 1.0, 0.0))); let ey = cross(ex, axis);
   let o = vec3f(dot(eye, ex), dot(eye, ey), dot(eye, axis)); let d = vec3f(dot(ray, ex), dot(ray, ey), dot(ray, axis));
   // the ray inside the cylinder round the jet, from the lip to its end, and in front of what stands there
@@ -1056,15 +1042,15 @@ fn flame(in: VOut) -> vec4f {
   return vec4f(film, 1.0 - through);
 }
 
-fn shadeFx(in: VOut) -> FOut {
+fn shadeFx(in: VOut, mirror: bool) -> FOut {
   var o: FOut;
   o.vel = vec4f(0.0);
   let kind = in.c.w;
   let pix = vec2i(in.pos.xy);
-  let fragZ = dot(in.wp - view.camPos.xyz, view.camFwd.xyz);
+  let fragZ = dot(in.wp, view.camFwd.xyz);
 
   // Pixel-exact closed-cockpit glazing occlusion: NEVER draw spray drops or mist inside the closed cabin!
-  if (kind < 1.5 || kind >= 9.5) {
+  if (!mirror && (kind < 1.5 || kind >= 9.5)) {
     let gDim = vec2i(textureDimensions(cockpitGlass));
     if (gDim.x > 1) {
       let gm = textureLoad(cockpitGlass, clamp(pix, vec2i(0), gDim - 1), 0);
@@ -1073,7 +1059,7 @@ fn shadeFx(in: VOut) -> FOut {
   }
 
   // Volumetric spray / smoke / dust puffs (kinds 10..14)
-  if (kind >= 9.5) {
+  if (mirror || kind >= 9.5) {
     // (the rim of a puff, under a fiftieth of its core, is cut before the noise and the depth read are paid for)
     let r2 = dot(in.uv, in.uv);
     if (r2 >= 0.84) { discard; }
@@ -1092,7 +1078,7 @@ fn shadeFx(in: VOut) -> FOut {
     }
     // Wider near-camera fade prevents close puffs from turning into a flat milky veil across the windshield
     let nearFade = smoothstep(1.3, 4.2, in.rd.y);
-    if (in.rd.w > 0.0) {
+    if (!mirror && in.rd.w > 0.0) {
       // Extinction has already been applied by the volume. These are specular returns only.
       let glitter = sprayFlecks(in.uv, in.mv.x, in.rd.x, in.rd.z);
       let e = in.col.rgb * (glitter * in.rd.w * dens * in.col.a * soft * nearFade * 3.5);
@@ -1118,7 +1104,7 @@ fn shadeFx(in: VOut) -> FOut {
     o.mask = vec4f(sat(2.0 * luma(f.rgb) * view.sunColor.w + f.a), 0.0, 0.0, 0.0);
     return o;
   }
-  let ray = normalize(in.wp - view.camPos.xyz);
+  let ray = normalize(in.wp);
   if (in.rd.w > 0.5) {
     let a = sat(in.col.a * (in.mv.w * 2.0 * in.rd.z) / (in.rd.x * 2.0 * max(length(in.mv.xyz) + 2.0 * in.mv.w, 2.0 * in.rd.x)) * 4.0);
     o.color = vec4f(hdr3(in.col.rgb * (a * view.preExp.x)), a);
@@ -1129,7 +1115,7 @@ fn shadeFx(in: VOut) -> FOut {
     // A hot fragment is usually smaller than a pixel. Integrate it as a moving point
     // source and roll off its peak without clipping the cooler red end of the spectrum.
     let invSigma2 = 9.0 / (in.rd.x * in.rd.x);
-    let streak = streakIntegral(in.c.xyz - view.camPos.xyz, in.mv.xyz, ray, invSigma2, 0.17);
+    let streak = streakIntegral(in.c.xyz, in.mv.xyz, ray, invSigma2, 0.17);
     let radiance = in.col.rgb * (0.5 * in.mv.w * in.mv.w * invSigma2);
     // Compress the entire trail by its central intensity to preserve the Gaussian edges.
     let peak = max(radiance.r, max(radiance.g, radiance.b)) * streak.z;
@@ -1139,7 +1125,7 @@ fn shadeFx(in: VOut) -> FOut {
     o.mask = vec4f(sat(luma(e) * view.sunColor.w), 0.0, 0.0, 0.0);
     return o;
   }
-  let hit = sweptBody(view.camPos.xyz, ray, in.c.xyz, in.mv.xyz, in.rd.x, in.rd.y, in.keep.x, in.keep.y);
+  let hit = sweptBody(ray, in.c.xyz, in.mv.xyz, in.rd.x, in.rd.y, in.keep.x, in.keep.y);
   if (hit.w <= 0.0) { discard; }
   let k = in.mv.w / in.rd.x;
   let cover = hit.w * k * k;
@@ -1164,35 +1150,31 @@ fn shadeFx(in: VOut) -> FOut {
   o.mask = vec4f(sat(a * 2.0), 0.0, 0.0, 0.0);
   return o;
 }
-@fragment fn fs(in: VOut) -> FOut { return shadeFx(in); }
-@fragment fn fs_mirror(in: VOut) -> @location(0) vec4f { return shadeFx(in).color; }`;
+@fragment fn fs(in: VOut) -> FOut { return shadeFx(in, false); }
+@fragment fn fs_mirror(in: VOut) -> @location(0) vec4f { return shadeFx(in, true).color; }`;
 
-// ---- The puffs as a medium. Drawn one by one, a plume was a pile of soft discs with noise on them: their rims
-// showed, a few large ones outlined a dome with the clear road inside it, and each was lit as one colour, where the
-// light runs across a real plume. Here every spray, smoke and dust puff is splatted, as the Gaussian of the water (or
-// smoke, or dust) it carries, into a grid of the camera's froxels (the volumetric light's own),
-// and Volumetrics lights that grid froxel by froxel with the haze's sun, shadows, sky and lamps and integrates it with
-// the haze: one continuous medium, as even or as broken as the puffs themselves lie.
-// A puff wider than a few cells goes to a coarser level (cells 2, 4 or 8 times as wide, the slices the same), so no
-// puff touches more than a few dozen cells; the levels are summed back into the finest in resolve.
-// (levels of the grid the puffs go into, each half as fine across and down as the one before)
-const SPLAT_LEVELS = 7;
+// Keep logarithmic depth at every level. Wide Gaussians use coarser
+// XY grids. Each tile lists only the levels reaching it.
+const SPLAT_LEVELS = 7, SPLAT_TILE = 16;
 const WGSL_SPLAT_U = /* wgsl */`
 struct SplatU {
   lv: array<vec4u, ${SPLAT_LEVELS}>,   // per level: cells across, down, slices, and the index of its first cell
   depth: vec4f,          // x near (m), y far, z log(far / near), w log-depth step
+  grid: vec4u,           // first mask word, words per cell, single species, masks per slice
+  first: u32,
 }`;
 
 const SPLAT_CS = /* wgsl */`
-${WGSL_VIEW}
-${WGSL_COMMON}
+${WGSL_SHARED}
 ${WGSL_SPLAT_U}
-struct P { p: vec4f, v: vec4f, a: vec4f, b: vec4f }
-@group(0) @binding(0) var<uniform> view: View;
-@group(0) @binding(1) var<uniform> su: SplatU;
-@group(0) @binding(2) var<storage, read> parts: array<P>;
-@group(0) @binding(3) var<storage, read_write> acc: array<atomic<u32>>;
-@group(0) @binding(4) var outTex: texture_storage_3d<rgba16float, write>;
+${WGSL_P}
+${bindings({
+  view: uniform('View'), su: uniform('SplatU'), parts: read('array<P>'),
+  acc: readWrite('array<atomic<u32>>'), outTex: 'texture_storage_3d<rgba16float, write>',
+})}
+// Same buffer, read-only in the following dispatch. The resolve can
+// fetch all four species together without atomic loads.
+@group(0) @binding(5) var<storage, read> sums: array<vec4u>;
 const FIX = 1048576.0;   // (extinction, 1/m, in 20-bit fixed point)
 
 // The extinction cross-section (m^2) a puff carries now (step): its water drops', its smoke's or its dust's
@@ -1206,10 +1188,14 @@ fn crossSection(q: P, kind: u32) -> f32 {
   return q.a.z * fadeIn * (1.0 - smoothstep(0.7, 1.0, frac));
 }
 
-// Behind the cells of the grid: for each slice of each level, whether anything lies in it
-fn inUse(k: u32, z: u32) -> u32 {
-  let last = su.lv[${SPLAT_LEVELS - 1}];
-  return (last.w + last.x * last.y * last.z) * 4u + k * last.z + z;
+// One mask per slice for broad puffs and one per tile for local puffs.
+const TILE = ${SPLAT_TILE}u;
+fn slice(z: u32) -> u32 { return su.grid.x + su.grid.w * z; }
+fn tileAt(xy: vec2u) -> u32 {
+  return 1u + xy.x + xy.y * ((su.lv[0].x + TILE - 1u) / TILE);
+}
+fn mark(j: u32, flag: u32) {
+  if ((atomicLoad(&acc[j]) & flag) == 0u) { atomicOr(&acc[j], flag); }
 }
 // A Gaussian of cross-section A (m^2) and width sg about p, into the grid.
 fn deposit(p: vec3f, sg: f32, A: f32, ch: u32) {
@@ -1256,6 +1242,11 @@ fn deposit(p: vec3f, sg: f32, A: f32, ch: u32) {
   let norm = A * ahead * FIX / (sum.x * sum.y * sum.z * pitch.x * pitch.y);
   let lower = max(-R, -c0);
   let upper = min(R, vec3i(lv.xyz) - 1 - c0);
+  // Include the bilinear footprint, even on odd-sized levels.
+  let ratio = vec2f(L0.xy) / vec2f(lv.xy);
+  let lo = vec2u(max((vec2f(c0.xy + lower.xy) - 0.5) * ratio - 0.5, vec2f(0.0))) / TILE;
+  let hi = min(L0.xy - 1u, vec2u((vec2f(c0.xy + upper.xy) + 1.5) * ratio)) / TILE;
+  let lane = select(0u, ch, su.grid.y == 4u);
   let first = near * (exp(su.depth.w) - 1.0);
   for (var dz = lower.z; dz <= upper.z; dz++) {
     // The integrator multiplies by this slice's length. Divide by the same length
@@ -1267,17 +1258,22 @@ fn deposit(p: vec3f, sg: f32, A: f32, ch: u32) {
       for (var dx = lower.x; dx <= upper.x; dx++) {
         let c = c0 + vec3i(dx, dy, dz);
         let add = u32(wyz * weights[3 + dx].x + 0.5);
-        if (add > 0u) { atomicAdd(&acc[(lv.w + (u32(c.z) * lv.y + u32(c.y)) * lv.x + u32(c.x)) * 4u + ch], add); }
+        if (add > 0u) { atomicAdd(&acc[(lv.w + (u32(c.z) * lv.y + u32(c.y)) * lv.x + u32(c.x)) * su.grid.y + lane], add); }
       }
     }
-    let used = inUse(k, u32(c0.z + dz));
-    if (atomicLoad(&acc[used]) == 0u) { atomicStore(&acc[used], 1u); }
+    let base = slice(u32(c0.z + dz));
+    let flag = 1u << k;
+    if (k >= 4u) { mark(base, flag); }
+    else {
+      for (var y = lo.y; y <= hi.y; y++) { for (var x = lo.x; x <= hi.x; x++) {
+        mark(base + tileAt(vec2u(x, y)), flag);
+      }}
+    }
   }
 }
 
 @compute @workgroup_size(64) fn splat(@builtin(global_invocation_id) gid: vec3u) {
-  let i = gid.x;
-  if (i >= arrayLength(&parts)) { return; }
+  let i = (gid.x + su.first) % ${NCPU}u;
   let q = parts[i];
   if (q.a.y <= 0.0 || q.v.w >= q.a.y) { return; }
   let kind = u32(q.a.x + 0.5);
@@ -1290,23 +1286,34 @@ fn deposit(p: vec3f, sg: f32, A: f32, ch: u32) {
   deposit(p, sg, A, ch);
 }
 
+fn word(j: u32) -> u32 { return sums[j >> 2u][j & 3u]; }
 fn cellOf(k: u32, x: i32, y: i32, z: u32) -> vec4f {
   let lv = su.lv[k];
   let c = vec2u(clamp(vec2i(x, y), vec2i(0), vec2i(lv.xy) - 1));
-  let b = (lv.w + (z * lv.y + c.y) * lv.x + c.x) * 4u;
-  return vec4f(f32(atomicLoad(&acc[b])), f32(atomicLoad(&acc[b + 1u])), f32(atomicLoad(&acc[b + 2u])), f32(atomicLoad(&acc[b + 3u])));
+  let j = lv.w + (z * lv.y + c.y) * lv.x + c.x;
+  if (su.grid.y == 4u) { return vec4f(sums[j]); }
+  return vec4f(f32(word(j)), 0.0, 0.0, 0.0);
 }
-@compute @workgroup_size(4, 4, 4) fn resolve(@builtin(global_invocation_id) id: vec3u) {
+@compute @workgroup_size(8, 8, 1) fn resolve(@builtin(global_invocation_id) id: vec3u) {
   let L0 = su.lv[0];
   if (any(id >= L0.xyz)) { return; }
-  var v = cellOf(0u, i32(id.x), i32(id.y), id.z);
-  for (var k = 1u; k < ${SPLAT_LEVELS}u; k++) {
-    if (atomicLoad(&acc[inUse(k, id.z)]) == 0u) { continue; }
+  let base = slice(id.z);
+  var levels = word(base) | word(base + tileAt(id.xy / TILE));
+  var v = vec4f(0.0);
+  if ((levels & 1u) != 0u) { v = cellOf(0u, i32(id.x), i32(id.y), id.z); }
+  levels &= ~1u;
+  while (levels != 0u) {
+    let k = countTrailingZeros(levels);
+    levels &= levels - 1u;
     let f = (vec2f(id.xy) + 0.5) * vec2f(su.lv[k].xy) / vec2f(L0.xy) - 0.5;
     let b = vec2i(floor(f)); let t = f - floor(f);
     let a0 = mix(cellOf(k, b.x, b.y, id.z), cellOf(k, b.x + 1, b.y, id.z), t.x);
     let a1 = mix(cellOf(k, b.x, b.y + 1, id.z), cellOf(k, b.x + 1, b.y + 1, id.z), t.x);
     v += mix(a0, a1, t.y);
+  }
+  if (su.grid.y == 1u && su.grid.z != 0u) {
+    let value = v.x;
+    v.x = 0.0; v[su.grid.z] = value;
   }
   textureStore(outTex, id, v / FIX);
 }`;
@@ -1314,6 +1321,17 @@ fn cellOf(k: u32, x: i32, y: i32, z: u32) -> vec4f {
 // Daylight rain lights need much less output on an unlit straight at night. Use the same
 // dimmer in the dynamic light list and its offscreen fallback, independent of the camera.
 function rearLampScale(sunSin = 1) { return 0.09 + 0.91 * smoothstep(-0.07, 0.11, sunSin); }
+
+// Both light lists use the same physical strips. A model can also name
+// its centre warning lamp as a tail light (SF-26). Count it only once.
+const strips = new WeakMap();
+function rearStrips(anchors) {
+  if (!strips.has(anchors)) {
+    const { rainLight: r, taillights = [] } = anchors;
+    strips.set(anchors, r ? taillights.filter(p => Math.hypot(p[0] - r[0], p[1] - r[1], p[2] - r[2]) >= 0.05) : taillights);
+  }
+  return strips.get(anchors);
+}
 
 // Per strip, separate from the much stronger central warning lamp.
 function tailLampCd(running, brake, level) {
@@ -1383,13 +1401,15 @@ class Particles {
     this.u = new Float32Array(U_FLOATS);
     this.em = new Float32Array(MAXE * EMF);
     this.ne = 0; this.spawn = 0; this.head = 0;
+    this.births = new Uint32Array(Math.ceil(MAX_LIFE) + 1);
+    this.birthTime = this.slots = 0;
     this._flames = [];
     this.wind = [0.9, 0, 0.6];
     this.camVel = [0, 0, 0];
     this.cam = [0, 0, 0, 0, 1];
     this.film = 0;
     this.humidity = 0.95;
-    this.live = 0; this.mediaLife = 0;
+    this.live = this.splashLife = this.mediaLife = this.otherLife = this.species = 0;
     this.air = new AirFlow();
     this.frame = 0;
     this._needClear = false;
@@ -1398,11 +1418,12 @@ class Particles {
     this._nearDist = new Float32Array(32);
     this.idle = true;
     this._hasDt = false;
-    this._mGroups = [];
+    this._drawGroups = [];
     this._volOn = false;
-    this._volKey = '';
+    this._volGrid = null;
     this.sprayData = new Float32Array(4 + REAR_LAMPS * 12);   // the volume's lamps (Volumetrics' SprayU)
-    this.splatData = new ArrayBuffer(SPLAT_LEVELS * 16 + 16);
+    this.splatData = new ArrayBuffer(SPLAT_LEVELS * 16 + 48);
+    this.splatGrid = new Uint32Array(this.splatData, SPLAT_LEVELS * 16 + 16, 5);
     this.splatDepth = new Float32Array(this.splatData, SPLAT_LEVELS * 16, 4);
     this.rearLamps = this.u.subarray(U_LAMP, U_LAMP + REAR_LAMPS * 12);
   }
@@ -1411,35 +1432,25 @@ class Particles {
 
   async init() {
     await this.air.init();
-    const names = ['emit', 'step', 'flush', 'ctlNext', 'ctlReset', 'skyUpConst'];
-    const ps = await Promise.all(names.map((n) => computePassPipeline('fx-' + n, CODE, n)));
-    this.p = Object.fromEntries(names.map((n, i) => [n, ps[i]]));
-    const dm = shader('fx-draw', DRAW);
-    // Disable velocity writes (target 1 writeMask: 0) so translucent spray/sparks NEVER corrupt background surface motion vectors!
-    const fxTargets = transparentTargets();
-    fxTargets[1] = { ...fxTargets[1], writeMask: 0 };
+    const ps = await Promise.all(FX_KERNELS.map((n) => computePassPipeline('fx-' + n, CODE, n)));
+    this.p = Object.fromEntries(FX_KERNELS.map((n, i) => [n, ps[i]]));
+    const module = shader('fx-draw', DRAW), targets = transparentTargets();
+    targets[1].writeMask = 0; // Spray and sparks must leave the background motion vectors intact.
+    const draw = (label, suffix, outputs) => renderPipeline({
+      label, layout: 'auto', primitive: { topology: 'triangle-strip' }, depthStencil: DEPTH_READ,
+      vertex: { module, entryPoint: 'vs' + suffix },
+      fragment: { module, entryPoint: 'fs' + suffix, targets: outputs },
+    });
     [this.drawPipe, this.mirrorPipe] = await Promise.all([
-      renderPipeline({
-        label: 'fx-draw', layout: 'auto',
-        vertex: { module: dm, entryPoint: 'vs' },
-        fragment: { module: dm, entryPoint: 'fs', targets: fxTargets },
-        primitive: { topology: 'triangle-strip' },
-        depthStencil: DEPTH_READ,
-      }),
-      renderPipeline({
-        label: 'fx-draw-mirror', layout: 'auto',
-        vertex: { module: dm, entryPoint: 'vs' },
-        fragment: { module: dm, entryPoint: 'fs_mirror', targets: [{ format: HDR_FORMAT, blend: { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }] },
-        primitive: { topology: 'triangle-strip' },
-        depthStencil: DEPTH_READ,
-      }),
+      draw('fx-draw', '', targets), draw('fx-draw-mirror', '_mirror', [targets[0]]),
     ]);
     this.parts = buffer('fx-parts', N * 64, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC);   // (copy source: developer read-backs)
     this.queue = buffer('fx-queue', NQ * 64, GPUBufferUsage.STORAGE);
     this.emitBuf = buffer('fx-emit', MAXE * EMF * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
-    this.ctl = buffer('fx-ctl', 32, GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST);
-    gpu.device.queue.writeBuffer(this.ctl, 0, new Uint32Array([4, 0, 0, 0, 0, 0, 0, 0]));
-    this.drawList = buffer('fx-draw', MAXD * 64, GPUBufferUsage.STORAGE);
+    // Main draw, splash counters, mirror draw. Both indirect draws are four-vertex strips.
+    this.ctl = buffer('fx-ctl', 48, GPUBufferUsage.COPY_SRC | GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST);
+    gpu.device.queue.writeBuffer(this.ctl, 0, new Uint32Array([4, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0]));
+    this.drawList = buffer('fx-draw', N * 16 + NCPU * 8 + 16, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
     this.ubo = uniformBuffer('fx-u', this.u.byteLength);
     [this.pSplat, this.pResolve] = await Promise.all([computePassPipeline('fx-splat', SPLAT_CS, 'splat'), computePassPipeline('fx-resolve', SPLAT_CS, 'resolve')]);
     this.sprayU = uniformBuffer('fx-spray-u', this.sprayData.byteLength);
@@ -1447,25 +1458,33 @@ class Particles {
     this.skyUp = buffer('fx-sky', 16, GPUBufferUsage.STORAGE);
   }
 
-  // The froxel grid the puffs are splatted into: the volumetric light's own, and coarser ones across and down
-  // (SPLAT_LEVELS: the last is a few cells wide, for a puff the camera is in). Volumetrics reads the summed grid (resolve) as sprayView.
-  _allocVol(r, gx, gy, gz) {
+  _freeVol(r) {
     this.accBuf?.destroy(); this.sprayTex?.destroy();
-    const lv = [], x0 = gx, y0 = gy;
-    let base = 0;
+    this.accBuf = this.sprayTex = this.sprayView = this._volGrid = this._volUbo = this.gSplat = this.gResolve = null;
+    r.vol.setSpray(null);
+  }
+
+  _allocVol(r, grid, lanes) {
+    this.accBuf?.destroy();
+    const [gx, gy, gz] = grid;
+    const levels = new Uint32Array(this.splatData, 0, SPLAT_LEVELS * 4);
+    let cells = 0;
     for (let k = 0; k < SPLAT_LEVELS; k++) {
-      const x = Math.max(1, Math.ceil(x0 / 2 ** k)), y = Math.max(1, Math.ceil(y0 / 2 ** k));
-      lv.push([x, y, gz, base]); base += x * y * gz;
+      const x = Math.ceil(gx / 2 ** k), y = Math.ceil(gy / 2 ** k);
+      levels.set([x, y, gz, cells], k * 4); cells += x * y * gz;
     }
-    this.lv = lv;
-    this.accBuf = buffer('fx-splat-acc', (base * 4 + SPLAT_LEVELS * gz) * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
-    this.sprayTex = texture('fx-spray', 'rgba16float', x0, y0, { layers: gz, dimension: '3d', usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING });
-    this.sprayView = this.sprayTex.createView({ dimension: '3d' });
-    const lu = new Uint32Array(this.splatData, 0, SPLAT_LEVELS * 4);
-    lv.forEach((l, k) => lu.set(l, k * 4));
-    this._volKey = gx + 'x' + gy + 'x' + gz;
+    const masks = 1 + Math.ceil(gx / SPLAT_TILE) * Math.ceil(gy / SPLAT_TILE);
+    const bytes = 16 * Math.ceil((cells * lanes + gz * masks) / 4);
+    this.splatGrid.set([cells * lanes, lanes, this.species, masks]);
+    this.accBuf = buffer('fx-splat-acc', bytes, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
+    if (grid !== this._volGrid) {
+      this._volGrid = grid;
+      this.sprayTex?.destroy();
+      this.sprayTex = texture('fx-spray', 'rgba16float', gx, gy, { layers: gz, dimension: '3d', usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING });
+      this.sprayView = this.sprayTex.createView();
+      r.vol.setSpray({ view: this.sprayView, ubo: this.sprayU });
+    }
     this._volUbo = null;
-    r.vol.setSpray({ view: this.sprayView, ubo: this.sprayU });
   }
 
   _usesGrid(r) {
@@ -1479,14 +1498,17 @@ class Particles {
     this.sprayData[1] = on ? 1 : 0;
     if (!on) {
       if (this._volOn && this.sprayU) gpu.device.queue.writeBuffer(this.sprayU, 0, this.sprayData, 0, 4);
+      if (this._volGrid && (!V.enabled || this.live <= 0)) this._freeVol(r);
       this._volOn = false;
       return;
     }
-    if (this._volKey !== g[0] + 'x' + g[1] + 'x' + g[2]) this._allocVol(r, g[0], g[1], g[2]);
+    const lanes = this.otherLife > 0 ? 4 : 1;
+    if (this._volGrid !== g || this.splatGrid[1] !== lanes) this._allocVol(r, g, lanes);
+    this.splatGrid[2] = this.species;
     if (this._volUbo !== r.main.ubo) {
-      const res = [r.main.ubo, this.splatU, { buffer: this.parts }, { buffer: this.accBuf }, this.sprayView];
-      this.gSplat = entryBindGroup(this.pSplat, SPLAT_CS, 'splat', res, 'fx-splat');
-      this.gResolve = entryBindGroup(this.pResolve, SPLAT_CS, 'resolve', res, 'fx-resolve');
+      const res = [r.main.ubo, this.splatU, this.parts, this.accBuf, this.sprayView, this.accBuf];
+      this.gSplat = entryBindGroup(this.pSplat, res, 'fx-splat');
+      this.gResolve = entryBindGroup(this.pResolve, res, 'fx-resolve');
       this._volUbo = r.main.ubo;
     }
     const dev = gpu.device, sd = this.sprayData;
@@ -1499,17 +1521,21 @@ class Particles {
     dev.queue.writeBuffer(this.splatU, 0, this.splatData);
     enc.clearBuffer(this.accBuf);
     const c = enc.beginComputePass({ label: 'fx-splat' });
-    c.setPipeline(this.pSplat); c.setBindGroup(0, this.gSplat); c.dispatchWorkgroups(N / 64);
-    const L0 = this.lv[0];
-    c.setPipeline(this.pResolve); c.setBindGroup(0, this.gResolve); c.dispatchWorkgroups(Math.ceil(L0[0] / 4), Math.ceil(L0[1] / 4), Math.ceil(L0[2] / 4));
+    c.setPipeline(this.pSplat); c.setBindGroup(0, this.gSplat); c.dispatchWorkgroups(this.slots / 64);
+    c.setPipeline(this.pResolve); c.setBindGroup(0, this.gResolve); c.dispatchWorkgroups(Math.ceil(g[0] / 8), Math.ceil(g[1] / 8), g[2]);
     c.end();
     this._volOn = true;
   }
 
   clear() {
-    // Zero-allocation GPU clear executed on next compute(enc) pass
+    // A surface query and the active track can retain the whole survey.
+    this.track = null; this.air.clear();
+    this.ne = this.spawn = 0;
+    this.births.fill(0); this.birthTime = this.slots = 0;
+    this._flames.length = 0;
+    // Clear GPU state on the next compute pass.
     this._needClear = true;
-    this.live = 0; this.mediaLife = 0;
+    this.live = this.splashLife = this.mediaLife = this.otherLife = this.species = 0;
     this.idle = true;
   }
 
@@ -1527,7 +1553,13 @@ class Particles {
     // Only these emitters create volume parcels (GPU splashes are kind 1).
     // emit() randomizes their lifetime up to 1.28 h1. Include both the
     // submitting tick and the fractional birth offset (each at most 50 ms).
-    if (kind >= 10) this.mediaLife = Math.max(this.mediaLife, h1 * 1.28 + 0.15);
+    if (kind >= 10) {
+      const species = kind >= 12 && kind <= 14 ? kind - 11 : 0;
+      // Mist, sheets and drops share the same optical channel. Only
+      // reserve four words per cell while different media can overlap.
+      if (species !== this.species) { this.otherLife = this.mediaLife; this.species = species; }
+      this.mediaLife = Math.max(this.mediaLife, h1 * 1.28 + 0.15);
+    }
   }
 
   // Ballistic drops of kind 1, 2 or 3; a3 and b3 are the source's own sizes (emit)
@@ -1624,15 +1656,12 @@ class Particles {
     const lim = Math.min(cnt, REAR_LAMPS / 3);
     for (let k = 0; k < lim; k++) {
       const i = idx[k], o = i * IF, an = C.models[C.modelIndex[i]].anchors || {};
-      const rl = an.rainLight;
-      if (rl && !r.lights.rainCars?.has(i)) put(o, rl, 300 * level * rainLed(b[o + 39], t));
+      const warning = 300 * level * rainLed(b[o + 39], t);
+      if (an.rainLight && !r.lights.rainCars?.has(i)) put(o, an.rainLight, warning);
       if (r.lights.tailCars?.has(i)) continue;
       const tail = tailLampCd(Math.min(1, (b[o + 31] % 1) * 2), b[o + 27], level);
-      const tl = an.taillights;
-      if (tl) for (let m = 0; m < tl.length; m++) {
-        const p = tl[m];
-        if (!rl || Math.hypot(p[0] - rl[0], p[1] - rl[1], p[2] - rl[2]) > 0.05) put(o, p, tail);
-      }
+      const lamps = rearStrips(an);
+      for (const p of lamps) put(o, p, tail + (an.rainLight ? 0 : warning / lamps.length));
     }
     return n;
   }
@@ -1643,12 +1672,27 @@ class Particles {
       air.ubo, air.groundView, sh.ubo, sh.arrayView, sampler('shadow'), r.atmo.irrView, sampler('linear'),
       Li.ubo, Li.staticBuf, Li.cellBuf, { buffer: this.queue }, Li.projectors.depthView, r.clouds.ubo, r.clouds.shadowView,
       sky, { buffer: this.skyUp }];
-    const g = (n) => entryBindGroup(this.p[n], CODE, n, res, 'fx-' + n);
+    const g = (n) => entryBindGroup(this.p[n], res, 'fx-' + n);
     this.groups = {};
-    for (const n of ['emit', 'step', 'flush', 'ctlNext', 'ctlReset', 'skyUpConst']) this.groups[n] = g(n);
+    for (const n of FX_KERNELS) this.groups[n] = g(n);
     this.bound = { sky, cloud: r.clouds.shadowView, sh: sh.arrayView, irr: r.atmo.irrView, lv: Li.version, cell: Li.cellBuf, beam: Li.projectors.depthView, rainOcc: r.textures.rainOccView };
-    this._drawGroup = null;
+    this._drawGroups.length = 0;
     if (rain) rain.bindSim(r, this);
+  }
+
+  // Keep at least seven seconds of births, in whole-second buckets. Both simulation and volume
+  // visit the same 64-aligned span, including the wrap. Absolute slot IDs drive random streams.
+  _span(dt) {
+    const a = this.births;
+    if (!this.live) { a.fill(0); this.slots = this.splatGrid[4] = 0; return; }
+    this.birthTime += dt;
+    if (this.birthTime >= 1) { this.birthTime--; a.copyWithin(1); a[0] = 0; }
+    a[0] += this.spawn;
+    let n = 0;
+    for (let i = 0; i < a.length; i++) n += a[i];
+    const first = (this.head + this.spawn + NCPU - Math.min(n, NCPU)) % NCPU;
+    this.slots = Math.min(NCPU, Math.ceil((n + first % 64) / 64) * 64);
+    this.splatGrid[4] = this.slots === NCPU ? 0 : first & ~63;
   }
 
   compute(enc, r, rain) {
@@ -1663,6 +1707,7 @@ class Particles {
     // (the activity window runs on the particles' own clock, so it never closes on particles still alive)
     this.live = Math.max(0, this.live - dt);
     this.mediaLife = Math.max(0, this.mediaLife - dt);
+    this.otherLife = Math.max(0, this.otherLife - dt);
     const w = r.main.world;
     if (w) {
       this.cam[0] = w[12]; this.cam[1] = w[13]; this.cam[2] = w[14];
@@ -1671,15 +1716,22 @@ class Particles {
     }
     const raining = rain && rain.amount > 0.01;
     if (rain) rain.beginFrame(enc, r, dt, raining);
-    const active = this.live > 0 || raining;
-    this.air.update(this.cam, this.wind, active ? this.track : null);    // (the grass reads the cars' air in any weather)
+    // Let impacts already in flight and their secondary drops finish after the rain stops.
+    this.splashLife = raining ? 2 * SPLASH_LIFE + 0.15 : Math.max(0, this.splashLife - dt);
+    const active = this.live > 0 || this.splashLife > 0;
+    this.air.update(this.cam, this.wind, active ? this.track : null, r.dt);    // (the grass reads the cars' air in any weather)
     if (!active) {
+      if (!this.idle) this._needClear = true;
+      this.births.fill(0);
       this.idle = true;
       this.ne = 0; this.spawn = 0;
       return;
     }
-    // A camera cut must re-cull and relight the frozen parcels for the new view.
-    if (dt <= 0 && !this._needClear && !this.ne && !this.idle && !r.resetHistory) {
+    const u = this.u, grid = +this._usesGrid(r), views = r.mirrors?.renderList;
+    // While paused, a moving free camera or a rear camera due on a later frame still needs a fresh list.
+    if (!dt && !this._needClear && !this.ne && !this.idle && !r.resetHistory && grid === u[U_N + 1] &&
+        !r.main.viewProjNJ?.some((v, i) => v !== r.main.prevViewProjNJ[i]) &&
+        !views?.some(({ mv }, j) => j >= u[U_N + 3] || mv.planes.some((v, i) => i < 20 && v !== u[U_MIRROR + 20 * j + i]))) {
       // Frozen parcels keep their lighting, but the sky may still animate with the view.
       const c = enc.beginComputePass({ label: 'fx-sim' });
       c.setPipeline(this.p.skyUpConst); c.setBindGroup(0, this.groups.skyUpConst); c.dispatchWorkgroups(1);
@@ -1690,63 +1742,54 @@ class Particles {
     if (dt > 0) this.frame++;
     if (this._needClear) {
       enc.clearBuffer(this.parts);
+      enc.clearBuffer(this.ctl, 16, 8);
       this._needClear = false;
     }
-    const u = this.u;
     u[0] = dt; u[1] = this.frame; u[2] = this.head; u[3] = this.spawn;
     u[4] = r.camLit; u[5] = this.film; u[6] = this.humidity; u[7] = this.ne;
     u[8] = this.camVel[0]; u[9] = this.camVel[1]; u[10] = this.camVel[2];
     if (rain?.cabin) u.set(rain.cabin, U_CAB);
     else u[U_CAB + 15] = 0;
-    // Rain alone only writes to the splash ring. Keep the absolute slot
-    // numbers so the random streams and collisions stay identical.
-    const start = this.live > 0 ? 0 : NCPU;
-    u[U_N] = this._rearLamps(r); u[U_N + 1] = this._usesGrid(r) ? 1 : 0;
-    u[U_N + 2] = start; u[U_N + 3] = r.mirrors?.rendering ? 1 : 0;
-    if (u[U_N + 3]) u.set(r.mirrors.union.planes.subarray(0, 20), U_MIRROR);
+    this._span(dt);
+    u[11] = this.splatGrid[4];
+    u[U_N] = this._rearLamps(r); u[U_N + 1] = grid;
+    u[U_N + 2] = NCPU - this.slots; u[U_N + 3] = views?.length || 0;
+    for (let i = 0; i < u[U_N + 3]; i++) u.set(views[i].mv.planes.subarray(0, 20), U_MIRROR + 20 * i);
     if (this.ne) dev.queue.writeBuffer(this.emitBuf, 0, this.em, 0, this.ne * EMF);
     dev.queue.writeBuffer(this.ubo, 0, u);
 
     const c = enc.beginComputePass({ label: 'fx-sim' });
     const go = (n, x) => { c.setPipeline(this.p[n]); c.setBindGroup(0, this.groups[n]); c.dispatchWorkgroups(x); };
     go('skyUpConst', 1);
-    go('ctlReset', 1);
-    if (raining && dt > 0) rain.simulate(c, r, dt, this);
-    if (this.spawn) go('emit', Math.ceil(this.spawn / 64));
-    go('step', (N - start) / 64);
-    go('flush', NQ / 64);
+    // Draws reference the live ring. Install last frame's queued splashes just before their first
+    // step so they cannot overwrite a drop still being drawn by the main or mirror pass.
+    if (dt > 0) go('flush', NQ / 64);
     go('ctlNext', 1);
+    if (raining && dt > 0) rain.simulate(c, r, dt, this);
+    if (this.spawn) go('emit', Math.ceil(Math.min(this.spawn, NCPU) / 64));
+    go('step', (this.slots + NQ) / 64);
+    if (this.mediaLife > 0 && (u[U_N + 3] || !grid)) go('orderPuffs', 1);
     c.end();
     this.head = (this.head + this.spawn) % NCPU;
     this.ne = 0; this.spawn = 0;
   }
 
-  draw(pass, r) {
-    if (this.idle) return;
-    const sky = r.atmo.cubeView, depth = r.depthView, glass = r.post.glass.glassMetaView;
-    if (!this._drawGroup || this._dSky !== sky || this._dDepth !== depth || this._dGlass !== glass || this._dUbo !== r.main.ubo) {
-      this._drawGroup = bindGroup(this.drawPipe, 0, [r.main.ubo, this.ubo, { buffer: this.drawList }, sky, sampler('linear'), depth, glass, { buffer: this.skyUp }], 'fx-draw');
-      this._dSky = sky; this._dDepth = depth; this._dGlass = glass; this._dUbo = r.main.ubo;
+  // Slot zero is the main view. Mirrors share the second indirect command.
+  draw(pass, r, ubo = r.main.ubo, depth = r.depthView, slot = 0) {
+    const pipe = slot ? this.mirrorPipe : this.drawPipe;
+    if (this.idle || !pipe) return;
+    const sky = r.atmo.cubeView, pane = r.post.glass;
+    const glass = slot ? pane.dummyMetaView : pane.glassMetaView;
+    let e = this._drawGroups[slot];
+    if (!e || e.ubo !== ubo || e.depth !== depth || e.sky !== sky || e.glass !== glass) {
+      const group = bindGroup(pipe, 0, [ubo, this.ubo, this.drawList, sky, sampler('linear'), depth, glass,
+        this.skyUp, this.parts], slot ? 'fx-draw-mirror' : 'fx-draw');
+      e = this._drawGroups[slot] = { ubo, depth, sky, glass, group };
     }
-    pass.setPipeline(this.drawPipe);
-    pass.setBindGroup(0, this._drawGroup);
-    pass.drawIndirect(this.ctl, 0);
-  }
-
-  drawMirror(pass, r, viewUbo, depthView, slot) {
-    if (this.idle || !this.mirrorPipe) return;
-    const sky = r.atmo.cubeView;
-    let e = this._mGroups[slot];
-    if (!e || e.sky !== sky || e.depth !== depthView || e.ubo !== viewUbo) {
-      e = this._mGroups[slot] = {
-        sky, depth: depthView, ubo: viewUbo,
-        group: bindGroup(this.mirrorPipe, 0, [viewUbo, this.ubo, { buffer: this.drawList }, sky, sampler('linear'), depthView, r.post.glass.dummyMetaView, { buffer: this.skyUp }], 'fx-draw-mirror'),
-      };
-    }
-    pass.setPipeline(this.mirrorPipe);
+    pass.setPipeline(pipe);
     pass.setBindGroup(0, e.group);
-    pass.drawIndirect(this.ctl, 0);
+    pass.drawIndirect(this.ctl, slot ? 32 : 0);
   }
 }
 
-export { Particles, rainLed, rearLampScale, tailLampCd, spraySizeScale, WGSL_DROP, WGSL_SPLASH, WGSL_MEDIA, NQ, REAR_LAMPS };
+export { Particles, rainLed, rearLampScale, rearStrips, tailLampCd, spraySizeScale, WGSL_SPLASH, WGSL_MEDIA, NQ, REAR_LAMPS };

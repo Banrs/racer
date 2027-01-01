@@ -1,12 +1,14 @@
 // Moving projectors. A depth layer per physical lamp serves the opaque lighting pass, the air
 // and a local first bounce. The depth pass uses the scene meshes, independent of the player's view.
-import { texture, storageBuffer, computePassPipeline, entryBindGroup } from '../gpu/device.js';
+import { bindings, tex2d, depth2d, uniform } from './bindings.js';
+import { shader, renderPipeline, bindGroup, texture, storageBuffer, computePassPipeline, entryBindGroup } from '../gpu/device.js';
 import { m4, v3 } from '../core/math.js';
-import { SHADOW_FORMAT, WGSL_COMMON, WGSL_VIEW } from './common.js';
+import { FIELD_WIDTH, FIELD_HEIGHT, FIELD_VIEWS, FIELD_MODELS, FIELD_VS } from './bodyShadows.js';
+import { VERTEX_LAYOUT, DEPTH_FORMAT, WGSL_COMMON, WGSL_SHARED } from './common.js';
 import { WGSL_LIGHT_TYPES } from './lights.js';
 
 const NEAR = 0.24;
-const WIDTH = 1536, HEIGHT = 1024;
+const WIDTH = FIELD_WIDTH, HEIGHT = FIELD_HEIGHT;
 const GRID = [24, 12, 44];
 
 // This projection uses increasing, infinite-far depth like the existing less-equal shadow sampler.
@@ -122,15 +124,12 @@ fn beamBounce(p: vec3f, n: vec3f) -> vec3f {
 // Fit a small reflector to each of 32 angular sectors per projector. Sample the first hit in
 // projector depth, fetching the receiver's own linear colour only if camera depth agrees with it.
 const BOUNCE_CS = /* wgsl */`
-${WGSL_VIEW}
-${WGSL_COMMON}
+${WGSL_SHARED}
 ${WGSL_LIGHT_TYPES}
-@group(0) @binding(0) var<uniform> view: View;
-@group(0) @binding(1) var<uniform> lightU: LightU;
-@group(0) @binding(2) var beamDepth: texture_depth_2d_array;
-@group(0) @binding(3) var albedoTex: texture_2d<f32>;
-@group(0) @binding(4) var normalTex: texture_2d<f32>;
-@group(0) @binding(5) var depthTex: texture_depth_2d;
+${bindings({
+  view: uniform('View'), lightU: uniform('LightU'), beamDepth: 'texture_depth_2d_array',
+  albedoTex: tex2d, normalTex: tex2d, depthTex: depth2d,
+})}
 struct Patch { centre: vec3f, radius2: f32, n: vec3f, pad: f32, energy: vec3f, pad2: f32, air: vec4f }
 @group(0) @binding(6) var<storage, read_write> patches: array<Patch, 64>;
 @group(0) @binding(7) var<storage, read_write> momentsOut: array<Moment>;
@@ -181,8 +180,9 @@ var<workgroup> sectors: array<vec4f, 32>;
       let depth = view.camRight.w / max(1e-7, textureLoad(depthTex, at, 0));
       if (abs(depth - clip.w) < 0.13 + 0.018 * depth) {
         let nr = textureLoad(normalTex, at, 0);
-        rho = textureLoad(albedoTex, at, 0).rgb * (1.0 - nr.w);
-        n = octDecode(nr.xy);
+        let base = textureLoad(albedoTex, at, 0);
+        rho = base.rgb * (1.0 - metalness(base.w));
+        n = surfaceNormal(nr);
       }
     }
     if (dot(n, dp) > 0.0) { n = -n; }
@@ -276,8 +276,9 @@ var<workgroup> tile: array<Patch, 64>;
 class Headlights {
   constructor(View) {
     this.views = [new View('lamp-l'), new View('lamp-r')];
-    this.depth = texture('headlamp-depth', SHADOW_FORMAT, WIDTH, HEIGHT, { layers: 2 });
+    this.depth = texture('headlamp-depth', DEPTH_FORMAT, WIDTH, HEIGHT, { layers: 3 });
     this.depthView = this.depth.createView({ dimension: '2d-array' });
+    this.bodyLayer = this.depth.createView({ dimension: '2d', baseArrayLayer: 2, arrayLayerCount: 1 });
     this.targets = this.views.map((_, i) => this.depth.createView({ dimension: '2d', baseArrayLayer: i, arrayLayerCount: 1 }));
     this.patches = storageBuffer('headlamp-reflectors', 64 * 64);
     this.field = storageBuffer('headlamp-bounce', GRID[0] * GRID[1] * GRID[2] * 32);
@@ -285,17 +286,40 @@ class Headlights {
 
 
   async init() {
-    [this.fit, this.scatter] = await Promise.all(['fit', 'scatter'].map((entry) =>
-      computePassPipeline('headlamp-' + entry, BOUNCE_CS, entry)));
+    const module = shader('body-depth', WGSL_COMMON + WGSL_LIGHT_TYPES + FIELD_VS);
+    const body = renderPipeline({ label: 'body-depth', layout: 'auto',
+      vertex: { module, entryPoint: 'vs_body', buffers: [VERTEX_LAYOUT] },
+      depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'less' } });
+    [this.fit, this.scatter, this.body] = await Promise.all([
+      computePassPipeline('headlamp-fit', BOUNCE_CS, 'fit'),
+      computePassPipeline('headlamp-scatter', BOUNCE_CS, 'scatter'),
+      body,
+    ]);
   }
 
   bind(res) {
+    this.bodyGroup = bindGroup(this.body, 0, [res.lights.ubo], 'body-depth');
     const resources = [res.viewUbo, res.lights.ubo, this.depthView, res.g0, res.g1, res.depth, this.patches, this.field];
-    this.fitGroup = entryBindGroup(this.fit, BOUNCE_CS, 'fit', resources, 'reflectors');
-    this.scatterGroup = entryBindGroup(this.scatter, BOUNCE_CS, 'scatter', resources, 'lamp-bounce');
+    this.fitGroup = entryBindGroup(this.fit, resources, 'reflectors');
+    this.scatterGroup = entryBindGroup(this.scatter, resources, 'lamp-bounce');
   }
 
-  render(enc, lights, drawables) {
+  render(enc, lights, drawables, cars) {
+    // Build once per set of models. Cars share the result in local space, even across races and resizes.
+    if (cars?.slots && this.sources !== cars.slots) {
+      this.sources = cars.slots;
+      const pass = enc.beginRenderPass({ label: 'body-depth', colorAttachments: [],
+        depthStencilAttachment: { view: this.bodyLayer, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } });
+      pass.setPipeline(this.body);
+      pass.setBindGroup(0, this.bodyGroup);
+      for (let i = 0; i < Math.min(FIELD_MODELS, cars.slots.length); i++) {
+        const m = cars.slots[i].lods[1][0];
+        pass.setVertexBuffer(0, m.vb);
+        pass.setIndexBuffer(m.ib, m.indexFormat);
+        pass.drawIndexed(m.indexCount, FIELD_VIEWS, 0, 0, i * FIELD_VIEWS);
+      }
+      pass.end();
+    }
     for (let i = 0; i < lights.projectorCount; i++) {
       const v = this.views[i];
       setProjectorView(v, lights.data, i);

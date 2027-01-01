@@ -7,6 +7,7 @@
 // The multipliers are relative to that real slick (REF_MU), not to the game's tyres (params tire.mu 2.32): grass gives
 // ~0.30 and gravel ~0.37 of the tyre's asphalt mu.
 import { PI, saturate } from '../core/math.js';
+import { REFERENCE_FILM } from '../world/track/drainage.js';
 import { gripOf } from './weather.js';
 import { wetShare } from './compound.js';
 
@@ -58,16 +59,19 @@ const surfaceSink = (sp, v) => sp.sink * Math.exp(-Math.abs(v) / 12);
 //  - its own water, for the rubber (at most 3 % more: the rivals keep the track's one grip) and for the compound: a
 //    slick comes back to life on a dry line;
 //  - wet paint: a kerb keeps about 0.7 of the wet asphalt's grip;
-//  - aquaplaning in standing water, from the speed its tread no longer clears. A tyre without tread floats from 6.35 km/h
-//    times the root of its pressure in kPa (Horne, NASA TN D-2056: ~85 km/h), tread raises that and wear takes it back:
-//    grip goes from 110 to 145 km/h on a slick, from 185 to 220 on an Inter, from 235 to 270 on a Wet, by the depth.
-function wetRoadGrip(water, here, set, i, surface, v) {
+// Tread and wear set the reference onset. Wray & Ehrlich (NASA CR-132346)
+// measured roughly inverse sixth-root sensitivity to film thickness. Bound
+// the correction to 10% either way for our game tyres and partial lift.
+function wetRoadGrip(water, here, set, i, surface, v, film = REFERENCE_FILM) {
   if (surface === 2 || surface === 3) return 1;
   let k = Math.min(1.03, gripOf(here) / gripOf(water));
   if (set) k *= wetShare(set.compound, here) / wetShare(set.compound, water);
   if (surface === 1) k *= 1 - 0.28 * saturate(here / 0.3);
   const depth = saturate((here - 0.5) / 0.5), tread = set ? set.compound.squirm * (1 - set.wear[i]) : 0.5;
-  return k * (1 - 0.35 * depth * saturate((v - 40 - 70 * tread + 10 * depth) / 40));
+  if (depth === 0 || v <= 27) return k;
+  const factor = Math.max(0.9, Math.min(1.1, (REFERENCE_FILM / film) ** (1 / 6)));
+  const onset = (40 + 70 * tread - 10 * depth) * factor;
+  return k * (1 - 0.35 * depth * saturate((v - onset) / 40));
 }
 
 // wet: the grip now as a share of the dry tyre's (mu is that share of t.mu; Race moves both with the weather).

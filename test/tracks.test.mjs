@@ -2,6 +2,7 @@
 // over a stand-in DOM, and the two short films (the car leaving the garage, the race coming into the picture).
 import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { resolveObjectURL } from 'node:buffer';
 import { El, fire, storage } from './dom.mjs';
 import { createUI } from '../src/ui/ui.js';
 import { Relief, heightScale } from '../src/ui/relief.js';
@@ -11,10 +12,11 @@ import { CIRCUITS } from '../src/world/circuits/index.js';
 import { circuitShape } from '../src/world/circuits/shape.js';
 import { prepareCircuit, releaseCircuit } from '../src/world/track/surveyedroad.js';
 import { dropTrack, getTrack } from '../src/world/track/track.js';
+import { Studio } from '../src/game/studio.js';
 import { DriveOut } from '../src/game/driveout.js';
 import { OpeningShot } from '../src/game/openingshot.js';
 import { HANDOVER, lookAt, placeOf, viewFrom, widen } from '../src/game/shot.js';
-import { DOOR } from '../src/render/studioroom.js';
+import { DOOR, GATE } from '../src/render/studioroom.js';
 import { carParams } from '../src/sim/race.js';
 import { DEG, m4, quat } from '../src/core/math.js';
 
@@ -33,14 +35,32 @@ test('a shape is a closed line of the circuit’s length, over its heights', () 
   }
 });
 
-test('a circuit let go of can be built again, the same', async () => {
+test('the circuit worker rebuilds the same mesh and tyre index after release', async t => {
   const def = CIRCUITS.find((c) => c.id === 'spa'), plain = def.env.heightfield;
   await prepareCircuit(def);
   const first = getTrack('spa'), at = [first.px[500], first.py[500], first.length];
   dropTrack('spa'); releaseCircuit(def);
   assert.equal(def.course, undefined); assert.equal(def.env.heightfield.dataBytes, undefined); assert.equal(def.env.heightfield.asset, plain.asset);
-  await prepareCircuit(def);
+  const previous = globalThis.Worker;
+  t.after(() => { if (previous === undefined) delete globalThis.Worker; else globalThis.Worker = previous; });
+  let started = 0, finished = 0, returned = 0;
+  globalThis.Worker = class {
+    constructor(url) { this.source = resolveObjectURL(url).text(); started++; }
+    async postMessage(data) {
+      const scope = { postMessage: (result, transfer) => { if (result.surface) returned++; this.onmessage({ data: structuredClone(result, { transfer }) }); } };
+      try {
+        new Function('self', await this.source)(scope);
+        await scope.onmessage({ data: structuredClone(data) });
+      } catch (error) { this.onerror({ error, preventDefault() {} }); }
+    }
+    terminate() { finished++; }
+  };
+  await Promise.all([prepareCircuit(def), prepareCircuit(def)]);
+  assert.deepEqual([started, finished, returned], [1, 1, 1]);
   const again = getTrack('spa');
+  for (const k of ['xyz', 'faces', 'offsets', 'stations', 'page', 'start', 'list', 'material']) {
+    assert.deepEqual(again.surveyRoad[k], first.surveyRoad[k], k);
+  }
   assert.notEqual(again, first); assert.deepEqual([again.px[500], again.py[500], again.length], at);
 });
 
@@ -159,6 +179,37 @@ test('the way out: panels, engine, shutter, car, in that order, and it ends in t
     assert.ok(seen.light < seen.engine && seen.engine < seen.shutter && seen.all < seen.shutter && seen.shutter < seen.moves);
   }
 });
+test('the garage launch transfers load and exits at the same distance and speed on slow and fast displays', () => {
+  for (const car of MENU_CARS) {
+    const p = carParams(car);
+    let speed;
+    for (const hz of [10, 24, 60, 165]) {
+      const f = new DriveOut(p, p.wheelRadiusR);
+      let checked = false;
+      for (let i = 0; !f.done && i < 5 * hz; i++) {
+        f.update(1 / hz);
+        if (checked || f.pull < 0.9) continue;
+        checked = true;
+        const front = f.front, rear = f.rear;
+        assert.ok(rear.drop > 0 && front.drop < 0);
+        assert.ok(Math.abs(front.comp * p.springF + rear.comp * p.springR) < 1, 'steady load leaves the front for the rear');
+        const wheels = Array.from({ length: 4 }, () => ({ pos: new Float32Array(3) }));
+        const rs = { wheels, pos: new Float32Array(3), quat: new Float32Array(4) };
+        Studio.prototype._stand.call({ car: { dims: p }, rs }, -f.travel, f);
+        assert.ok(rs.quat[0] > 0);
+        wheels.forEach((w, k) => {
+          assert.ok(Math.abs(w.spin * (k < 2 ? p.wheelRadius : p.wheelRadiusR) - f.travel) < 1e-8);
+          assert.equal(w.press, (k < 2 ? front : rear).press);
+        });
+      }
+      assert.ok(f.done && checked);
+      speed ??= f.speed;
+      assert.ok(Math.abs(f.travel + GATE.shutter - 1.4) < 1e-6);
+      assert.ok(Math.abs(speed - f.speed) < 1e-6);
+    }
+  }
+});
+
 test('it goes along with the loading: a panel for each part of the work, the shutter on the last of it, and a pause is no jump', () => {
   const f = new DriveOut(carParams(MENU_CARS[0]), 0.34), lit = () => f.levels.slice(0, DOOR).filter((v) => v > 0.3).length, run = (s, loaded) => { for (let i = 0; i < s * 60; i++) f.update(1 / 60, loaded); };
   run(4, 0.3); assert.equal(lit(), 3); assert.equal(f.gate, 0); assert.equal(f.travel, 0);
@@ -171,6 +222,22 @@ test('it goes along with the loading: a panel for each part of the work, the shu
   const at = f.clock; while (!f.done && f.clock < at + 5) f.update(1 / 60, 1);
   assert.equal(f.flash, 1); assert.ok(f.clock - at < 1);
 });
+test('a late loading stall can stop and restart the launch without an engine or speed spike', () => {
+  const p = carParams(MENU_CARS[0]), f = new DriveOut(p, p.wheelRadiusR);
+  let stopped = false;
+  for (let i = 0; i < 960 && !f.done; i++) {
+    const t = i / 60, before = f.speed, rpm = f.rpm;
+    const loaded = t < 9 * 0.85 ? t / 9 : Math.min(1, Math.max(0.85, (t - 5) / 9));
+    f.update(1 / 60, loaded);
+    if (!f.pull) continue;
+    if (before > 0 && f.speed < 0.1 && f.travel > 1) stopped = true;
+    assert.ok(Math.abs(f.speed - before) * 60 < 12.5);
+    assert.ok(Math.abs(f.rpm - rpm) < 0.05 * (p.redline - p.idleRpm));
+    if (loaded < 1) assert.ok(!f.done && f.flash < 1);
+  }
+  assert.ok(f.done && stopped);
+});
+
 test('a quick circuit takes no longer than the way out itself, and with a slower one the last of the loading falls into it', () => {
   // (the title's picture first, as in the game)
   const from = { place: lookAt([4, 1.4, -6], [0, 0.5, 0], 30 * DEG), levels: new Float32Array(DOOR + 1).fill(1) };
@@ -181,7 +248,7 @@ test('a quick circuit takes no longer than the way out itself, and with a slower
 });
 
 test('the film goes on from the picture on show, in one take: no step of the camera is a jump', () => {
-  for (const turn of [0.6, 2.5, -2.9, 14]) {                    // (wherever the title's camera has drifted to)
+  for (const turn of [0.6, 2.5, -2.9, -144 * DEG, -142 * DEG, -141 * DEG, 14]) {                    // (wherever the title's camera has drifted to)
     const eye = [Math.sin(turn) * 7, 1.4, -Math.cos(turn) * 7], place = { ...lookAt(eye, [0, 0.5, 0], 30 * DEG), yaw: 0.2 }, seen = viewFrom(place);
     assert.ok(Math.hypot(...seen.eye.map((v, k) => v - eye[k])) < 1e-9);
     assert.ok(Math.abs(placeOf(seen.eye, seen.f, seen.fov).yaw - 0.2) < 1e-9);
@@ -242,6 +309,25 @@ test('the opening shot glides from there to the driving view', () => {
   assert.ok(t < 0.8, 'cut short when the driver takes over');
 });
 
+test('skipping the camera move keeps its velocity and acceleration, then settles', () => {
+  const car = { pos: [0,0,0], quat: [0,0,0,1] }, view = m4.create();
+  const f = HANDOVER.fov + 1, dt = 1 / 120;
+  for (let start = 0; start <= 240; start += 3) {
+    const shot = new OpeningShot();
+    const advance = t => { shot.update(t, view, f, car); return shot.fovY - HANDOVER.fov; };
+    let prev = advance(Math.max(0, start - 1) * dt), pos = advance(start ? dt : 0);
+    shot.hurry();
+    for (let i = 0; i < 73; i++) {
+      const next = advance(dt);
+      assert.ok(next >= pos - 1e-10 && next <= 1 + 1e-10);
+      assert.ok(Math.abs(next - 2 * pos + prev) < 17 * dt * dt);
+      prev = pos; pos = next;
+      shot.hurry();
+    }
+    assert.ok(shot.done && Math.abs(pos - 1) < 1e-10);
+  }
+});
+
 test('cut short, the film ends in the same light', () => {
   const f = new DriveOut(carParams(MENU_CARS[0]), 0.34);
   for (let i = 0; i < 60; i++) f.update(1 / 60);
@@ -250,9 +336,32 @@ test('cut short, the film ends in the same light', () => {
   assert.ok(t < 0.3); assert.equal(f.flash, 1);
 });
 
+test('only the current scene can uncover the picture after drawing', t => {
+  const { ui, at } = start(), covered = () => !!at('cover').dataset.kind;
+  ui.cover('dark');
+  const stale = ui.reveal;
+  stale();
+  assert.ok(covered());
+  ui.cover('dark');
+  const current = ui.reveal;
+  current(); stale();
+  assert.ok(covered(), 'a late completion still belongs to the previous scene');
+  current();
+  assert.ok(!covered());
+
+  t.mock.method(globalThis, 'matchMedia', () => ({ matches: true }));
+  ui.cover('dark'); ui.reveal();
+  assert.ok(!covered(), 'one completed picture when motion is reduced');
+  ui.cover('dark'); ui.setLoading(0.3, 'Laying the circuit');
+  assert.ok(!covered());
+  ui.cover('dark'); ui.showError('Load failed', 'Try again');
+  assert.ok(!covered());
+});
+
 test('while the car leaves, the loading goes on in that picture, and a key ends it once there is a race to go to', () => {
   const { ui, at, calls } = start();
   const bare = () => at('inName').parentNode.parentNode.classList.contains('bare'), race = { circuit: 'Spa', length: 7004, laps: 3, cars: 20, grid: 4, weather: 'clear', timeOfDay: 'dusk' };
+  ui.cover('dark');                    // Start immediately after returning from a race
   ui.showFilm(circuitShape('spa'), race);
   assert.equal(at('fmName').textContent, 'Spa'); assert.match(at('fmFacts').textContent, /Laps.*21\.0 km.*20 cars.*P4/, 'the race’s card is read meanwhile');
   assert.equal(ui.screen, 'film'); assert.equal(at('cover').dataset.kind, undefined, 'the title’s picture goes on'); assert.equal(at('fmSkip').hidden, true);

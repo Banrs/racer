@@ -123,3 +123,17 @@ test('lemans: a jump start just before the lights go out ends the session with n
   assert.deepEqual(phases, ['finished']);
   assert.ok(!green);
 });
+
+test('a full formation lap rolls to a stop in the original box', () => {
+  const race = field('f1', { carCount: 1, start: 'formation' }), c = race.cars[0];
+  const grid = c.pos.slice();
+  let frames = 0;
+  while (race.phase === 'formation' && frames++ < 60 * 360) {
+    const v = c.speed;
+    run(race, 1 / 60);
+    assert.ok(Math.abs(v - c.speed) < 0.1, 'no sudden stop or lurch');
+  }
+  assert.equal(race.phase, 'grid');
+  assert.equal(c.speed, 0);
+  assert.deepEqual(c.pos, grid);
+});

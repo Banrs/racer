@@ -1,29 +1,21 @@
-// Falling rain at the rain's own drop density, as a broadcast camera sees it: a drop crosses the picture during the
-// shutter (1/50 s), so its light is spread along a streak of a decimetre or more and covers each pixel for a hundredth
-// of the time or less. One streak is all but invisible against the sky, faint, long and thin against the dark, and
-// bright only beside a lamp; what heavy rain does to the picture is its veil (main.js applySky), the splashes on the
-// road (roadmesh.js) and the spray (particles.js).
-// The drops are not simulated but generated afresh every frame where the camera looks, from a field that is fixed to
-// the falling rain:
-//  - the drops are sorted by size into six classes, each falling at its own terminal velocity (Gunn & Kinzer) and
-//    drifting with the wind, and each class's drops are fixed points in a frame that moves so;
-//  - that frame is cut into 2 m cells, and a cell holds as many drops as the Marshall-Palmer spectrum puts in 8 m^3
-//    of the class, each where a hash of the cell and its index puts it. So a drop is the same drop from frame to
-//    frame, falls smoothly, and exists wherever the camera turns, with nothing to spawn, wrap or pop;
-//  - a class is drawn as far off as its largest drop still covers a visible share of a pixel (reach). That depends on
-//    how fast the drops cross the view: at speed only the nearest and those about the vanishing point are left;
-//  - a drop under a roof, under the ground or in the rain shadow a car has swept clear behind it is not drawn, and
-//    one in a car's wake is carried by the air as far as its inertia lets it.
-// A small simulated set of drops (sim) lands on the road and the cars and splashes there.
+// Model shutter streaks separately from the atmospheric veil, road impacts and tyre spray.
+// Each of six diameter classes moves with wind and Gunn–Kinzer terminal velocity.
+// In that moving frame, hash 2 m cells and drop IDs at Marshall–Palmer density.
+// This preserves trajectories across camera turns without spawning or wrapping.
+// Bound reach by pixel coverage over the 1/50 s exposure. Cull ground, roofs and rain
+// shadows behind cars. Wakes deflect the remaining drops according to their inertia.
+// A smaller persistent simulation supplies splashes on cars and asphalt.
+import { bindings, tex2d, depth2d, texCube, uniform, read, readWrite, lightSlots } from './bindings.js';
+import { WGSL_FARTHEST } from './fardepth.js';
 import { gpu, shader, renderPipeline, uniformBuffer, storageBuffer, buffer, entryBindGroup, sampler, computePassPipeline } from '../gpu/device.js';
-import { V, WGSL_VIEW, WGSL_COMMON, transparentTargets, DEPTH_READ, RAIN_HIT_BYTES, WGSL_RAIN_HITS, RAIN_TOP, RAIN_RANGE } from './common.js';
-import { mpSlope, vTerminal, pupilOf } from './rainPhysics.js';
+import { V, transparentTargets, DEPTH_READ, RAIN_HIT_BYTES, WGSL_RAIN_HITS, RAIN_TOP, RAIN_RANGE, WGSL_SHARED } from './common.js';
+import { WGSL_DROP, mpSlope, vTerminal, pupilOf } from './rainPhysics.js';
 import { WGSL_PROJECTOR } from './headlights.js';
 import { WGSL_SHADOW_U, WGSL_SHADOW_TAP } from './shadows.js';
 import { WGSL_CLOUD_U, WGSL_CLOUD_SHADOW } from './clouds.js';
 import { WGSL_LIGHTS_CORE } from './lights.js';
 import { WGSL_AIR, WGSL_CABIN } from './airflow.js';
-import { WGSL_DROP, WGSL_SPLASH, NQ } from './particles.js';
+import { WGSL_SPLASH, NQ } from './particles.js';
 
 // the simulated drops whose landings splash (particles.js splash), in a box of this half size ahead of the camera
 const SPLASH_DROPS = 16384, R_SPLASH = 8, SHIFT_SPLASH = 0.6;
@@ -33,7 +25,7 @@ const ONBOARD_FOCUS = 40;
 const CELL = 2, PERIOD = 1024, D_MAX = 40, MAX_CELLS = 131072;
 const BINS = [0.5, 0.7, 1.0, 1.4, 2.0, 3.0, 6.0];
 const NCLS = BINS.length - 1;
-// Streaks drawn at most per tier (48 bytes each)
+// Streaks drawn at most per tier (32 bytes each)
 const TIER_DROPS = { low: 100000, medium: 250000, high: 500000, ultra: 1000000 };
 // The camera's exposure (s), and the window over it (a Gaussian of this standard deviation, in shares of the streak:
 // the streak fades in and out) with the share of it drawn either side of the middle
@@ -94,16 +86,13 @@ fn underRoof(p: vec3f) -> bool {
 
 // ---- the splash source: a few simulated drops that land ----------------------------------------------------------
 const SIM = /* wgsl */`
-${WGSL_VIEW}
-${WGSL_COMMON}
+${WGSL_SHARED}
 ${WGSL_RAIN_U}
-@group(0) @binding(0) var<uniform> view: View;
-@group(0) @binding(1) var<uniform> ru: RainU;
-@group(0) @binding(2) var<storage, read_write> drops: array<Drop>;
-@group(0) @binding(3) var<uniform> airU: AirU;
-@group(0) @binding(4) var groundTex: texture_2d<f32>;
-@group(0) @binding(5) var rainOcc: texture_depth_2d;
-@group(0) @binding(6) var<storage, read_write> hits: array<atomic<u32>>;
+${bindings({
+  view: uniform('View'), ru: uniform('RainU'), drops: readWrite('array<Drop>'),
+  airU: uniform('AirU'), groundTex: tex2d, rainOcc: depth2d,
+  hits: readWrite('array<atomic<u32>>'),
+})}
 ${WGSL_RAIN_HITS}
 @group(0) @binding(9) var<storage, read_write> queue: array<P>;
 @group(0) @binding(10) var<storage, read_write> ctl: array<atomic<u32>, 8>;
@@ -143,8 +132,7 @@ fn boxAt() -> vec3f {
     born = true;
   } else {
     let ua = airAt(p);
-    v = dragStep(v, ua, dragTau(d, RHO_W, length(v - ua), dropShape(d)), dt, GRAV);
-    p += v * dt;
+    v = dragStep(&p, v, ua, d, RHO_W, dropShape(d), dt);
   }
   var rel = p - C;
   var wrapped = false;
@@ -217,9 +205,8 @@ struct FieldU {
   dmin: array<vec4i, ${NCLS}>,  // the first candidate cell, relative to the camera's
 }
 struct Streak {
-  centre: vec4f,  // relative to the eye, w its coverage before the shutter spreads it
-  path: vec4f,    // motion during the shutter, w sigma of its width (m)
-  col: vec3f, window: u32, // the lamps' and the sun's light in it, clipped time interval
+  centre: vec3f, window: u32,  // eye-relative position and clipped exposure interval
+  path: vec2u, light: vec2u,   // motion + sigma, pre-exposed light + coverage (half pairs)
 }`;
 
 const WGSL_RAIN_LIGHT = /* wgsl */`
@@ -238,18 +225,13 @@ fn rainLight(p: vec3f, toCam: vec3f) -> vec3f {
     sum += view.sunColor.rgb * (vis * 0.45 * dropPhase(dot(-view.sunDir.xyz, toCam)));
   }
   let cb = lampCell(p);
-  var slots = cb.y;
-  while (slots != 0u) {
-    let k = countTrailingZeros(slots);
-    slots &= slots - 1u;
-    let id = cellLamp(cb.x, k);
+  for (var slots = cb.y; slots != 0u; slots &= slots - 1u) {
+    let id = firstLamp(cb.x, slots);
     let lv = staticLampLevel(id);
     sum += lampOnDrop(staticLights[id], p, toCam) * lv;
   }
-  var candidates = dynamicMask(p);
-  while (candidates != 0u) {
+  for (var candidates = dynamicMask(p); candidates != 0u; candidates &= candidates - 1u) {
     let i = i32(countTrailingZeros(candidates));
-    candidates &= candidates - 1u;
     let l = lightU.dyn[i];
     let delta = l.pos.xyz - p;
     let e = movingIrradiance(i, l, delta, dot(delta, delta), 0.3);
@@ -266,36 +248,20 @@ fn rainLight(p: vec3f, toCam: vec3f) -> vec3f {
 }`;
 
 const FIELD = /* wgsl */`
-${WGSL_VIEW}
-${WGSL_COMMON}
+${WGSL_SHARED}
 ${WGSL_FIELD_U}
 ${WGSL_RAIN_U}
-@group(0) @binding(0) var<uniform> view: View;
-@group(0) @binding(1) var<uniform> fu: FieldU;
-@group(0) @binding(2) var<storage, read_write> drops: array<Streak>;
-@group(0) @binding(3) var<storage, read_write> fdraw: array<atomic<u32>, 8>;
-@group(0) @binding(4) var<storage, read_write> cellRec: array<vec4i>;
-@group(0) @binding(5) var<storage, read_write> cellN: array<u32>;
-@group(0) @binding(6) var<storage, read_write> cellPre: array<u32>;
-@group(0) @binding(7) var<storage, read_write> fdisp: array<u32, 4>;
-@group(0) @binding(8) var<uniform> airU: AirU;
-@group(0) @binding(9) var groundTex: texture_2d<f32>;
-@group(0) @binding(10) var rainOcc: texture_depth_2d;
-@group(0) @binding(11) var<uniform> lightU: LightU;
-@group(0) @binding(12) var<storage, read> staticLights: array<Light>;
-@group(0) @binding(13) var<storage, read> lightCells: array<vec4u>;
-@group(0) @binding(14) var beamDepth: texture_depth_2d_array;
-@group(0) @binding(15) var shadowCmp: sampler_comparison;
 ${WGSL_SHADOW_U}
 ${WGSL_CLOUD_U}
-@group(0) @binding(16) var<uniform> shadowU: ShadowU;
-@group(0) @binding(17) var shadowTex: texture_depth_2d_array;
-@group(0) @binding(18) var<uniform> cu: CloudU;
-@group(0) @binding(19) var cloudShadowTex: texture_2d<f32>;
-@group(0) @binding(20) var lin: sampler;
-@group(0) @binding(21) var<uniform> ru: RainU;
-@group(0) @binding(22) var farDepth: texture_2d<f32>;
-@group(0) @binding(23) var skyCube: texture_cube<f32>;
+${bindings({
+  view: uniform('View'), fu: uniform('FieldU'), drops: readWrite('array<Streak>'),
+  fdraw: readWrite('array<atomic<u32>, 8>'), cellRec: readWrite('array<vec4i>'),
+  cellN: readWrite('array<u32>'), cellPre: readWrite('array<u32>'),
+  fdisp: readWrite('array<u32, 4>'), airU: uniform('AirU'), groundTex: tex2d, rainOcc: depth2d,
+  ...lightSlots, beamDepth: 'texture_depth_2d_array', shadowCmp: 'sampler_comparison',
+  shadowU: uniform('ShadowU'), shadowTex: 'texture_depth_2d_array', cu: uniform('CloudU'),
+  cloudShadowTex: tex2d, lin: 'sampler', ru: uniform('RainU'), farDepth: tex2d, skyCube: texCube,
+})}
 ${WGSL_CABIN('ru')}
 const WIN = ${TAU.toFixed(3)};
 const SKYR = ${2 * MAX_CELLS + 2}u;
@@ -345,10 +311,8 @@ fn inView(p: vec3f, r: f32) -> bool {
 // crosses its hull or canopy. Behind a car at speed that is a wedge of clear air, sloping from its roof to the road over
 // its speed over the drops' fall (14 m behind a car a metre tall at 250 km/h), which the rain has yet to refill.
 fn inCarShadow(p: vec3f, v: vec3f, mask: u32) -> bool {
-  var candidates = mask;
-  while (candidates != 0u) {
+  for (var candidates = mask; candidates != 0u; candidates &= candidates - 1u) {
     let k = countTrailingZeros(candidates);
-    candidates &= candidates - 1u;
     let c = airU.cars[k];
     let d = p - c.p.xyz;
     let d2 = dot(d, d);
@@ -427,11 +391,8 @@ fn carCandidates(p: vec3f) -> vec2u {
   return vec2u(wakes, shadows);
 }
 
-// The cells in view, and how many of each one's drops may be drawn
-// A 2 m cell plus the maximum curl stays within one ground texel of
-// its centre in both axes. All bilinear taps of all drops in the cell
-// therefore lie in this 4x4 footprint. Only mixed cells need a per-drop
-// lookup. At the rolling map edge, keep groundAt's outside behaviour.
+// A 2 m cell including curl spans at most one texel either side of centre. Its bilinear footprint fits 4×4.
+// Only mixed cells and rolling-map edges need groundAt per drop.
 fn groundBand(p: vec3f) -> i32 {
   let uv = p.xz / GH - 0.5;
   let base = vec2i(floor(uv)) - 1;
@@ -579,6 +540,7 @@ fn makeDrop(t: u32, total: u32, out: ptr<function, Streak>) -> bool {
 // Clip the complete swept quad, including its Gaussian support, before
 // evaluating lights. Reversed Z: only the farthest occluder is safe. Depth
 // is shared with the vegetation pass. The raster depth test stays exact.
+${WGSL_FARTHEST}
 fn sweptHidden(rel: vec3f, D: vec3f, sg: f32) -> bool {
   if (fu.occlusion == 0u) { return false; }
   let z = dot(rel, view.camFwd.xyz);
@@ -597,14 +559,7 @@ fn sweptHidden(rel: vec3f, D: vec3f, sg: f32) -> bool {
   let uv = 0.5 + ndc * vec2f(0.5, -0.5);
   let a = saturate(uv - 0.5 * ext);
   let b = saturate(uv + 0.5 * ext);
-  let span = vec2f(textureDimensions(farDepth)) * (b - a);
-  let level = i32(ceil(log2(max(1.0, max(span.x, span.y)))));
-  let size = vec2i(textureDimensions(farDepth, level));
-  let lo = min(vec2i(a * vec2f(size)), size - 1);
-  let hi = min(vec2i(b * vec2f(size)), size - 1);
-  let d = min(min(textureLoad(farDepth, lo, level).x, textureLoad(farDepth, hi, level).x),
-              min(textureLoad(farDepth, vec2i(lo.x, hi.y), level).x, textureLoad(farDepth, vec2i(hi.x, lo.y), level).x));
-  return d * front > view.camRight.w * 1.0001;
+  return farthest(farDepth, a, b) * front > view.camRight.w * 1.0001;
 }
 
 // The streak of a drop of radius r (m) at rel from the eye, moving at v: false where it cannot be seen
@@ -640,7 +595,9 @@ fn prepareStreak(pc: vec3f, rel: vec3f, v: vec3f, shadowMask: u32, dist: f32, r:
   // (a drop right in front of a lamp is rolled off, as film does, before its light is spread along the streak)
   let direct = rainLight(pc, toCam);
   let col = direct / (1.0 + 0.129 * view.sunColor.w * max(direct.r, max(direct.g, direct.b)));
-  *out = Streak(vec4f(rel, 0.5 * r * r * weight / (sg * sg)), vec4f(D, sg), col, pack2x16unorm(keep));
+  let light = hdr3(col * view.preExp.x);
+  *out = Streak(rel, pack2x16unorm(keep), vec2u(pack2x16float(D.xy), pack2x16float(vec2f(D.z, sg))),
+    vec2u(pack2x16float(light.rg), pack2x16float(vec2f(light.b, 0.5 * r * r * weight / (sg * sg)))));
   return true;
 }
 
@@ -666,39 +623,34 @@ var<workgroup> wgBase: u32;
 
 @compute @workgroup_size(1) fn clampDraw() { atomicMin(&fdraw[1], fu.capacity); }`;
 
-// ---- drawing ---------------------------------------------------------------------------------------------------
-// The rain is drawn over the upscaled image (drawPost, at the display's resolution, after FSR and motion blur), as a
-// camera's own exposure records it: a temporal upscaler fed the streaks would average them over its history, which
-// leaves of rain's fine grain only its mean, and to keep them it would have to stop accumulating the scene behind
-// every streak, and real rain covers every pixel.
+// Draw resolved streaks at display resolution after FSR and motion blur. Temporal filtering would erase shutter
+// grain or invalidate history across the whole screen.
 const DRAW = /* wgsl */`
-${WGSL_VIEW}
-${WGSL_COMMON}
+${WGSL_SHARED}
 ${WGSL_FIELD_U}
-@group(0) @binding(0) var<uniform> view: View;
-@group(0) @binding(1) var<storage, read> drops: array<Streak>;
-@group(0) @binding(2) var skyCube: texture_cube<f32>;
-@group(0) @binding(3) var lin: sampler;
-@group(0) @binding(4) var cockpitGlass: texture_2d<f32>;
-@group(0) @binding(5) var sceneDepth: texture_depth_2d;
-@group(0) @binding(6) var<storage, read> cellPre: array<u32>;
+${bindings({
+  view: uniform('View'), drops: read('array<Streak>'), skyCube: texCube, lin: 'sampler',
+  cockpitGlass: tex2d, sceneDepth: depth2d, cellPre: read('array<u32>'),
+})}
 const WIN = ${TAU.toFixed(3)};
 const EXT = ${EXT.toFixed(3)};   // the window drawn, either side of the streak's middle (shares of the streak)
 const SKYR = ${2 * MAX_CELLS + 2}u;
 
 struct VOut {
   @builtin(position) pos: vec4f,
-  @location(0) @interpolate(flat) id: u32,
+  @location(0) @interpolate(flat) span: vec3f,
   @location(1) line: vec2f,
   @location(2) @interpolate(flat) coeff: vec4f,
-  @location(3) sky: vec3f,
+  @location(3) light: vec3f,
 }
 fn envL(dir: vec3f) -> vec3f { return textureSampleLevel(skyCube, lin, dir, 2.0).rgb; }
 // Use the camera frame throughout. At kilometre world coordinates a float ULP can exceed a drop radius.
 @vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
   let dr = drops[ii];
   let c = vec2f(select(-1.0, 1.0, (vi & 1u) != 0u), select(-1.0, 1.0, vi >= 2u));
-  let rel = dr.centre.xyz; let D = dr.path.xyz; let sg = dr.path.w;
+  let path = vec4f(unpack2x16float(dr.path.x), unpack2x16float(dr.path.y));
+  let lit = vec4f(unpack2x16float(dr.light.x), unpack2x16float(dr.light.y));
+  let rel = dr.centre; let D = path.xyz; let sg = max(path.w, 1e-6);
   let keep = unpack2x16unorm(dr.window);
   let len = max(length(D), 1e-5);
   let axis = D / len;
@@ -716,7 +668,9 @@ fn envL(dir: vec3f) -> vec3f { return textureSampleLevel(skyCube, lin, dir, 2.0)
   // directions. The zenith sample is common to every vertex and streak.
   let up = vec3f(bitcast<f32>(cellPre[SKYR]), bitcast<f32>(cellPre[SKYR + 1u]), bitcast<f32>(cellPre[SKYR + 2u]));
   let sky = 0.85 * (up + 0.4 * envL(v));
-  return VOut(vec4f(xy, view.camRight.w, z), ii, vec2f(u, c.x * 3.0), coeff, sky);
+  // The fragment stage needs no storage buffer reads per covered pixel.
+  let span = vec3f((keep - 0.5) * (2.0 * EXT), lit.w);
+  return VOut(vec4f(xy, view.camRight.w, z), span, vec2f(u, c.x * 3.0), coeff, sky * view.preExp.x + lit.rgb);
 }
 
 // The streak's colour and coverage at this pixel (premultiplied), the scene's pixel at render resolution being sp
@@ -728,10 +682,8 @@ fn shade(in: VOut, sp: vec2f) -> vec4f {
     let fragZ = 1.0 / in.pos.w;
     if (gm.a > 0.5 && fragZ < gm.b + 0.05) { return vec4f(0.0); }
   }
-  // The ray passes through C + u D + y sigma S, where S is the unit side
-  // perpendicular to both C and D. Expand streakIntegral's perpendicular
-  // distances via cross products, cancelling the common |C|². This is the
-  // same Gaussian shutter integral, including perspective at both tips.
+  // Ray through C + u D + y σ S with S the unit cross axis. Cancel |C|² in streakIntegral's cross products to
+  // preserve the Gaussian shutter and perspective at both tips.
   let u = in.line.x;
   let b = in.line.y * in.line.y;
   let f = in.coeff;
@@ -741,14 +693,13 @@ fn shade(in: VOut, sp: vec2f) -> vec4f {
   let mu = (u * f.x - b * f.y) * inv;
   let falloff = ((b + invW2 * u * u) * f.x + invW2 * b) * inv;
   var J = sqrt(invW2 * q * inv) * exp(-0.5 * falloff);
-  let keep = (unpack2x16unorm(drops[in.id].window) - 0.5) * (2.0 * EXT);
+  let keep = in.span.xy;
   J *= smoothstep(keep.x - 0.03, keep.x + 0.06, mu) * (1.0 - smoothstep(keep.y - 0.06, keep.y + 0.03, mu));
-  let a = 1.0 - exp(-drops[in.id].centre.w * J);
+  let a = 1.0 - exp(-in.span.z * J);
   if (a < 2e-5) { return vec4f(0.0); }
   // A drop is a wide-angle lens: it shows the scene over most of the sphere behind and around it, the bright sky
   // above it included (Garg & Nayar 2004), so it reads lighter than the trees behind it and darker than the sky.
-  let L = in.sky + drops[in.id].col;
-  return vec4f(hdr3(L * (a * view.preExp.x)), a);
+  return vec4f(hdr3(in.light * a), a);
 }
 
 // Over the upscaled image: hidden where the scene (at render resolution) lies in front of the streak
@@ -806,9 +757,6 @@ class Rain {
     this.fdraw = buffer('rain-field-draw', 32, GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC);
     gpu.device.queue.writeBuffer(this.fdraw, 0, new Uint32Array([4, 0, 0, 0, 0, 0, 0, 0]));
     this.fdisp = buffer('rain-field-dispatch', 16, GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST);
-    this.cellRec = buffer('rain-field-cells', MAX_CELLS * 16, GPUBufferUsage.STORAGE);
-    this.cellN = buffer('rain-field-cell-n', MAX_CELLS * 4, GPUBufferUsage.STORAGE);
-    this.cellPre = buffer('rain-field-cell-first', MAX_CELLS * 8 + 112, GPUBufferUsage.STORAGE);
   }
 
   _focus(r) {
@@ -820,7 +768,7 @@ class Rain {
   }
 
   bindSim(r, fx) {
-    this.simGroup = entryBindGroup(this.simPipe, SIM, 'sim', [
+    this.simGroup = entryBindGroup(this.simPipe, [
       r.main.ubo, this.ubo, { buffer: this.drops }, fx.air.ubo, fx.air.groundView,
       r.textures.rainOccView, { buffer: this.impacts }, null, null, { buffer: fx.queue }, { buffer: fx.ctl },
     ], 'rain-sim');
@@ -828,7 +776,9 @@ class Rain {
 
   // The classes' terminal velocities at this rain (the number-weighted mean diameter of each class's drops)
   _classes() {
-    const L = mpSlope(this.rate), vt = this._vt;
+    if (this._rate === this.rate) return this._slope;
+    this._rate = this.rate;
+    const L = this._slope = mpSlope(this.rate), vt = this._vt;
     for (let c = 0; c < NCLS; c++) {
       const d0 = BINS[c], dd = BINS[c + 1] - d0, e = Math.exp(-L * dd);
       vt[c] = vTerminal(d0 + 1 / L - dd * e / (1 - e));
@@ -864,7 +814,7 @@ class Rain {
     if (r.main.data?.[V.misc2 + 2] > 0.5) this.reset = true;   // (a camera cut: seed the splash box around the new view at once)
     // each class's frame moves with the wind and falls at the class's speed
     this.time += dt;
-    this._classes();
+    const L = this._classes();
     const o = this._off, w = fx.wind, P = PERIOD * CELL;
     for (let c = 0; c < NCLS; c++) {
       o[c * 3] = (o[c * 3] + w[0] * dt) % P;
@@ -873,7 +823,7 @@ class Rain {
     }
     if (!this.simGroup) return;
     const u = this.u, n = Math.ceil(SPLASH_DROPS * this.amount);
-    u[0] = mpSlope(this.rate); u[1] = fx.film; u[2] = this.reset ? 1 : 0;
+    u[0] = L; u[1] = fx.film; u[2] = this.reset ? 1 : 0;
     u[32] = dt; u[33] = ++this.frame; u[34] = n;
     this._upload(r, fx);
     if (n <= 0) return;
@@ -883,30 +833,41 @@ class Rain {
     this.simulated = true;
   }
 
+  releaseField() {
+    for (const b of [this.cellRec, this.cellN, this.cellPre, this.fieldDrops]) b?.destroy();
+    this.cellRec = this.cellN = this.cellPre = this.fieldDrops = this._fg = this._fgKey = this.gPost = this.gNative = null;
+    this._fieldCap = this.drawn = this.dryFrames = 0;
+  }
+
   _fieldBuffers(r, fx) {
     const cap = this._cap, Li = r.lights, air = fx.air;
     if (this._fieldCap !== cap) {
       this.fieldDrops?.destroy();
-      this.fieldDrops = buffer('rain-field-drops', cap * 48, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);   // (copy source: developer read-backs)
+      this.cellRec ??= buffer('rain-field-cells', MAX_CELLS * 16, GPUBufferUsage.STORAGE);
+      this.cellN ??= buffer('rain-field-cell-n', MAX_CELLS * 4, GPUBufferUsage.STORAGE);
+      this.cellPre ??= buffer('rain-field-cell-first', MAX_CELLS * 8 + 112, GPUBufferUsage.STORAGE);
+      this.fieldDrops = buffer('rain-field-drops', cap * 32, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);   // (copy source: developer read-backs)
       this._fieldCap = cap;
-      this._fg = null; this.group = null;
     }
-    const key = [r.main.ubo, air.ubo, air.groundView, r.textures.rainOccView, Li.ubo, Li.staticBuf, Li.cellBuf, this.fieldDrops, Li.projectors.depthView,
-      r.shadows.ubo, r.shadows.arrayView, r.clouds.ubo, r.clouds.shadowView, r.atmo.cubeView];
-    if (this._fg && this._fgKey.every((x, i) => x === key[i])) return;
-    const res = [r.main.ubo, this.fubo, { buffer: this.fieldDrops }, { buffer: this.fdraw }, { buffer: this.cellRec }, { buffer: this.cellN },
-      { buffer: this.cellPre }, { buffer: this.fdisp }, air.ubo, air.groundView, r.textures.rainOccView, Li.ubo, Li.staticBuf, Li.cellBuf,
-      Li.projectors.depthView, sampler('shadow'), r.shadows.ubo, r.shadows.arrayView, r.clouds.ubo, r.clouds.shadowView, sampler('linear'), this.ubo, r.farDepth.view,
-      r.atmo.cubeView];
-    this._fg = Object.fromEntries(Object.keys(this.fp).map((n) => [n, entryBindGroup(this.fp[n], FIELD, n, res, 'rain-' + n)]));
-    this._fgKey = key;
+    const res = [r.main.ubo, this.fubo, this.fieldDrops, this.fdraw, this.cellRec, this.cellN, this.cellPre, this.fdisp,
+      air.ubo, air.groundView, r.textures.rainOccView, Li.ubo, Li.staticBuf, Li.cellBuf, Li.projectors.depthView,
+      sampler('shadow'), r.shadows.ubo, r.shadows.arrayView, r.clouds.ubo, r.clouds.shadowView, sampler('linear'), this.ubo,
+      r.farDepth.view, r.atmo.cubeView];
+    if (this._fgKey?.every((x, i) => x === res[i])) return;
+    this._fg = Object.fromEntries(Object.keys(this.fp).map((n) => [n, entryBindGroup(this.fp[n], res, 'rain-' + n)]));
+    this._fgKey = res;
   }
 
   // The drops in view this frame (FIELD), before the transparent pass
   field(enc, r, fx) {
     this.drawn = 0;
     const w = r.main.world;
-    if (this.amount <= 0.01 || !this.fp || !w || !fx?.air?.ubo) return;
+    if (this.amount <= 0.01) {
+      if (this.fieldDrops && ++this.dryFrames >= 90) this.releaseField();
+      return;
+    }
+    this.dryFrames = 0;
+    if (!this.fp || !w || !fx?.air?.ubo) return;
     this._fieldBuffers(r, fx);
     const L = this._classes(), f = this._ff, i32 = this._fi, cap = this._cap, vt = this._vt;
     const tY = Math.tan(r.fovY / 2), tX = tY * r.width / r.height;
@@ -977,21 +938,10 @@ class Rain {
   }
 
   _drawGroup(r, pipe) {
-    const sampleDepth = pipe === this.postPipe;
-    const glass = r.post.glass.glassMetaView, sky = r.atmo.cubeView, k = sampleDepth ? 'gPost' : 'gNative';
-    const key = [r.main.ubo, sky, glass, this.fieldDrops, this.cellPre, sampleDepth ? r.depthView : null];
-    const e = this[k];
-    if (e && e.key.every((x, i) => x === key[i])) return e.group;
-    const entries = [
-      { binding: 0, resource: { buffer: r.main.ubo } },
-      { binding: 1, resource: { buffer: this.fieldDrops } },
-      { binding: 2, resource: sky },
-      { binding: 3, resource: sampler('linear') },
-      { binding: 4, resource: glass },
-    ];
-    if (sampleDepth) entries.push({ binding: 5, resource: r.depthView });
-    entries.push({ binding: 6, resource: { buffer: this.cellPre } });
-    this[k] = { key, group: gpu.device.createBindGroup({ label: 'rain', layout: pipe.getBindGroupLayout(0), entries }) };
+    const post = pipe === this.postPipe, k = post ? 'gPost' : 'gNative';
+    const key = [r.main.ubo, this.fieldDrops, r.atmo.cubeView, sampler('linear'), r.post.glass.glassMetaView,
+      post ? r.depthView : null, this.cellPre];
+    if (!this[k]?.key.every((x, i) => x === key[i])) this[k] = { key, group: entryBindGroup(pipe, key, 'rain') };
     return this[k].group;
   }
 

@@ -4,8 +4,9 @@
 // impact(strength, kind, pan), scrape(strength, pan), shift(up), backfire(strength), event(ev, isPlayer), dispose().
 // frame: { listener: { pos, vel, fwd, right, interior, nose, roof }, player: the Car driven or null, cars: every Car of the race,
 //   revs: { rpm, speed } heard in place of the player's own (game/openingshot.js), or null,
-//   env: { evening, crowd, forest, wind, wallL, wallR, reflL, reflR, postsL, postsR, faceL, faceR, faceGL, faceGR, treesL, treesR, over, hall, s, trackLen,
+//   env: { evening, crowd, forest, wind, wallL, wallR, reflL, reflR, postsL, postsR, faceL, faceR, faceGL, faceGR, treesL, treesR, over, hall, ground(x,z), sightLines,
 //   rain (share of 10 mm/h), wet (water on the track 0..1) } }
+import { obstruction } from '../world/trackside/sightlines.js';
 import { clamp, lerp, saturate, smoothstep } from '../core/math.js';
 import { engineTorque } from '../sim/params.js';
 import { paramLayout, defaultParams, createKernel } from './kernel.js';
@@ -19,7 +20,7 @@ const SOUND_SPEED = 340, HEAR_RANGE = 280;
 // What packParams keeps from frame to frame: the parameter vector (volumes and LIVE are GameAudio's to write), who has a
 // rival voice, and the wings' last position.
 function createAudioState() {
-  return { params: defaultParams(), slots: Array.from({ length: L.RIVAL_COUNT }, () => ({ id: -1, gain: 0, hit: null })), near: [], wing: -1 };
+  return { params: defaultParams(), slots: Array.from({ length: L.RIVAL_COUNT }, () => ({ id: -1, gain: 0, hit: null })), near: Array.from({ length: L.RIVAL_COUNT }, () => ({})), wing: -1 };
 }
 
 // Le Mans start: the engine is silent until its driver is seated and fires it
@@ -29,7 +30,26 @@ const lit = (c) => !c.runner || c.runner.state === 'away' || (c.runner.state ===
 // 60 for the V6 of the hybrid prototype, which is the GT3 car's without its power cap.
 const voiceOf = (p) => (p.cylinders === 8 && !p.turbo ? 80 : p.cylinders === 6 && p.boostPower > 0 ? 60 : p.cylinders);
 // What a cylinder burns at full throttle at these revs and this boost, as a share of the engine's best
-const chargeOf = (p, rpm, spool) => engineTorque(p, rpm) / Math.max(...p.torqueCurve.map(([, T]) => T)) * (p.turbo ? lerp(p.turbo.minTorqueFraction, 1, saturate(spool)) : 1);
+function chargeOf(p, rpm, spool) {
+  let peak = 0;
+  for (const point of p.torqueCurve) peak = Math.max(peak, point[1]);
+  return engineTorque(p, rpm) / peak * (p.turbo ? lerp(p.turbo.minTorqueFraction, 1, saturate(spool)) : 1);
+}
+
+// Single-edge diffraction (FHWA, Maekawa). Take the strongest screen
+// along the emission path, crossfade at grazing and cap loss at 18 dB.
+function screening({ ground, sightLines }, pos, dx, dy, dz, d) {
+  let edge = sightLines && d > 1 ? sightLines.trace(pos[0], pos[1], pos[2], dx, dy, dz, d) : -0.25;
+  const n = ground && d >= 8 ? Math.ceil(d / 4) : 0;
+  for (let i = 1; i < n; i++) {
+    const t = i / n;
+    const h = ground(pos[0] + t*dx, pos[2] + t*dz) - (pos[1] + t*dy);
+    if (h > -0.25) edge = Math.max(edge, obstruction(t, h, dy, d));
+  }
+  if (edge <= -0.25) return 0;
+  const fresnel = 500 * Math.max(edge, 0) / (SOUND_SPEED * d);
+  return smoothstep(-0.25, 0, edge) * (1 - 1 / Math.sqrt(Math.min(63, 3 + 20 * fresnel)));
+}
 
 // Turns a frame into the kernel's parameter vector (st.params). Pure apart from st.
 function packParams(st, { listener: lis, player: pl, cars, env, revs }, dt) {
@@ -109,38 +129,42 @@ function packParams(st, { listener: lis, player: pl, cars, env, revs }, dt) {
 
   // ---- rivals: the loudest few at the listener get a voice; voices fade out before they are handed to another car
   const near = st.near, slots = st.slots, NV = slots.length;
-  near.length = 0;
+  let count = 0;
   for (const r of cars) {
     if (r === pl || !lit(r)) continue;
     let dx = r.pos[0] - lis.pos[0], dy = r.pos[1] - lis.pos[1], dz = r.pos[2] - lis.pos[2];
-    let d = Math.sqrt(dx * dx + dy * dy + dz * dz);
-    if (d > HEAR_RANGE) continue;
-    // retarded position: where the car was when the sound now arriving left it (exact Doppler, direction, distance)
-    for (let it = 0; it < 2; it++) {
-      const lag = d / SOUND_SPEED;
-      dx = r.pos[0] - r.vel[0] * lag - lis.pos[0]; dy = r.pos[1] - r.vel[1] * lag - lis.pos[1]; dz = r.pos[2] - r.vel[2] * lag - lis.pos[2];
-      d = Math.sqrt(dx * dx + dy * dy + dz * dz);
-    }
-    // occlusion: a car much further away along the track than in a straight line is round a bend (trees, banks, stands)
-    let occl = 0;
-    if (d > 25) {
-      let ds = Math.abs(r.s - env.s) % env.trackLen; if (ds > env.trackLen / 2) ds = env.trackLen - ds;
-      occl = saturate((ds / d - 1.35) / 1.6);
-    }
-    const score = (0.4 + 0.6 * saturate(r.throttle)) * (1 - 0.6 * occl) / (d + 2);
-    let k = near.length;
-    if (k < NV) near.push(null); else if (score <= near[NV - 1].score) continue; else k = NV - 1;
+    // Solve |position - velocity * t| = c*t for the emission time
+    // of the wave reaching the listener now. Range is measured there,
+    // so a receding car can be heard after crossing the distance limit.
+    const vx = r.vel[0], vy = r.vel[1], vz = r.vel[2], c = SOUND_SPEED;
+    const rr = dx * dx + dy * dy + dz * dz, rv = dx * vx + dy * vy + dz * vz;
+    const a = c * c - vx * vx - vy * vy - vz * vz;
+    if (!(a > 0)) continue;
+    const lag = (Math.sqrt(rv * rv + a * rr) - rv) / a, d = c * lag;
+    if (d >= HEAR_RANGE) continue;
+    dx -= vx * lag; dy -= vy * lag; dz -= vz * lag;
+    // Skip the acoustic trace if even an unobstructed wave couldn't win a voice.
+    const falloff = smoothstep(HEAR_RANGE, HEAR_RANGE * 0.72, d);
+    const clear = (0.4 + 0.6 * saturate(r.throttle)) * falloff / (d + 2);
+    const threshold = count < NV ? 0 : near[NV - 1].score;
+    if (clear <= threshold) continue;
+    const occl = screening(env, lis.pos, dx, dy, dz, d), score = clear * (1 - occl);
+    if (score <= threshold) continue;
+    let k = count < NV ? count++ : NV - 1;
+    const h = near[k];
     while (k > 0 && near[k - 1].score < score) { near[k] = near[k - 1]; k--; }
-    near[k] = { r, d, id: r.index, dx, dy, dz, occl, score, used: false };
+    near[k] = h;
+    h.r = r; h.d = d; h.id = r.index; h.dx = dx; h.dy = dy; h.dz = dz;
+    h.inv = 1 / a; h.occl = occl; h.score = score; h.falloff = falloff; h.used = false;
   }
   const kg = 1 - Math.exp(-clamp(dt, 1e-3, 0.05) / 0.08);
   for (let s = 0; s < NV; s++) {
     const slot = slots[s];
     let hit = null;
-    if (slot.id >= 0) for (let k = 0; k < near.length; k++) if (near[k].id === slot.id) { hit = near[k]; hit.used = true; break; }
+    if (slot.id >= 0) for (let k = 0; k < count; k++) if (near[k].id === slot.id) { hit = near[k]; hit.used = true; break; }
     slot.hit = hit;
   }
-  for (let k = 0; k < near.length; k++) {
+  for (let k = 0; k < count; k++) {
     if (near[k].used) continue;
     for (let s = 0; s < NV; s++) if (slots[s].id < 0) { slots[s].id = near[k].id; slots[s].hit = near[k]; slots[s].gain = 0; break; }
   }
@@ -154,26 +178,39 @@ function packParams(st, { listener: lis, player: pl, cars, env, revs }, dt) {
       const side = (h.dx * lis.right[0] + h.dy * lis.right[1] + h.dz * lis.right[2]) / d;
       const front = (h.dx * lis.fwd[0] + h.dy * lis.fwd[1] + h.dz * lis.fwd[2]) / d;
       const facing = -(r.fwd[0] * nx + r.fwd[1] * ny + r.fwd[2] * nz);   // -1: the listener is behind the car, where its outlets face
-      target = Math.min(1, 7 / (d + 1)) * smoothstep(HEAR_RANGE, HEAR_RANGE * 0.72, d) * (1 - 0.55 * h.occl);
+      target = Math.min(1, 7 / (d + 1)) * h.falloff * (1 - h.occl);
       p[o + L.R_RPM] = r.rpm; p[o + L.R_THROTTLE] = saturate(r.throttle); p[o + L.R_CYLINDERS] = voiceOf(r.p);
       p[o + L.R_PAN] = clamp(side * 0.9, -1, 1);
       p[o + L.R_DIST] = d;
-      p[o + L.R_DDOT] = clamp((vsn - vln) / (1 + vsn / SOUND_SPEED), -200, 200);
-      // air absorption (about 0.08 dB/m at 8 kHz) as a one-pole corner, plus occlusion and the back of the head
-      const ab = Math.pow(10, 0.008 * d) - 1;
-      p[o + L.R_LOWPASS] = clamp(8000 / Math.sqrt(Math.max(ab, 1e-4)), 1400, 18000) * (1 - 0.7 * h.occl) * (front < 0 ? 0.8 : 1);
+      // During one video frame a passing car can cross the listener.
+      // The square root in the arrival time has a quadratic argument
+      // in elapsed time. Send its coefficients to the audio clock.
+      const ux = r.vel[0] - lis.vel[0], uy = r.vel[1] - lis.vel[1], uz = r.vel[2] - lis.vel[2];
+      const rate = (vsn - vln) / (SOUND_SPEED + vsn);
+      const drift = (ux * r.vel[0] + uy * r.vel[1] + uz * r.vel[2]) * h.inv;
+      p[o + L.R_DDOT] = rate * SOUND_SPEED;
+      p[o + L.R_RADIUS] = d * (SOUND_SPEED + vsn) * h.inv;
+      p[o + L.R_DRIFT] = drift;
+      p[o + L.R_CROSS] = Math.max(0, (ux * ux + uy * uy + uz * uz) * h.inv - rate * (rate + 2 * drift));
+      // A single pole fits air absorption (0.08 dB/m at 8 kHz)
+      // plus the screen's extra loss at 4 kHz relative to 500 Hz.
+      const air = clamp(Math.pow(10, 0.008 * d) - 1, (8/18)**2, (8/1.4)**2);
+      const screen = 28 * Math.max(0, 1 - 3 * (1 - h.occl)**2);
+      p[o + L.R_LOWPASS] = 8000 / Math.sqrt(air + screen) * (0.8 + 0.2 * smoothstep(-0.4, 0.4, front));
       p[o + L.R_SEND] = clamp(0.1 + d / 250 + 0.3 * h.occl, 0, 0.7) * space;
       p[o + L.R_WHOOSH] = Math.pow(clamp(r.speed / 80, 0, 1.2), 1.8);      // (tyres 32 dB for ten times the speed, wind more)
       p[o + L.R_REAR] = saturate(0.5 - 0.5 * facing);
       p[o + L.R_CUT] = r.shiftTimer > 0 ? 1 : 0;
     } else {
-      p[o + L.R_DDOT] = 0;
+      p[o + L.R_DDOT] = p[o + L.R_DRIFT] = p[o + L.R_CROSS] = 0;
     }
     slot.gain += (target - slot.gain) * kg;
     if (!h && slot.gain < 0.004) { slot.id = -1; slot.gain = 0; }
     p[o + L.R_GAIN] = target;
     p[o + L.R_ID] = slot.id < 0 ? -1 : slot.id;          // the car's identity also seeds its voice in the kernel
   }
+  // The pool survives a restart. Release references to the old field.
+  for (let k = 0; k < count; k++) near[k].r = null;
   return p;
 }
 

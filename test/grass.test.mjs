@@ -1,112 +1,246 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { finish } from '../src/core/pieces.js';
+import { growVegetation } from '../src/world/vegetation/treegen.js';
 import { gpu } from '../src/gpu/device.js';
-import { Grass, MAX_CLOSE, bladesAt } from '../src/world/vegetation/grass.js';
+import { IMP, VIEWS } from '../src/world/vegetation/shaders.js';
+import { Trees } from '../src/world/vegetation/trees.js';
+import { Grass } from '../src/world/vegetation/grass.js';
+import { packRootNormal, TuftBatch, CLOSE_RINGS, MAX_CLOSE, ringBlades, bladeBands, bladeSplit } from '../src/world/vegetation/tufts.js';
 
-// (a Grass without its track; near: with the rings of fuller tufts round the camera)
-const bare = (fields, near = false) => Object.assign(Object.create(Grass.prototype), {
-  u: new Float32Array(8), limit2: new Float32Array(256), closeRoots: new Uint32Array(MAX_CLOSE * 8), closeCount: [0, 0], closeBuf: { size: MAX_CLOSE * 32 },
-  setQuality(q) { Grass.prototype.setQuality.call(this, q); if (!near) this.close = { ...this.close, mid: 0, far: 0 }; }, ...fields,
+test('tuft roots retain the slope and radius of banks up to sixty degrees', () => {
+  for (let i = 0; i <= 60; i++) for (let j = 0; j < 360; j += 3) {
+    const a = i * Math.PI / 180, b = j * Math.PI / 180;
+    const x = Math.sin(a) * Math.cos(b), y = Math.cos(a), z = Math.sin(a) * Math.sin(b);
+    const word = packRootNormal(x, y, z), k = word >>> 31 ? 75 : 25;
+    assert.equal(word & 0x1fffff, 0);
+    const u = ((word >>> 21 & 31) - 16) / k, v = ((word >>> 26 & 31) - 16) / k;
+    const d = u * u + v * v, nx = 2 * u / (1 + d), nz = 2 * v / (1 + d);
+    for (const [a, b] of [[0, .34], [.34, 0], [.24, .24]]) {
+      const dy = -(a * nx + b * nz), dx = a + u * dy, dz = b + v * dy;
+      assert.ok(Math.abs(Math.hypot(dx, dy, dz) - Math.hypot(a, b)) < 1e-8);
+      assert.ok(Math.abs(dx * x + dy * y + dz * z) < .019);
+    }
+  }
 });
 
-test('grass streams visible roots in rank order through buffer growth, tier changes and partial fades', () => {
+test('a wood-only shadow range includes every branch and no spray cards', () => {
+  for (const env of ['country', 'alpine']) {
+    const { mb, types, quadFirst } = finish(growVegetation(env));
+    assert.deepEqual([...mb.idx.slice(quadFirst, quadFirst + 6)], [0, 1, 3, 0, 3, 2]);
+    for (let row = 0; row < IMP.ROWS; row++) {
+      const a = 4 + 2 * row, first = quadFirst + 6 + row * 6;
+      assert.deepEqual([...mb.idx.slice(first, first + 6)], [a, a + 1, a + 3, a, a + 3, a + 2]);
+    }
+    let wood = 0, leaves = 0;
+    for (const t of types) for (const { first, count, woody } of t.ranges) {
+      assert.equal(woody % 3, 0);
+      assert.ok(woody <= count);
+      for (let i = 0; i < count; i++) {
+        const code = mb.i16[mb.idx[first + i] * 16 + 9] / 512;
+        if ((code < 8) !== (i < woody)) assert.fail(`${env} ${t.def.sp} index ${i} from ${first}`);
+      }
+      if (t.def.imp) { wood += woody; leaves += count - woody; }
+    }
+    assert.ok(wood > 0 && leaves > wood);
+  }
+});
+
+test('tree uploads keep tall groups for reflections and switch shadow geometry with resolution', () => {
   const device = gpu.device, usage = globalThis.GPUBufferUsage;
-  const uploads = [], draws = [], retired = [];
   try {
-    globalThis.GPUBufferUsage = { VERTEX: 32, COPY_DST: 8 };
+    globalThis.GPUBufferUsage = { STORAGE: 128 };
     gpu.device = {
-      createBuffer({ size }) { return { size, destroy() { retired.push(size); } }; },
-      queue: { writeBuffer(buf, offset, data, begin, words) {
-        if (data instanceof Uint32Array) {
-          assert.ok(buf.size >= words * 4);
-          uploads.push(Array.from(data.subarray(begin, begin + words)));
-        }
-      } },
+      createBuffer({ mappedAtCreation, size }) {
+        assert.ok(mappedAtCreation);
+        return { data: new ArrayBuffer(size), getMappedRange() { return this.data; }, unmap() {} };
+      },
+      queue: { writeBuffer() {} },
     };
-    const renderer = { wind: [1, 0, 0.5] };
-    const view = { pos: [0, 0, 0], height: 1080, projNJ: [0, 0, 0, 0, 0, 1], planes: [1, 0, 0, 0], planeCount: 1 };
-    const pass = { setPipeline() {}, setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {}, drawIndexed(...args) { draws.push(args); } };
-    function roots(points) {
-      const pos = new Float32Array(points.length * 4), words = new Uint32Array(pos.buffer);
-      points.forEach(([x, z, rank], k) => {
-        pos[k * 4] = x; pos[k * 4 + 2] = z;
-        words[k * 4 + 3] = 0x4000ff00 | rank;
-      });
-      return { pos, words };
-    }
-    // Rank 80 is still fading at 78 m. A tuft just outside a plane can
-    // lean into view. Rank 200 at 70 m has fully disappeared.
-    const a = roots([[1, 12, 0], [-1, 15, 128]]);
-    const b = roots([[-10, 7, 0], [2, 78, 80], [3, 10, 160], [4, 70, 200]]);
-    const grass = bare({
-      chunks: 1, count: [2, 4], ready: [1, 1], roots: [a, b],
-      box: [-2, -1, 10, 2, 1, 16, -11, -1, 5, 5, 1, 80],
+    const types = [true, false, true].map(imp => ({ def: { imp }, ranges: [{ count: 24, woody: 9 }, { count: 12, woody: 3 }] }));
+    const data = new ArrayBuffer(688);
+    const batch = Object.assign(Object.create(Trees.prototype), {
+      types, baked: true, ready: true, quadFirst: 0, hull: { first: 18, count: 21 },
+      cullData: data, cullF32: new Float32Array(data), cullU32: new Uint32Array(data),
     });
-    function frame(tier, density) {
-      grass.setQuality(tier); grass.density = density;
-      grass.prepare(renderer, view); grass.draw(pass, 'gbuffer');
+    batch.setQuality('high');
+    const groups = types.map((_, i) => [1, 2, 3, 0, 1, i, 7, 0.5]);
+    const { typeBase, trees } = batch._upload(groups);
+    assert.deepEqual(typeBase, [0, 1, 2]);
+    const table = batch._drawTables(3, typeBase, 64, 50), main = 15 * types.length;
+    assert.equal(batch.argsTemplate.length, main * 5 + 5);
+    assert.equal(batch.argsTemplate[main * 5 + 1], 3);
+    for (let v = 0; v < 3; v++) for (let l = 0; l < 5; l++) for (let t = 0; t < types.length; t++) {
+      const block = v * 5 + l, slot = block * types.length + t;
+      const at = (main + slot) * 64;
+      assert.equal(batch.mirrorArgs[slot * 5], [24, 12, 21, 6, 6][l]);
+      assert.deepEqual([...table.slice(at, at + 4)], [block * 3 + t, Math.min(l, 2), 0, +(l >= 3)]);
     }
-    frame('high', 1);
-    assert.deepEqual(retired, [32]);
-    assert.deepEqual(uploads[0], [...a.words, ...b.words.slice(4, 12)]);
-    frame('medium', 0.6);
-    assert.deepEqual(uploads[1], [...a.words, ...b.words.slice(8, 12)]);
-    frame('low', 0);
-    assert.equal(grass.visible, 0);
-    view.pos[2] = -200;
-    frame('ultra', 1);
-    assert.deepEqual(draws, [[20 * 9, 4], [12 * 9, 3]]);
-    assert.equal(uploads.length, 2);
-
-    // Far short blades need only a triangle. Keep the same ranks, fade
-    // and world-space roots as the full blades when both batches grow.
-    const short = (x, z, rank) => {
-      const obj = roots([[x, z, rank]]);
-      obj.words[3] = (obj.words[3] & ~0x3f00) | (6 << 8);
-      return obj;
-    };
-    const s0 = short(2, 56, 18), s1 = short(2, 57, 8);
-    view.pos[2] = 0;
-    const split = bare({
-      chunks: 2, count: [1, 2, 1, 0], ready: [1, 1, 1, 0], roots: [s0, a, s1],
-      box: [0, 0, 50, 3, 1, 58, -2, 0, 10, 2, 1, 17, 0, 0, 50, 3, 1, 58],
-      density: 1,
-    });
-    split.setQuality('high');
-    split.prepare(renderer, view); split.draw(pass, 'gbuffer');
-    assert.equal(split.visible, 4);
-    assert.equal(split.simple, 2);
-    assert.deepEqual(uploads.slice(2), [[...a.words], [...s1.words, ...s0.words]]);
-    assert.deepEqual(draws.slice(2), [[20 * 9, 2], [20 * 3, 2, split.simpleIndex, 0, 2]]);
-    view.pos[2] = 52;
-    split.prepare(renderer, view);
-    assert.equal(split.visible, 4);
-    assert.equal(split.simple, 0);
-
-    // Only a transverse sweep hides the tall blades' bend.
-    view.pos[2] = 0;
-    renderer.shutterTravel = [0, 0, 0.62];
-    grass.setQuality('high'); grass.density = 1;
-    grass.prepare(renderer, view);
-    assert.equal(grass.simple, 0);
-    renderer.shutterTravel = [0.62, 0, 0];
-    grass.prepare(renderer, view);
-    assert.equal(grass.simple, 1);
-    assert.equal(grass.visible, 4);
-
-    // Round the camera the tufts carry more blades, in two rings; the rest is drawn as before.
-    renderer.shutterTravel = null; uploads.length = draws.length = 0;
-    const c = roots([[1, 3, 0], [2, 12, 0], [1, 5, 60], [1, 30, 0]]), close = bare({ chunks: 1, count: [4, 0], ready: [1, 1], roots: [c], box: [0, 0, 0, 3, 1, 31, 0, 0, 0, 0, 0, 0] }, true);
-    close.setQuality('high'); close.prepare(renderer, view); close.draw(pass, 'gbuffer');
-    assert.deepEqual([close.closeCount, close.visible], [[2, 1], 1]);
-    assert.deepEqual(uploads, [[...c.words.slice(0, 4), ...c.words.slice(8, 12)], [...c.words.slice(4, 8)], [...c.words.slice(12)]]);
-    const ring = bladesAt(close.close, close.close.mid, close.blades, close.close.verge);
-    assert.ok(close.close.verge > ring && ring > close.blades);
-    assert.deepEqual(draws, [[close.close.verge * 9, 2], [ring * 9, 1, 0, 0, MAX_CLOSE], [close.blades * 9, 1]]);
+    assert.deepEqual([...new Float32Array(batch.instBuf.data)], groups.flat());
+    assert.deepEqual([...trees], [...groups[0], ...groups[2]]);
+    const view = { pos: [0, 2, 0], height: 48, data: new Array(96).fill(0), projNJ: [1, 0, 0, 0, 0, 1], prevViewProjNJ: [], planes: [1, 0, 0, -1], planeCount: 1 };
+    const shadows = { views: [view], splits: [25, 100, 250, 500] };
+    for (const [res, tallFrom, trimmed] of [[2048, 1, 2], [4096, 0, 3], [1024, 1, 2]]) {
+      batch.prepare({ shadows: { ...shadows, res, tallFrom } }, view);
+      const args = batch.argsTemplate;
+      for (let v = 1; v < VIEWS; v++) {
+        const stride = types.length * 5, at = ([0, 5, 8, 10, 12][v] * types.length + 2) * 5;
+        if (v < 3) assert.equal(args[at], v <= tallFrom ? 9 : 24);
+        assert.equal(args[at + stride], v <= tallFrom ? 3 : 12);
+        assert.equal(args[at + stride * 2], v <= trimmed ? IMP.ROWS * 6 : 6);
+        assert.equal(args[at + stride * 2 + 2], v <= trimmed ? 6 : 0);
+      }
+      assert.deepEqual([...batch.cullF32.slice(36, 44)], [...view.planes, 0, 0, 0, 1]);
+      assert.deepEqual([...batch.cullF32.slice(60, 64)], [0, 0, 0, 1]);
+    }
+    view.lodScale = 0.08;
+    view.data[60] = 1;
+    const right = { ...view, lodScale: 1, pos: [1, 2, 0], planes: [-1, 0, 0, 4] };
+    batch.prepareMirrors({ shadows, main: view }, [{ mv: view }, { mv: right }], 1);
+    assert.equal(batch.cullU32[9], 2);
+    assert.equal(batch.cullU32[11], 0);
+    assert.deepEqual([...batch.cullF32.slice(156, 164)], [2,0,0,0, 2,0,0,-2]);
+    assert.deepEqual([...batch.cullF32.slice(168, 170)], [Math.fround(0.4), 1]);
+    assert.equal(batch.cullF32[150], 0, 'never cull against the main depth');
+    assert.deepEqual([...batch.cullF32.slice(12, 16)], view.planes);
+    assert.deepEqual([...batch.cullF32.slice(36, 40)], right.planes);
+    assert.equal(batch._upload([[], groups[1], []]).trees.length, 0);
+    assert.equal(batch._upload([[], [], []]).trees.length, 0);
   } finally {
     gpu.device = device;
     if (usage === undefined) delete globalThis.GPUBufferUsage;
     else globalThis.GPUBufferUsage = usage;
+  }
+});
+
+test('distant shadows use crowns where available and retain reduced sapling meshes', () => {
+  const types = [{ def: { shadow: 3, imp: true }, layer: 0 },
+    { def: { shadow: 2, imp: false }, layer: -1 }, { def: { shadow: 1, imp: false }, layer: -1 }];
+  const trees = Object.assign(Object.create(Trees.prototype), { types, ready: true, count: 1, mesh: {}, tallFrom: 1 });
+  const slots = [];
+  const pass = { setVertexBuffer() {}, setIndexBuffer() {}, setPipeline() {}, setBindGroup() {},
+    drawIndexedIndirect(_, offset) { slots.push(offset / 20); } };
+  trees.draw(pass, 'shadow', 3);
+  assert.deepEqual(slots, [11 * 3 + 1, 12 * 3]);
+  slots.length = 0;
+  trees.draw(pass, 'shadow', 4);
+  assert.deepEqual(slots, [14 * 3]);
+  for (const i of [2, 0, 1]) {
+    slots.length = 0;
+    trees.draw(pass, 'gbuffer', 0, { isMirror: true, mirrorIndex: i });
+    assert.deepEqual(slots, [0, 3, 1, 4, 2, 5, 6, 9, 12].map(x => 15 * i + x));
+  }
+  slots.length = 0;
+  trees.draw(pass, 'gbuffer', 0, {});
+  assert.deepEqual(slots, [0, 3, 1, 4, 2, 5, 6, 9, 12]);
+});
+
+const bare = fields => Object.assign(Object.create(Grass.prototype), fields);
+
+test('a full meadow fits the 1080p Ultra ray queue and falls back by entire bands on smaller targets', () => {
+  const counts = [28000, 90000, 1536 * 256], args = new Uint32Array(43);
+  const sizes = [21, 16, ...Array.from({ length: CLOSE_RINGS }, (_, i) => ringBlades(i, 21, 260))];
+  const slots = [counts[0], counts[1], ...Array(CLOSE_RINGS).fill(MAX_CLOSE)];
+  let words = 0, groups = 0;
+  for (const [i, size] of sizes.entries()) {
+    args[5 * i] = size * (i === 1 ? 3 : 9);
+    words += slots[i] * (size + 4);
+    groups += Math.ceil(slots[i] / 128) * size;
+  }
+  assert.ok(groups <= 65535);
+  const bytes = 1920 * 1080 * 24 + 32;
+  const meadow = (bytes - bladeSplit(bytes) - 48) / 4;
+  assert.equal(bladeBands(counts, args, meadow), 8);
+  for (let end = 8; end >= 2; end--) {
+    assert.equal(bladeBands(counts, args, words), end);
+    assert.equal(bladeBands(counts, args, words - 1), end === 2 ? 0 : end - 1);
+    words -= slots[end - 1] * (sizes[end - 1] + 4);
+  }
+  counts[2] = 23;
+  const small = slots.reduce((a, n) => a + 4 * n, 0) + 23 * 260;
+  assert.equal(bladeBands(counts, args, small), 8, 'a candidate occupies only one ring');
+  assert.equal(bladeBands(counts, args, small - 1), 7);
+  assert.equal(bladeBands(counts, args, 0), 0);
+});
+
+test('the verge uploads only ranked prefixes of visible chunks, resizing both buffers together', () => {
+  const device = gpu.device, names = ['GPUBufferUsage', 'GPUBuffer', 'GPUTexture'];
+  const original = names.map(k => globalThis[k]);
+  const uploads = [], draws = [], retired = [], groups = [];
+  try {
+    Object.assign(globalThis, { GPUBufferUsage: { STORAGE: 128, COPY_DST: 8, VERTEX: 32, INDIRECT: 256, UNIFORM: 64 },
+      GPUBuffer: class {}, GPUTexture: class {} });
+    gpu.device = {
+      createBuffer({ label, size }) { return { label, size, destroy() { retired.push(label); } }; },
+      createBindGroup({ entries }) { return entries.map(e => e.resource); },
+      queue: { writeBuffer(buf, offset, data, begin, words) {
+        assert.ok(buf.size >= (words ?? data.length) * 4);
+        if (buf.label === 'grass') uploads.push(Array.from(data.subarray(begin, begin + words)));
+      } },
+    };
+    const view = { pos: [0, 0, 0], height: 1080, projNJ: [0, 0, 0, 0, 0, 1], viewProj: new Float32Array(16),
+      planes: [1, 0, 0, 0], planeCount: 1 };
+    const pipe = { getBindGroupLayout() {} };
+    const pass = { setPipeline() {}, setBindGroup() {}, setIndexBuffer() {},
+      dispatchWorkgroups(n) { groups.push(n); },
+      setVertexBuffer(slot, buf, offset) { assert.equal(buf, grass.batch.roots); this.start = offset / 16; },
+      drawIndexedIndirect(buf, offset) { assert.equal(buf, grass.batch.draws); draws.push([this.start, offset]); } };
+    const a = Uint32Array.from({ length: 64 * 4 }, (_, i) => i);
+    const b = Uint32Array.from({ length: 10 * 4 }, (_, i) => i + a.length);
+    // One close stretch, one in the fade, one outside the frustum.
+    const grass = bare({ air: { ubo: {}, gustView: {} }, count: [64, 10, 64], ready: [1, 1, 1], roots: [a, b, a],
+      box: [-2, -1, 10, 2, 1, 16, -1, -1, 90, 5, 1, 101, -20, -1, 0, -5, 1, 10] });
+    const batch = grass.batch = new TuftBatch(grass, pipe, pipe, {});
+    function frame(tier, travel) {
+      grass.setQuality(tier);
+      grass.prepare({ shutterTravel: travel }, view);
+      grass.cullGround(pass);
+      grass.draw(pass, 'gbuffer');
+      grass.draw(pass, 'tufts');
+    }
+    frame('high', [0, 0, 0.75]);
+    assert.deepEqual(retired, ['grass', 'visible-tufts']);
+    assert.deepEqual(uploads[0], [...a, ...b.slice(0, 12)]);
+    assert.equal(batch.sources[4], grass.buf);
+    assert.deepEqual(Array.from(batch.counts), [128, 128, 67, 0]);
+    assert.deepEqual(Array.from(batch.u.slice(12, 16)), [0, 0, 0.75, 0.5625]);
+    assert.deepEqual(draws, [[0, 0], [128, 20], ...Array.from({length: CLOSE_RINGS}, (_, i) => [256 + MAX_CLOSE * i, 40 + i * 20])]);
+    assert.equal(batch.roots.size, 16 * (256 + MAX_CLOSE * CLOSE_RINGS));
+    assert.deepEqual(Array.from(batch.args.slice(0, 10)), [20 * 9, 0, 0, 0, 0, 20 * 3, 0, grass.simpleIndex, 0, 0]);
+    for (let i = 0; i < CLOSE_RINGS; i++) {
+      const n = ringBlades(i, grass.blades, grass.close.verge);
+      assert.equal(batch.args[10 + i * 5], n * 9);
+      assert.ok(n <= grass.close.verge && n > grass.blades);
+    }
+    frame('medium');
+    assert.deepEqual(uploads[1], [...a.slice(0, 44 * 4), ...b.slice(0, 8)]);
+    assert.equal(batch.args[0], 12 * 9);
+    assert.deepEqual(Array.from(batch.u.slice(12, 16)), [0, 0, 0, 0]);
+    view.pos[2] = -200;
+    frame('ultra');
+    assert.equal(grass.candidates, 0);
+    assert.equal(draws.length, 2 * (CLOSE_RINGS + 2));
+    assert.deepEqual(groups, [2, 1]);
+    assert.equal(uploads.length, 2);
+    // A camera cut into a fresh set of provisional boxes, all touching
+    // the lens. Only the last two centres are ahead.
+    view.pos[2] = 0;
+    view.planes = [...Array(16).fill(0), 0, 0, 1, -.1]; view.planeCount = 5;
+    const planted = [];
+    Object.assign(grass, {
+      ready: [0, 0, 0, 0], count: [10, 10, 10, 10],
+      box: [-16, -10, 10, 16].flatMap(z => [-1, 0, z - 18, 1, 2, z + 18]),
+      _generate(c) { planted.push(c); this.ready[c] = 1; this.roots[c] = b; },
+    });
+    frame('ultra');
+    assert.deepEqual(planted, [2, 3]);
+    assert.equal(grass.candidates, 20);
+    assert.deepEqual(uploads[2], [...b, ...b]);
+    grass.destroy();
+    assert.deepEqual(retired, ['grass', 'visible-tufts', 'grass', 'visible-tufts']);
+  } finally {
+    gpu.device = device;
+    names.forEach((k, i) => { if (original[i] === undefined) delete globalThis[k]; else globalThis[k] = original[i]; });
   }
 });
 

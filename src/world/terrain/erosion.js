@@ -1,24 +1,17 @@
-// GPU erosion of the far height map, run once while a world is built.
-//
-// The land model (terraingen.js) is rendered at the erosion resolution, then shaped by
-//   1. hydraulic erosion: water droplets run downhill with inertia, picking up sediment where they speed up and
-//      dropping it where they slow (Beyer 2015, run as hundreds of thousands of GPU threads writing heights with
-//      fixed-point atomics). Layered rock of alternating hardness makes the flanks erode in steps.
-//   2. thermal erosion: material steeper than its angle of repose slides to the cells below (talus and scree),
-//      with harder rock holding steeper faces so cliffs survive.
-// The result is published as a map over the far extent (rgba16float, linear filtered):
-//   r = height change (m, already masked to the mountains/hills: the valley floor and the circuit stay as modelled)
-//   g = drainage (log of the water that ran through the cell, 0..1)
-//   b = talus / scree deposited by the thermal pass (0..1)
-//   a = the land model's erosion mask 0..1 (alpine: the mountains; countryside: distance from the circuit)
+// One build-time solve over the far terrain. Droplets transport sediment
+// with inertia (Beyer 2015) using fixed-point atomics. Hard strata resist
+// erosion and hold steeper faces in the subsequent thermal relaxation.
+// RGBA16F stores masked height change (m), log drainage, deposited scree
+// and the erosion mask. The road and valley floor stay fixed.
+import { bindings, tex2d, out16, read, readWrite } from '../../render/bindings.js';
 import { gpu, texture, computePassPipeline, storageBuffer, uniformBuffer, bindGroup, dispatch2D } from '../../gpu/device.js';
 
 // Tunables per land kind. Heights inside the solver are in cell units (1 = one texel spacing).
 const EROSION = {
-  alpine: { res: 1024, batches: 10, drops: 98304, life: 80, inertia: 0.08, capacity: 0.6, minCap: 0.004, erode: 0.25, deposit: 0.2,
-    evap: 0.018, gravity: 6, radius: 2.6, thermal: 40, talus: [0.85, 1.6], thermalRate: 0.18, strata: 52 },
+  alpine: { res: 1024, batches: 24, drops: 40960, life: 80, inertia: 0.08, capacity: 0.6, minCap: 0.004, erode: 0.25, deposit: 0.2,
+    evap: 0.018, gravity: 6, radius: 2.6, thermal: 40, talus: [0.85, 1.6], thermalRate: 0.18, strata: 69, step: 0.32 },
   country: { res: 1024, batches: 6, drops: 65536, life: 64, inertia: 0.12, capacity: 0.9, minCap: 0.002, erode: 0.2, deposit: 0.25,
-    evap: 0.02, gravity: 6, radius: 2.2, thermal: 8, talus: [0.5, 0.8], thermalRate: 0.2, strata: 18 },
+    evap: 0.02, gravity: 6, radius: 2.2, thermal: 8, talus: [0.5, 0.8], thermalRate: 0.2, strata: 18, step: 0.18 },
 };
 const SCALE = 65536;       // fixed point per cell unit
 
@@ -28,7 +21,7 @@ struct EU {
   inertia: f32, capacity: f32, minCap: f32, erode: f32,
   deposit: f32, evap: f32, gravity: f32, radius: f32,
   cell: f32, strata: f32, talusLo: f32, talusHi: f32,
-  rate: f32, pad0: f32, pad1: f32, pad2: f32,
+  rate: f32, step: f32, pad1: f32, pad2: f32,
 }
 @group(0) @binding(0) var<uniform> eu: EU;
 fn pcg(v: u32) -> u32 { let s = v * 747796405u + 2891336453u; let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u; return (w >> 22u) ^ w; }
@@ -41,35 +34,37 @@ fn vn(p: vec2f, k: u32) -> f32 {
 // large-scale variation. 0 soft .. 1 hard.
 fn hardness(c: vec2f, hm: f32) -> f32 {
   let w = vn(c / 37.0, 3u) - 0.5;
-  let bed = hm + c.x * eu.cell * 0.05 - c.y * eu.cell * 0.03 + w * eu.strata * 1.4;     // beds dip gently to the south-east
+  // Fault blocks offset the beds. With perfectly even spacing a 24 m
+  // grid aliases the layers into parallel furrows on the steep faces.
+  let fault = vn(c / 5.2 + w, 17u) - 0.5;
+  let bed = hm + eu.cell * (c.x * 0.05 - c.y * 0.03) + (w * 1.4 + fault * 0.72) * eu.strata;
   let layer = fract(bed / eu.strata);
   let thick = vn(vec2f(floor(bed / eu.strata), 0.5), 7u);
-  let hardBed = smoothstep(0.25 + 0.3 * thick, 0.35 + 0.3 * thick, layer) * smoothstep(1.0, 0.92, layer);
+  let hardBed = smoothstep(0.25 + 0.3 * thick, 0.46 + 0.3 * thick, layer) * smoothstep(1.0, 0.83, layer);
   let region = vn(c / 140.0, 11u);
   return clamp(0.25 + 0.55 * hardBed + 0.35 * (region - 0.5), 0.0, 1.0);
 }`;
 
-// base (rg32float texture: r = metres, g = erosion mask) -> fixed-point heights; also clears drainage counters
+// Height in cell units. Fresh WebGPU flow, sediment and scree buffers start at zero.
 const INIT_CS = /* wgsl */`
 ${WGSL_EU}
-@group(0) @binding(1) var<storage, read_write> hb: array<atomic<i32>>;
-@group(0) @binding(2) var<storage, read_write> flow: array<atomic<u32>>;
-@group(0) @binding(3) var baseTex: texture_2d<f32>;
+@group(0) @binding(1) var<storage, read_write> bed: array<f32>;
+@group(0) @binding(2) var baseTex: texture_2d<f32>;
 @compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= eu.res || g.y >= eu.res) { return; }
-  let i = g.y * eu.res + g.x;
-  let h = textureLoad(baseTex, vec2i(g.xy), 0).r;
-  atomicStore(&hb[i], i32(round(h / eu.cell * ${SCALE}.0)));
-  atomicStore(&flow[i], 0u);
+  bed[g.y * eu.res + g.x] = textureLoad(baseTex, vec2i(g.xy), 0).r / eu.cell;
 }`;
 
 const DROP_CS = /* wgsl */`
 ${WGSL_EU}
 @group(0) @binding(1) var<storage, read_write> hb: array<atomic<i32>>;
 @group(0) @binding(2) var<storage, read_write> flow: array<atomic<u32>>;
+// All drops in a batch see the same bed. Fixed-point additions commute,
+// so the result no longer depends on which wave finished first.
+@group(0) @binding(3) var<storage, read> bed: array<f32>;
 fn Hc(x: i32, y: i32) -> f32 {
   let r = i32(eu.res) - 1;
-  return f32(atomicLoad(&hb[u32(clamp(y, 0, r)) * eu.res + u32(clamp(x, 0, r))])) * (1.0 / ${SCALE}.0);
+  return bed[u32(clamp(y, 0, r)) * eu.res + u32(clamp(x, 0, r))];
 }
 // bilinear height and gradient (cell units)
 fn hg(p: vec2f) -> vec3f {
@@ -90,19 +85,18 @@ fn addH(x: i32, y: i32, v: f32) {
   seed = pcg(seed); let ry = f32(seed) / 4294967296.0;
   var pos = vec2f(2.0 + rx * (res - 5.0), 2.0 + ry * (res - 5.0));
   var dir = vec2f(0.0); var speed = 1.0; var water = 1.0; var sed = 0.0;
+  var h0 = hg(pos);
   let R = eu.radius; let ri = i32(ceil(R));
   for (var it = 0u; it < eu.life; it++) {
     let c0 = vec2i(floor(pos));
-    let h0 = hg(pos);
     dir = dir * eu.inertia - h0.yz * (1.0 - eu.inertia);
     let dl = length(dir);
     if (dl < 1e-7) { seed = pcg(seed); let a = f32(seed) / 4294967296.0 * 6.2831853; dir = vec2f(cos(a), sin(a)); } else { dir /= dl; }
     let np = pos + dir;
     if (np.x < 1.0 || np.y < 1.0 || np.x > res - 2.0 || np.y > res - 2.0) { break; }
     atomicAdd(&flow[u32(c0.y) * eu.res + u32(c0.x)], u32(water * 64.0 + 0.5));
-    let dh = hg(np).x - h0.x;
-    let hm = h0.x * eu.cell;
-    let hard = hardness(pos, hm);
+    let hn = hg(np);
+    let dh = hn.x - h0.x;
     let cap = max(-dh, eu.minCap) * speed * water * eu.capacity;
     let f = pos - vec2f(c0);
     if (sed > cap || dh > 0.0) {
@@ -113,6 +107,7 @@ fn addH(x: i32, y: i32, v: f32) {
       addH(c0.x, c0.y + 1, amt * (1.0 - f.x) * f.y); addH(c0.x + 1, c0.y + 1, amt * f.x * f.y);
     } else {
       // erode: never dig deeper than the drop to the next point, softer beds give way faster
+      let hard = hardness(pos, h0.x * eu.cell);
       let amt = min((cap - sed) * eu.erode * (1.15 - hard), -dh);
       var wsum = 0.0;
       for (var y = -ri; y <= ri; y++) { for (var x = -ri; x <= ri; x++) {
@@ -126,46 +121,52 @@ fn addH(x: i32, y: i32, v: f32) {
     }
     speed = sqrt(max(speed * speed - dh * eu.gravity, 0.0));
     water *= 1.0 - eu.evap;
-    pos = np;
+    pos = np; h0 = hn;
   }
 }`;
 
-// fixed point -> float ping buffer
-const TOF_CS = /* wgsl */`
+// Many drops converge on the same hollow in one batch. Limit net change
+// to a fraction of a cell per step, with unit slope for small changes.
+const SETTLE_CS = /* wgsl */`
 ${WGSL_EU}
-@group(0) @binding(1) var<storage, read_write> hb: array<atomic<i32>>;
-@group(0) @binding(2) var<storage, read_write> ha: array<f32>;
-@group(0) @binding(3) var<storage, read_write> scree: array<f32>;
+@group(0) @binding(1) var<storage, read_write> hb: array<i32>;
+@group(0) @binding(2) var<storage, read_write> bed: array<f32>;
 @compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= eu.res || g.y >= eu.res) { return; }
   let i = g.y * eu.res + g.x;
-  ha[i] = f32(atomicLoad(&hb[i])) * (1.0 / ${SCALE}.0);
-  scree[i] = 0.0;
+  let dh = f32(hb[i]) * (1.0 / ${SCALE}.0);
+  let slope = dh / eu.step;
+  bed[i] += dh * inverseSqrt(1.0 + slope * slope);
+  hb[i] = 0;
 }`;
 
 // One thermal step (gather form, so it is symmetric and conserves material): each neighbour steeper than the
 // pair's angle of repose exchanges a share of the excess.
 const THERMAL_CS = /* wgsl */`
 ${WGSL_EU}
-@group(0) @binding(1) var<storage, read> hin: array<f32>;
-@group(0) @binding(2) var<storage, read_write> hout: array<f32>;
-@group(0) @binding(3) var<storage, read_write> scree: array<f32>;
-fn at(x: i32, y: i32) -> f32 { let r = i32(eu.res) - 1; return hin[u32(clamp(y, 0, r)) * eu.res + u32(clamp(x, 0, r))]; }
-fn talus(c: vec2f, h: f32) -> f32 { return mix(eu.talusLo, eu.talusHi, hardness(c, h * eu.cell)); }
-@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) g: vec3u) {
+${bindings({ hin: read('array<f32>'), hout: readWrite('array<f32>'), scree: readWrite('array<f32>') }, 1)}
+// Share the stratified hardness with all eight neighbours in the tile.
+var<workgroup> tile: array<vec2f, 100>;
+@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_id) l: vec3u) {
+  let origin = vec2i(g.xy - l.xy) - 1;
+  for (var k = l.y * 8u + l.x; k < 100u; k += 64u) {
+    let p = origin + vec2i(i32(k % 10u), i32(k / 10u));
+    let q = vec2u(clamp(p, vec2i(0), vec2i(i32(eu.res) - 1)));
+    let h = hin[q.y * eu.res + q.x];
+    let talus = mix(eu.talusLo, eu.talusHi, hardness(vec2f(p), h * eu.cell));
+    tile[k] = vec2f(h, talus);
+  }
+  workgroupBarrier();
   if (g.x >= eu.res || g.y >= eu.res) { return; }
-  let p = vec2i(g.xy); let i = g.y * eu.res + g.x;
-  let h = hin[i];
-  let t0 = talus(vec2f(p), h);
+  let i = g.y * eu.res + g.x;
+  let centre = i32(l.y * 10u + l.x + 11u);
+  let h = tile[centre].x; let t0 = tile[centre].y;
   var dh = 0.0;
-  var offs = array<vec2i, 8>(vec2i(1, 0), vec2i(-1, 0), vec2i(0, 1), vec2i(0, -1), vec2i(1, 1), vec2i(-1, -1), vec2i(1, -1), vec2i(-1, 1));
+  let offs = array<i32, 8>(1, -1, 10, -10, 11, -11, -9, 9);
   for (var k = 0; k < 8; k++) {
-    let o = offs[k];
-    let dist = select(1.0, 1.41421, k >= 4);
-    let q = p + o;
-    let hn = at(q.x, q.y);
-    let T = (t0 + talus(vec2f(q), hn)) * 0.5 * dist;
-    let d = hn - h;
+    let hn = tile[centre + offs[k]];
+    let T = (t0 + hn.y) * select(0.5, 0.707105, k >= 4);
+    let d = hn.x - h;
     if (d > T) { dh += (d - T) * eu.rate / 8.0; }
     else if (-d > T) { dh -= (-d - T) * eu.rate / 8.0; }
   }
@@ -176,11 +177,10 @@ fn talus(c: vec2f, h: f32) -> f32 { return mix(eu.talusLo, eu.talusHi, hardness(
 // eroded heights (m) and the published maps
 const FINAL_CS = /* wgsl */`
 ${WGSL_EU}
-@group(0) @binding(1) var<storage, read> ha: array<f32>;
-@group(0) @binding(2) var<storage, read_write> flow: array<atomic<u32>>;
-@group(0) @binding(3) var<storage, read> scree: array<f32>;
-@group(0) @binding(4) var baseTex: texture_2d<f32>;
-@group(0) @binding(5) var mapOut: texture_storage_2d<rgba16float, write>;
+${bindings({
+  ha: read('array<f32>'), flow: readWrite('array<atomic<u32>>'), scree: read('array<f32>'),
+  baseTex: tex2d, mapOut: out16,
+}, 1)}
 @compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= eu.res || g.y >= eu.res) { return; }
   let p = vec2i(g.xy); let i = g.y * eu.res + g.x;
@@ -207,47 +207,42 @@ ${WGSL_EU}
   textureStore(mapOut, p, vec4f(delta, drain, sc, b.g));
 }`;
 
-let pipes = null;
-async function pipelines() {
-  if (pipes) return pipes;
-  const mk = (label, code) => computePassPipeline(label, code, 'main');
-  const [init, drop, tof, thermal, fin] = await Promise.all([mk('ero-init', INIT_CS), mk('ero-drops', DROP_CS), mk('ero-tofloat', TOF_CS), mk('ero-thermal', THERMAL_CS), mk('ero-final', FINAL_CS)]);
-  pipes = { init, drop, tof, thermal, fin };
-  return pipes;
-}
-
 // base: rg32float texture at the erosion resolution (r = land height in m, g = how much erosion may change it 0..1)
 // over the far extent `size` (m). Returns the map texture (rgba16float, see above). Temporaries are released.
 async function erode(base, size, kind) {
   const d = gpu.device, P = EROSION[kind === 'country' ? 'country' : 'alpine'], res = P.res;
-  const p = await pipelines();
-  const n = res * res;
-  const ubo = uniformBuffer('erosion', 80);
-  const u = new ArrayBuffer(80), uu = new Uint32Array(u), uf = new Float32Array(u);
-  const write = (batch) => {
-    uu.set([res, batch, P.drops, P.life]);
-    uf.set([P.inertia, P.capacity, P.minCap, P.erode, P.deposit, P.evap, P.gravity, P.radius, size / res, P.strata, P.talus[0], P.talus[1], P.thermalRate, 0, 0, 0], 4);
-    d.queue.writeBuffer(ubo, 0, u);
-  };
-  const hb = storageBuffer('ero-fixed', n * 4), flow = storageBuffer('ero-flow', n * 4);
-  const ha = storageBuffer('ero-a', n * 4), hc = storageBuffer('ero-b', n * 4), scree = storageBuffer('ero-scree', n * 4);
-  const map = texture('erosion-map', 'rgba16float', res, res, { usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING });
-  const submit = (fn) => { const enc = d.createCommandEncoder(), pass = enc.beginComputePass(); fn(pass); pass.end(); d.queue.submit([enc.finish()]); };
-  const gDrop = bindGroup(p.drop, 0, [ubo, hb, flow]);
-  const gAB = bindGroup(p.thermal, 0, [ubo, ha, hc, scree]), gBA = bindGroup(p.thermal, 0, [ubo, hc, ha, scree]);
+  const stage = (name, code) => computePassPipeline('ero-' + name, code, 'main');
+  const [init, drop, settle, thermal, finish] = await Promise.all([
+    stage('init', INIT_CS), stage('drops', DROP_CS), stage('settle', SETTLE_CS), stage('thermal', THERMAL_CS), stage('final', FINAL_CS),
+  ]);
+  // Only drops use the batch number. Put their uniforms at aligned
+  // offsets so the entire simulation can run in one submission.
+  const data = new Uint32Array(64 * P.batches), f = new Float32Array(data.buffer);
+  const params = [P.inertia, P.capacity, P.minCap, P.erode, P.deposit, P.evap, P.gravity, P.radius, size / res, P.strata, ...P.talus, P.thermalRate, P.step];
   for (let b = 0; b < P.batches; b++) {
-    write(b);
-    submit((pass) => {
-      if (b === 0) dispatch2D(pass, p.init, bindGroup(p.init, 0, [ubo, hb, flow, base]), res, res);
-      dispatch2D(pass, p.drop, gDrop, P.drops, 1, 64);
-    });
+    data.set([res, b, P.drops, P.life], b * 64);
+    f.set(params, b * 64 + 4);
   }
-  const steps = P.thermal + (P.thermal & 1);
-  submit((pass) => {
-    dispatch2D(pass, p.tof, bindGroup(p.tof, 0, [ubo, hb, ha, scree]), res, res);
-    for (let k = 0; k < steps; k++) dispatch2D(pass, p.thermal, k & 1 ? gBA : gAB, res, res);
-    dispatch2D(pass, p.fin, bindGroup(p.fin, 0, [ubo, ha, flow, scree, base, map]), res, res);
-  });
+  const ubo = uniformBuffer('erosion', data);
+  const [hb, flow, ha, hc, scree] = ['fixed', 'flow', 'a', 'b', 'scree'].map(name => storageBuffer('ero-' + name, res * res * 4));
+  const map = texture('erosion-map', 'rgba16float', res, res, { usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING });
+  const enc = d.createCommandEncoder(), pass = enc.beginComputePass();
+  const cells = (pipe, ...buffers) => bindGroup(pipe, 0, [ubo, ...buffers]);
+  const settled = cells(settle, hb, ha), ab = cells(thermal, ha, hc, scree), ba = cells(thermal, hc, ha, scree);
+  dispatch2D(pass, init, cells(init, ha, base), res, res);
+  for (let b = 0; b < P.batches; b++) {
+    const group = bindGroup(drop, 0, [{ buffer: ubo, offset: b * 256, size: 80 }, hb, flow, ha]);
+    dispatch2D(pass, drop, group, P.drops, 1, 64);
+    dispatch2D(pass, settle, settled, res, res);
+  }
+  // Always end on ha, even for an odd requested step count.
+  for (let k = 0; k < P.thermal; k += 2) {
+    dispatch2D(pass, thermal, ab, res, res);
+    dispatch2D(pass, thermal, ba, res, res);
+  }
+  dispatch2D(pass, finish, cells(finish, ha, flow, scree, base, map), res, res);
+  pass.end();
+  d.queue.submit([enc.finish()]);
   for (const b of [ubo, hb, flow, ha, hc, scree]) b.destroy();
   return map;
 }

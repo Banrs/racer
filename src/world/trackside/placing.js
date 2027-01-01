@@ -113,4 +113,14 @@ function planLodge(track) {
   return track._lodge = { at, length, depth: V.depth, quads, clear };
 }
 
-export { planLodge, stadiumAt, modernVenue, insideBarrier, frameAt, shift, clearBarrier, venueStands };
+// The first pier is 27 m from the frame origin on both types of circuit.
+// The surveyed pit lane has its own crossfall and surface.
+function pitPlan(track) {
+  const garage = track.surveyRoad?.garage, pits = track.def.venue.pits;
+  if (!pits) return null;
+  const F = garage ? shift(garage, 0, -27) : frameAt(track, 0, true);
+  return { F, garage, a0: garage ? 0 : pits.a0, a1: garage ? garage.length : pits.a1,
+    lane: pits.lane, deep: pits.paddock || 78 };
+}
+
+export { pitPlan, planLodge, stadiumAt, modernVenue, insideBarrier, frameAt, shift, clearBarrier, venueStands };

@@ -3,11 +3,13 @@
 // Pure JS, allocation-free per step. Body frame: +X right, +Y up, -Z forward, origin at the CG.
 // World: +Y up, X east, Z south. Wheel order: FL, FR, RL, RR. Steering angle is positive to the RIGHT.
 import { clamp, saturate, smoothstep, lerp, quat, mulberry32 } from '../core/math.js';
+import { sweptFilm } from '../world/track/drainage.js';
 import { SURF } from '../world/track/track.js';
 import { G, AIR_DENSITY, RAD_TO_RPM, engineTorque, motorAxleTorque, brakePressureAt, brakePedalDemand, gearForSpeed, aeroHoldTrim, aeroClA, aeroCdA, aeroDownforce } from './params.js';
 import { MOTOR_GRIP, wheelSurface, makeTire, tireForce, tireMu, driveRatio, slipLoadScale, surfaceSink, wetRoadGrip } from './tire.js';
 import { waterOf, waterAt } from './weather.js';
 import { applyAids } from './aids.js';
+import { contactImpulse, collideSegments } from './contact.js';
 
 const TYRE_SIDE = 0.6;           // a tyre's stiffness along its axle, as a share of tyreRate (Pacejka: a half to two thirds)
 
@@ -22,18 +24,14 @@ const slew = (x, t, k, lim) => x + clamp((t - x) * k, -lim, lim);
 
 // A corner deeper than this past a barrier's line (m) is a stray projection: the barrier stops the corners at it.
 const STRAY = 1.0;
-// A bank's face: where the ground rises more than BANK_STEP (m) within BANK_PROBE (m). A body corner is in one when
-// the ground at it stands more than BANK_TOUCH (m) above the plane the car rides on (the body's underside), and
-// well above the ground under the car's centre. BANK_SPAN: the distance (m) between the lines the face is found
-// on; BANK_PUSH: the most a corner is moved back out of a bank in one step (m); BANK_ITER: bisection steps per line.
-const BANK_STEP = 0.4, BANK_PROBE = 0.6, BANK_TOUCH = 0.05, BANK_SPAN = 0.5, BANK_PUSH = 0.5, BANK_ITER = 10;
-// How much of the closing speed v (m/s) a barrier gives back, as between cars (race.js): about a quarter in a nudge,
-// under a tenth in a crash, nothing while the car leans on it. A tyre wall swallows most of that.
-const wallRebound = (v, soft) => (soft ? 0.3 : 1) * Math.min(1, v / 0.3) * (0.07 + 0.18 * Math.exp(-v / 5));
-// What track.surface() writes for a point of the ground.
+// Off the road, test the rise over 30 cm along the fitted face normal.
+// Tall vertical lips block the chassis. Kerbs and ordinary inclines stay
+// with the tyres. All lengths are in metres.
+const BANK_STEP = 0.2, BANK_PROBE = 0.3, BANK_TOUCH = 0.05, BANK_SPAN = 0.5, BANK_PUSH = 0.5, BANK_ITER = 10;
+
 const makeSample = () => ({ s: 0, d: 0, i: 0, u: 0, y: 0, nx: 0, ny: 1, nz: 0, type: 0, edge: 0, side: 0, gravelFraction: -1 });
 // Scratch every car shares, for they are stepped one at a time.
-const FRAME = {}, SPOT = makeSample(), LOC = { s: 0, d: 0, i: 0, u: 0 }, BANK = { nx: 0, nz: 0, depth: 0 };
+const FRAME = {}, RUNOFF = {}, SPOT = makeSample(), LOC = { s: 0, d: 0, i: 0, u: 0 }, BANK = { nx: 0, nz: 0, depth: 0 };
 const FORCE = { fx: 0, fy: 0, dfx: 0, rho: 0, lim: 0, ratio: 1 };
 
 // Overall ratio of a gear (reverse: -1, a negative one).
@@ -59,6 +57,23 @@ class Wheel {
     this.px = 0; this.py = 0; this.pz = 0;          // wheel centre (world)
     this.pComp = 0; this.pSpin = 0; this.pSteer = 0; this.pDefl = this.tyreStatic;   // the step before (render interpolation)
     this.reset(0);
+  }
+
+  // Rolling and lateral axes in this patch's own tangent plane.
+  align(x, y, z) {
+    const { nx, ny, nz } = this, normal = x * nx + y * ny + z * nz;
+    x -= nx * normal; y -= ny * normal; z -= nz * normal;
+    const k = 1 / Math.sqrt(x*x + y*y + z*z);
+    this.fx = x *= k; this.fy = y *= k; this.fz = z *= k;
+    this.lx = ny*z - nz*y; this.ly = nz*x - nx*z; this.lz = nx*y - ny*x;
+  }
+
+  grip(tire) {
+    const sp = wheelSurface(this);
+    this.surfMu = sp.mu; this.ease = sp.cornerEase; this.slipScale = sp.slip;
+    this.mu = tireMu(tire, this.load) * sp.mu * this.gripScale * this.wetK;
+    this.peak = sp.slip * slipLoadScale(tire, this.load);
+    return sp;
   }
 
   // Rolling freely at a speed (m/s), under its static load.
@@ -153,7 +168,7 @@ class Car {
     this.pendingGear = this.gear; this.shiftTimer = 0; this.shiftCool = 0; this._shiftReq = 0;
     this.engW = Math.max(p.idleRpm * RPM, speed / p.wheelRadiusR * ratioOf(p, this.gear));
     this.rpm = this.engW / RPM;
-    this._locked = false; this.turboSpool = 0;
+    this._locked = false; this.turboSpool = this.combustionTorque = this.shaftPower = 0;
     this.tcF = 1; this._tcI = 1; this._tcB = 1; this._tcFF = 1; this._tcCap = 0; this._launchL = -1; this.scCut = 1; this._rRef = 0;
     this._aidB.fill(0); this._aidMz = 0; this._mzT = 0; this._aAvail = 0; this._fcap = 0;
     this.boostLevel = 0; this.boostActive = false; this.motorPower = 0; this.regenPower = 0; this.liftRegen = 0;
@@ -196,9 +211,7 @@ class Car {
       w.hint = sf.i; w.surface = sf.type; w.gravelFraction = sf.gravelFraction;
       w.nx = nx; w.ny = ny; w.nz = nz; w.fx = fx; w.fy = fy; w.fz = fz; w.lx = -rx; w.ly = -ry; w.lz = -rz;
       Object.assign(w.surf, sf);
-      const sp = wheelSurface(w);
-      w.surfMu = sp.mu; w.ease = sp.cornerEase; w.slipScale = sp.slip;
-      w.mu = tireMu(this.tire, w.load) * sp.mu * w.gripScale; w.peak = sp.slip * slipLoadScale(this.tire, w.load);
+      w.grip(this.tire);
       if (!Number.isFinite(w.spin)) w.spin = 0;                                // (its turn carries over,)
     }
     if (!(this.boostEnergy >= 0 && this.boostEnergy <= 1)) this.boostEnergy = 1;   // (and so does the energy store)
@@ -528,7 +541,7 @@ class Car {
   }
 
   // Advances the car by one fixed step.
-  step(dt) {
+  step(dt, rainRate = 0) {
     if (dt !== this._dt) this._setDt(dt);
     const p = this.p, track = this.track, T = this.tire, tt = p.tire, tf = FORCE;
     const pos = this.pos, vel = this.vel, q = this.quat, wb = this.angVelB, W = this.wheels;
@@ -555,6 +568,7 @@ class Car {
     // the road over its contact patch) pushes it up; the suspension (spring, damper, bump stop, anti-roll bar, heave
     // element) joins it to the body. The tyre's load sets its grip, the body feels what the wheel passes on, so a kerb
     // strike loads the tyre and moves the wheel first and reaches the chassis through the spring and damper.
+    const sd = Math.sin(this.steerAngle), cd = Math.cos(this.steerAngle);
     let airWheels = 0;
     const hp = p.tire.patchHalf, fh0 = -r02, fh2 = -r22, fhl = 1 / (Math.sqrt(fh0 * fh0 + fh2 * fh2) || 1);
     const ex = fh0 * fhl * hp, ez = fh2 * fhl * hp;
@@ -591,6 +605,21 @@ class Car {
       w.tyreF = w.contact ? Math.min(TYRE_FORCE_MAX, Math.max(0, p.tyreRate * defl + p.tyreDamp * dRate)) : 0;
       const tc = w.contact ? t : Ls - w.comp + Rw;
       w.cx = Mx + dnx * tc; w.cy = My + dny * tc; w.cz = Mz + dnz * tc;
+      // The shoulder supports a car up on two wheels. At large lean angles the load moves toward
+      // the low side of the tread, increasing its restoring moment. Keep the existing tyre curve and
+      // spring force. Move their point of application in the ground plane, bounded by the half tread.
+      if (w.contact) {
+        const sx = w.front ? r00 * cd + r02 * sd : r00, sy = w.front ? r10 * cd + r12 * sd : r10, sz = w.front ? r20 * cd + r22 * sd : r20;
+        const camber = nx * sx + ny * sy + nz * sz;  // sine relative to the road, so banking alone has no effect
+        const tilt = Math.abs(camber) - 0.065;        // normal running on the crown up to ~3.7 degrees
+        if (tilt > 0) {
+          const half = 0.5 * (w.front ? tt.treadF : tt.treadR);
+          const arm = -Math.sign(camber) * half * saturate(tilt / (0.085 + Math.min(0.15, defl / half)));
+          w.cx += (sx - nx * camber) * arm;
+          w.cy += (sy - ny * camber) * arm;
+          w.cz += (sz - nz * camber) * arm;
+        }
+      }
       w.nx = nx; w.ny = ny; w.nz = nz;
       w.surface = sf.type;
       w.gravelFraction = sf.gravelFraction;
@@ -598,11 +627,10 @@ class Car {
     this._suspensionLoads(dt, -dny * G);
 
     // ---------------------------------------------------------------- 2. tyre slip states and forces
-    const sd = Math.sin(this.steerAngle), cd = Math.cos(this.steerAngle);
     const sxL = tt.relaxLong;
     let rumble = 0, off = 0;
     // Each wheel's own water. The rivals' plans know one grip for the whole track, so a car the AI drives keeps it.
-    const water = this.aiActive ? 0 : waterOf(T.wet), lineD = water > 0 && this.line ? this.line.offsetAt(this.s) : 0;
+    const water = this.aiActive ? 0 : waterOf(T.wet);
     const rearMean = 0.5 * (Math.max(0, W[2].load) + Math.max(0, W[3].load));   // (the drive peak's axle load)
     for (let i = 0; i < 4; i++) {
       const w = W[i], Rw = w.radius;
@@ -615,24 +643,15 @@ class Car {
         w.kappa *= 0.9; w.beta *= 0.9; w.slip = 0; w.slipRatio = 0; w.slipAngle = 0;
         continue;
       }
-      const nx = w.nx, ny = w.ny, nz = w.nz;
-      let fxw, fyw, fzw;
-      if (w.front) { fxw = r00 * sd - r02 * cd; fyw = r10 * sd - r12 * cd; fzw = r20 * sd - r22 * cd; }
-      else { fxw = -r02; fyw = -r12; fzw = -r22; }
-      const dfn = fxw * nx + fyw * ny + fzw * nz;
-      fxw -= nx * dfn; fyw -= ny * dfn; fzw -= nz * dfn;
-      const fl = 1 / Math.sqrt(fxw * fxw + fyw * fyw + fzw * fzw);
-      fxw *= fl; fyw *= fl; fzw *= fl;
-      const lxw = ny * fzw - nz * fyw, lyw = nz * fxw - nx * fzw, lzw = nx * fyw - ny * fxw;   // left = n x f
+      if (w.front) w.align(r00 * sd - r02 * cd, r10 * sd - r12 * cd, r20 * sd - r22 * cd);
+      else w.align(-r02, -r12, -r22);
       const rx = w.cx - px, ry = w.cy - py, rz = w.cz - pz;
       const vcx = vx + wy * rz - wz * ry, vcy = vy + wz * rx - wx * rz, vcz = vz + wx * ry - wy * rx;
-      const vl = vcx * fxw + vcy * fyw + vcz * fzw;          // along the rolling direction
+      const vl = vcx * w.fx + vcy * w.fy + vcz * w.fz;          // along the rolling direction
       w.vl = vl;
-      const vs = vcx * lxw + vcy * lyw + vcz * lzw;          // to the left
+      const vs = vcx * w.lx + vcy * w.ly + vcz * w.lz;          // to the left
       const sx = w.omega * Rw - vl, sy = -vs;
       const av = vl < 0 ? -vl : vl;
-      const sp = wheelSurface(w);
-      w.surfMu = sp.mu; w.ease = sp.cornerEase; w.slipScale = sp.slip;
       // relaxed slip states (exact exponential; a pure spring at rest)
       const Ex = Math.exp(-av * dt / sxL), Gx = av > 1e-3 ? (1 - Ex) / av : dt / sxL;
       // The lateral relaxation length is the cornering stiffness over the carcass's: it shortens as the patch slides
@@ -641,8 +660,16 @@ class Car {
       const Ey = Math.exp(-av * dt / sxS), Gy = av > 1e-3 ? (1 - Ey) / av : dt / sxS;
       const kappa = w.kappa = clamp(w.kappa * Ex + sx * Gx, -KAPPA_MAX, KAPPA_MAX);
       const beta = w.beta = clamp(w.beta * Ey + sy * Gy, -BETA_MAX, BETA_MAX);
-      w.wetK = water > 0 ? wetRoadGrip(water, this.line ? waterAt(this.line, w.surf.i, w.surf.d, w.surf.edge, lineD, water) : water, this.tyres, i, w.surface, av) : 1;
-      w.mu = tireMu(T, load) * sp.mu * w.gripScale * w.wetK; w.peak = sp.slip * slipLoadScale(T, load);
+      w.wetK = 1;
+      if (water > 0 && w.surface !== SURF.GRASS && w.surface !== SURF.GRAVEL) {
+        const sf = w.surf, here = this.line ? waterAt(this.line, sf, water) : water;
+        // Surface saturation is already in here. Correct only the onset
+        // for thickness at this contact, without applying saturation twice.
+        const film = rainRate > 0.05 && here > 0.5 && av > 27 && w.surface !== SURF.RUNOFF
+          ? sweptFilm(track.drainage.at(sf, sf.d, RUNOFF), rainRate, 1) : undefined;
+        w.wetK = wetRoadGrip(water, here, this.tyres, i, w.surface, av, film);
+      }
+      const sp = w.grip(T);
       tireForce(T, kappa, beta, load, w.mu, w.peak, Math.sqrt(sx * sx + sy * sy), w.front ? load : rearMean, tf);
       const ce = sp.cornerEase;                            // extra cornering grip on loose surfaces (tire.js)
       let Fl = tf.fx, Fs = tf.fy * ce, cdw = 0;
@@ -675,7 +702,6 @@ class Car {
         const Fp = surfaceSink(sp, cs) * load * Math.min(1, cs / 0.5) / cs;
         w.Fres -= Fp * vl; w.FresLat = -Fp * vs;
       }
-      w.fx = fxw; w.fy = fyw; w.fz = fzw; w.lx = lxw; w.ly = lyw; w.lz = lzw;
       w.slipRatio = kappa; w.slipAngle = Math.atan(beta); w.slip = tf.rho;
       if (sp.rumble > rumble) rumble = sp.rumble;
       if (w.surface === SURF.GRASS || w.surface === SURF.GRAVEL) off++;
@@ -729,6 +755,7 @@ class Car {
         if (gear > 0) spare = (1 - thr) * full * engW;
       }
     }
+    this.combustionTorque = Te;  // signed ICE brake torque for the fuel map, before the gearbox
     // The motor on its axle. In front it has its own wheels: traction control's cut of the rear drive leaves it alone.
     const ahead = p.motorAxle === 'front', mL = ahead ? wFL : wRL, mR = ahead ? wFR : wRR, motorAxle = ahead ? 0.5 * (wFL.omega + wFR.omega) : axle;
     const frontRoom = ahead ? this._frontRoom() * p.wheelRadius : 0;                       // N m
@@ -835,6 +862,15 @@ class Car {
       Tx += ry * fwz - rz * fwy; Ty += rz * fwx - rx * fwz; Tz += rx * fwy - ry * fwx;
     }
 
+    // LMH torque meters are downstream of the clutch, engine inertia and differential.
+    // Reconstruct both half-shafts from the implicit solve. Sum T × mean angular speed
+    // at all four wheels, subtract motor braking once (lift-off is already in pull).
+    if (ahead) {
+      const rear = 0.5 * (wRL.omega + wRR.omega), split = wRL.omega - wRR.omega;
+      const rearT = 2 * drive - J * (rear - axle) / dt;
+      this.shaftPower = 0.5 * (rearT * (rear + axle) + (Tl - cvis * split) * (split + dW))
+        + pull * (motorAxle + 0.5 * (wFL.omega + wFR.omega)) - this.regenPower;
+    }
     this.regenPower = Math.min(p.regenPower, this.regenPower + liftTorque * Math.max(0, motorAxle));
     // Part-throttle harvesting (F1): on the pedal but short of full throttle, not braking and not deploying, the
     // MGU-K generates from the ICE's spare power at its rated power. The wheels see the torque the driver asked for.
@@ -987,13 +1023,9 @@ class Car {
       if (vn < 0) {
         const rn = rz * nx - rx * nz;
         const kn = 1 / m + rn * rn / Iy;
-        const jn = -(1 + wallRebound(-vn, soft)) * vn / kn;
         const rt = rz * tx - rx * tz;
         const kt = 1 / m + rt * rt / Iy;
-        const mu = soft ? 0.55 : 0.32;
-        // (on the sliding speed the normal impulse leaves: friction stops that at most, so a contact never adds energy.
-        // A car leaning on the wall closes a little every step, so this is its scraping too, in proportion to its push)
-        const jt = clamp(-(vt + jn * rn * rt / Iy) / kt, -mu * jn, mu * jn);
+        const { jn, jt } = contactImpulse(-vn, -vt, kn, kt, rn * rt / Iy, soft ? 0.55 : 0.32, soft);
         vel[0] += (nx * jn + tx * jt) / m; vel[2] += (nz * jn + tz * jt) / m;
         this._yawImpulse((rn * jn + rt * jt) / Iy);
         const dv = jn / m;
@@ -1008,38 +1040,7 @@ class Car {
         }
       }
     };
-    if (segments) {
-      // Test the oriented car against each finite wall segment. The wall
-      // normal and both car axes are needed, particularly at a pit mouth
-      // where a short end can be entirely between the front corners.
-      const rl=1/Math.max(.1,Math.hypot(R[0],R[2])), rx=R[0]*rl, rz=R[2]*rl;
-      const fx=rz, fz=-rx;
-      const x=pos[0]+F[0]*zc, z=pos[2]+F[2]*zc;
-      for (const seg of segments) {
-        const ax=seg.x-x, az=seg.z-z, dx=seg.dx,dz=seg.dz;
-        const u=ax*rx+az*rz, v=ax*fx+az*fz;
-        const du=dx*rx+dz*rz, dv=dx*fx+dz*fz;
-        const right=u+du*.5, front=v+dv*.5;
-        const ex=hx+Math.abs(du)*.5-Math.abs(right);
-        const ez=hz+Math.abs(dv)*.5-Math.abs(front);
-        if (ex<=0 || ez<=0) continue;
-        const inv=1/Math.hypot(dx,dz);
-        let nx=dz*inv,nz=-dx*inv;
-        const dist=nx*ax+nz*az;
-        if (dist>0) { nx=-nx; nz=-nz; }
-        let pen=hx*Math.abs(nx*rx+nz*rz)+hz*Math.abs(nx*fx+nz*fz)-Math.abs(dist);
-        if (pen<=0) continue;
-        // (a car's own axis only at a free end: at a joint along the wall it would stop the car on a face that is not there)
-        const free=(-ax*dx-az*dz)*inv*inv<.5 ? seg.head : seg.tail;
-        if (free && ex<pen && ex<=ez) { pen=ex; nx=right>0?-rx:rx; nz=right>0?-rz:rz; }
-        else if (free && ez<pen) { pen=ez; nx=front>0?-fx:fx; nz=front>0?-fz:fz; }
-        const edge=nx*rx+nz*rz, end=nx*fx+nz*fz;
-        const a=Math.abs(edge)<.012 ? 0 : edge>0?-hx:hx, b=Math.abs(end)<.012 ? 0 : end>0?-hz:hz;
-        const q=clamp(((a-u)*du+(b-v)*dv)*inv*inv,0,1);
-        const px=seg.x+q*dx, pz=seg.z+q*dz;
-        contact(px-pos[0],pz-pos[2],px,pz,nx,nz,pen,seg.kind===3,seg.side);
-      }
-    }
+    if (segments) collideSegments(this, segments, contact);
     if (walls || verge) for (let c = 0; c < 4; c++) {
       const cxl = (c & 1) ? hx : -hx, czl = (c & 2) ? hz - zc : -hz - zc;       // body coords (z back)
       const rx = R[0] * cxl - F[0] * czl, rz = R[2] * cxl - F[2] * czl;
@@ -1055,7 +1056,7 @@ class Car {
         if (rise > BANK_TOUCH) {
           // (the ground under the centre, against the same plane: below it while the car is off the ground)
           if (riseC !== riseC) riseC = tr.surveyedGround(pos[0], pos[2]).y - Oy + ((pos[0] - Ox) * U[0] + (pos[2] - Oz) * U[2]) * iu;
-          if (rise - riseC > BANK_STEP / 2 && this._bankFace(Px, Pz, (rise + riseC) / 2, BANK)) {
+          if (rise - riseC > BANK_STEP * 0.75 && this._bankFace(Px, Pz, (rise + riseC) / 2, BANK)) {
             contact(rx, rz, Px, Pz, BANK.nx, BANK.nz, Math.min(BANK.depth, BANK_PUSH), false, side);
           }
         }
@@ -1102,7 +1103,6 @@ class Car {
     const t0 = foot(Px, Pz);
     if (t0 < 0) return false;
     const qx = Px + ux * t0, qz = Pz + uz * t0, e = BANK_PROBE / 2;       // a point of the face
-    if (ground(qx - ux * e, qz - uz * e) - ground(qx + ux * e, qz + uz * e) <= BANK_STEP) return false;
     const sx = -uz, sz = ux;
     let ax = qx, az = qz, bx = qx, bz = qz, found = false;
     for (let sg = 1; sg >= -1; sg -= 2) {
@@ -1119,6 +1119,7 @@ class Car {
       nx = -tz * tl; nz = tx * tl;
       if (nx * ux + nz * uz < 0) { nx = -nx; nz = -nz; }
     }
+    if (ground(qx - nx * e, qz - nz * e) - ground(qx + nx * e, qz + nz * e) <= BANK_STEP) return false;
     out.nx = nx; out.nz = nz; out.depth = t0 * (ux * nx + uz * nz);
     return true;
   }

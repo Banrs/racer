@@ -7,7 +7,7 @@ import { createMinimap, sharpCanvas } from './minimap.js';
 import { clamp } from '../core/math.js';
 
 const TOWER_ROWS = 7, LAMPS = 15, PEDAL_SAMPLES = 100;
-const FAST = 48, SLOW = 200;          // ms: figures that count, and figures that are read (a last digit needs about 200 ms)
+const FAST = 5000 / PEDAL_SAMPLES, SLOW = 200;          // ms: figures that count, and figures that are read (a last digit needs about 200 ms)
 
 const hudHtml = `<section class="ag-sec ag-hud" aria-hidden="true">
   <div class="hud-pos">
@@ -68,7 +68,7 @@ function createHud(section, R, { settings, touch, message }) {
   const sectors = [R.s0, R.s1, R.s2], tyres = [R.ty0, R.ty1, R.ty2, R.ty3], startLamps = [...R.startLights.children];
   const lamps = Array.from({ length: LAMPS }, () => el('i')), tcLamp = heldLamp(), absLamp = heldLamp();
   R.rev.append(...lamps);
-  let snap = null, track = null, fastAt = 0, slowAt = 0;
+  let snap = null, track = null, lastSlot = 0, slowAt = 0;
   let phase = '', lap = 0, place = 0, gear = null, lit = 0, fineAt = 0;      // (fineAt: the race time the car was last on its way)
 
   // ---- the tower: the leader, then the rows round the player
@@ -106,8 +106,15 @@ function createHud(section, R, { settings, touch, message }) {
   // ---- the pedals over the last five seconds, newest at the right: the throttle over the brake
   const trace = sharpCanvas(R.trace), brakes = new Float32Array(PEDAL_SAMPLES), throttles = new Float32Array(PEDAL_SAMPLES);
   let head = 0;
-  function drawTrace(s) {
-    brakes[head] = s.brake; throttles[head] = s.throttle; head = (head + 1) % PEDAL_SAMPLES;
+  function drawTrace(s, steps) {
+    // Below 20 Hz, hold the last reading through missed samples.
+    const prev = (head + PEDAL_SAMPLES - 1) % PEDAL_SAMPLES;
+    for (let i = 1; i < steps; i++) {
+      brakes[head] = brakes[prev]; throttles[head] = throttles[prev];
+      head = (head + 1) % PEDAL_SAMPLES;
+    }
+    brakes[head] = s.brake; throttles[head] = s.throttle;
+    head = (head + 1) % PEDAL_SAMPLES;
     const k = trace.fit(), c = trace.ctx, { width: w, height: h } = R.trace;
     if (!w) return;
     const line = 1.6 * k, foot = h + line;                                  // (a pedal at rest draws its line just out of sight)
@@ -123,14 +130,19 @@ function createHud(section, R, { settings, touch, message }) {
     }
   }
 
-  // ---- the FPS counter: the pictures drawn in each second of the clock on the wall
-  let countedFrom = 0, frames = 0;
+  // Count complete frame intervals. Only a real pause resets the clock.
+  let countedFrom = null, frames = 0;
+  function resetRate() { lastSlot = 0; countedFrom = null; show(R.rate, false); }
   function countFrame(now, width, height) {
-    if (!settings.showFps) { show(R.rate, false); countedFrom = 0; return; }
-    const time = now - countedFrom;
+    if (!settings.showFps) { if (countedFrom !== null) resetRate(); return; }
+    if (countedFrom === null) { countedFrom = now; frames = 0; return; }
+    const elapsed = now - countedFrom;
     frames++;
-    if (time < 1000) return;
-    if (time < 2000) { show(R.rate, true); text(R.fps, String(Math.round(frames * 1000 / time))); text(R.sceneSize, width + '×' + height); }      // (else: it starts, or a pause is over)
+    if (elapsed < 1000) return;
+    const fps = frames * 1000 / elapsed;
+    text(R.fps, fps < 1 ? fps.toPrecision(1) : String(Math.round(fps)));
+    text(R.sceneSize, width + '×' + height);
+    show(R.rate, true);
     countedFrom = now; frames = 0;
   }
 
@@ -172,9 +184,9 @@ function createHud(section, R, { settings, touch, message }) {
     if (layout === 'halo') for (const [name, v, unit] of [['--halo-x', s.haloHud.x, '%'], ['--halo-y', s.haloHud.y, '%'], ['--halo-span', s.haloHud.width, 'vw']]) prop(R.drive, name, (v * 100).toFixed(2) + unit);
   }
 
-  function fastTick(s) {
+  function fastTick(s, steps) {
     const [scale, unit] = UNITS[settings.units], charge = Math.round(clamp(s.boostEnergy, 0, 1) * 100);
-    drawTrace(s);
+    drawTrace(s, steps);
     text(R.speed, String(Math.round(s.speed * scale))); text(R.unit, unit);
     text(R.rpm, String(Math.round(s.rpm / 50) * 50));
     // the charge, in the colour of what the store is doing: spending, harvesting, armed for an F1 car's Overtake, nearly empty
@@ -190,10 +202,13 @@ function createHud(section, R, { settings, touch, message }) {
     updateTower(s, now);
     // a timed race counts its time down, not its laps
     const timed = s.timeLeft >= 0 && !before, left = timed && s.timeLeft > 0;
-    text(R.lapLab, formation ? 'Formation' : before ? 'Grid' : left ? 'Light left' : timed ? timeUpText(s) : 'Lap');
+    text(R.lapLab, formation ? s.standingStart ? 'To grid' : 'To green' : before ? 'Grid' : left ? 'Light left' : timed ? timeUpText(s) : 'Lap');
     text(R.lap, before || (timed && !left) ? '' : left ? fmtClock(Math.ceil(s.timeLeft)) : String(s.lap));
     text(R.laps, before || timed ? '' : '/' + s.laps);
-    text(R.raceTime, fmtClock(formation ? 0 : s.raceTime));
+    const miles = settings.units === 'mph', d = s.formationLeft;
+    const remaining = !Number.isFinite(d) ? DASH : miles ? (d / 1609.344).toFixed(2) + ' mi'
+      : d < 1000 ? Math.ceil(d) + ' m' : (d / 1000).toFixed(2) + ' km';
+    text(R.raceTime, formation ? remaining : fmtClock(s.raceTime));
     placeSun(sun, s.evening);
     const rival = (g) => (g && !before ? g.code + ' ' + fmtGap(Math.abs(g.gap), 3).slice(1) : DASH);
     text(R.ga, rival(s.gapAhead)); text(R.gb, rival(s.gapBehind));
@@ -233,27 +248,32 @@ function createHud(section, R, { settings, touch, message }) {
     if (formation) {
       const soon = !s.standingStart && s.timeToGreen <= 10.5;
       text(R.formTitle, s.standingStart || s.start === 'formation' ? 'Formation lap' : 'Rolling start');
-      text(R.formHint, s.standingStart ? 'Follow the field back to the grid' : 'Hold position until the line');
+      text(R.formHint, s.standingStart ? 'Returning to the grid' : 'Automatic until the green flag');
       cls(R.formC, soon ? 'c big' : 'c');
       text(R.formC, s.standingStart ? '' : soon ? String(Math.max(1, Math.ceil(s.timeToGreen))) : 'Green in ' + fmtClock(Math.ceil(s.timeToGreen)));
     }
   }
 
   function reset() {
-    phase = ''; lap = place = fineAt = 0; gear = null;
+    phase = ''; lap = place = fineAt = lastSlot = 0; gear = null;
     places.clear(); marks.clear(); brakes.fill(0); throttles.fill(0);
     for (const t of tower) t.id = null;
   }
   return {
-    reset,
+    reset, resetRate,
     setTrack(t) { track = t; minimap.setTrack(t); },
     // s: Game.snapshot(); width, height: the picture as rendered, for the FPS counter
     update(s, now, width, height) {
       snap = s;
       countFrame(now, width, height);
       everyFrame(s, now);
-      const fast = now - fastAt >= FAST, whole = settings.hudMap === 'full';
-      if (fast) { fastAt = now; fastTick(s); }
+      // Use fixed time slots. Rounding the interval to a whole number of
+      // frames stretched five seconds of pedal history to 6.7 at 30 Hz.
+      const slot = 1 + Math.floor(now / FAST), fast = slot !== lastSlot, whole = settings.hudMap === 'full';
+      if (fast) {
+        fastTick(s, lastSlot ? clamp(slot - lastSlot, 1, PEDAL_SAMPLES) : 1);
+        lastSlot = slot;
+      }
       if (fast || !(whole || touch.active)) minimap.draw(whole, s, now);       // (the road ahead glides at the screen's rate; a phone saves the work)
       if (now - slowAt >= SLOW) { slowAt = now; slowTick(s, now); }
     },

@@ -193,7 +193,7 @@ function gsOutline(B, k0, k1, l0, l1) {
 }
 
 // ---- geometry -----------------------------------------------------------------------------------------------------
-const newG = () => new GeomBuilder(8192, 16384);
+const newG = (vertices = 8192) => new GeomBuilder(vertices);
 
 // A stand is layered: a folded parapet with a display let into it; the seats, split by a cross aisle where they are
 // many; a glazed lounge set back over the last row; and, clear of all of it on a few slim struts, the roof. Behind, the
@@ -232,7 +232,7 @@ function buildStand(scene, lights, B0, seed) {
   const low = (k) => 3.75 + Math.min(3.4, 0.3 * K.top) * smooth(k / nb), high = (k) => screenTop + (K.roof ? 0.9 : 0.5) * smooth(k / nb);
   const roof = K.roof && bladeShape({ lt: K.back + BLADE.tail, lf: K.lf, crease: K.crease, length: nb * BAY });
   if (roof) {
-    const b = roof, S = newG(), G = newG(), over = BLADE.end / BAY;
+    const b = roof, S = newG(), G = newG(512), over = BLADE.end / BAY;
     const { uOf } = roofBlade(S, G, C3, b, { from: -over, to: nb + over, unit: BAY, steps: Math.max(6, Math.round(nb * 1.5)), ribs: 2 * nb, style });
     // the struts: a V to every second bay, from the deck behind the last row (or on the lounge's roof); ties behind
     const ls = K.lounge ? K.glass + 1.1 : K.glass - 0.2, ts = (b.lt - ls) / b.reach, under = (k, t) => { const q = b.at(uOf(k), t); return C3(k, q.l, q.h + 0.1); };
@@ -254,7 +254,8 @@ function buildStand(scene, lights, B0, seed) {
     scene.add(G.mb, false, 'grandstand-glass', null, true);
   }
   for (let c = 0; c < chunks; c++) {
-    const c0 = cut(c), c1 = cut(c + 1), len = c1 - c0, first = c === 0, last = c === chunks - 1, S = newG(), G = newG(), C = newG(), F = newG(), Pn = newG();
+    const c0 = cut(c), c1 = cut(c + 1), len = c1 - c0, first = c === 0, last = c === chunks - 1;
+    const rows = len * n, S = newG(), G = newG(512), C = newG(10 * rows), F = newG(5 * rows), Pn = newG(4 * SEATS * rows);
 
     const gate = c0 + (len >> 1);
     for (let k = c0; k < c1; k++) {
@@ -285,8 +286,8 @@ function buildStand(scene, lights, B0, seed) {
         for (const [u0, u1] of segs) {
           const s0 = k * SEATS + (u0 - k - fa) / (1 - fa) * SEATS, s1 = k * SEATS + (u1 - k - fa) / (1 - fa) * SEATS;
           strip(C, u0, u1, l + 0.24, h + 0.42, l + 0.6, h + 0.42, SM.SEATPAN, id, UP, [s0, 0, s1, 1]);
-          C.quad(W(u0, l + 0.62, h), W(u1, l + 0.62, h), W(u1, l + 0.72, h + 0.92), W(u0, l + 0.72, h + 0.92), SM.SEATBACK, id, tt, [s0, 0, s1, 1]);
-          F.quad(W(u0, l + 0.47, h), W(u1, l + 0.47, h), W(u1, l + 0.47, h + 1.9), W(u0, l + 0.47, h + 1.9), SM.FIGURE, id, tt, [s0, 0, s1, 1.9]);
+          strip(C, u0, u1, l + 0.62, h, l + 0.72, h + 0.92, SM.SEATBACK, id, tt, [s0, 0, s1, 1]);
+          strip(F, u0, u1, l + 0.47, h, l + 0.47, h + 1.9, SM.FIGURE, id, tt, [s0, 0, s1, 1.9]);
           addPeople(Pn.mb, s0, s1, (q) => W(k + fa + (q - k * SEATS) / SEATS * (1 - fa), l + 0.45, h), nrm(tt), id);
         }
         // here and there a flag on a pole above the heads

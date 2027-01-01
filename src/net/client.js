@@ -1,25 +1,12 @@
-// A connection to the race server, and the 'client' side of a network race: it keeps a Race in the 'client' role
-// (src/sim/race.js) in step with the host. Shared by the browser game and the bot drivers (tools/bots.mjs).
-//
-//   const net = new NetClient(url, { name, car }, handlers)
-//     handlers: { lobby(l), race(config), go(), end(), error(text), handover('you' | 'host') }
-//   net.profile({ name, car }) · net.settings(s) · net.start() · net.skip()     (lobby; settings / start / skip: host only)
-//   net.loaded(raceOptions)       after building the race the 'race' message describes
-//   net.follow(race)              then once per frame, before stepping it: net.update(dt)
-//   net.away(bool) · net.close() · net.stats
-//
-// Every car this machine does not drive is drawn where it is now, by the server's clock: from its newest state, which
-// carries its own moment (a human car's is its driver's own stamp), carried on by its motion (StateBuffer). When a newer
-// state corrects the prediction, the difference fades out over SMOOTH s instead of jumping. The car this machine
-// drives is simulated here from the host's handover on; after each step its state goes to the server (up to SEND_HZ),
-// stamped with the moment it is for. A car the server took back unasked (it had heard nothing of it for a while, or
-// put it back on the track) is asked for again at the next frame. The order and places are worked out here every
-// frame from the cars as drawn (lap counts from the host), so the tower agrees with what is on screen.
+// Browser or bot side of a network race. Local control begins at handover.
+// follow(race) installs a client Race. Call update(dt) before its step and
+// afterStep() afterwards. Older snapshots never rewind a remote car.
 import { PROTOCOL, KIND, encodeJSON, encodeCarMsg, decode, applyTiming } from './protocol.js';
 import { POS, Q0, VEL, ANG, S, RESPAWNS, makeRecord, readCar, writeCar } from './carstate.js';
 
 const CLOCK_KEEP = 16;
 const PREDICT = 250, MAX_ACCEL = 60;                          // ms; m/s² (a racing car brakes at ~5 g)
+const ZERO = [0, 0, 0, 0];
 const SEND_HZ = 120, PING_MS = 1000, SMOOTH = 0.08, SNAP_M = 4;
 const SILENT_S = 5;                                           // s of frames without a word from the server mid-race: the link is gone
 
@@ -40,31 +27,80 @@ class Clock {
   serverNow() { return this.now() + this.offset; }
 }
 
-// A remote car's newest state and the one before it: the car is drawn from the newest, carried on by its motion for up
-// to PREDICT ms. (The clock is the least-round-trip sample, so a state is never from the future by more than a slip.)
+// Coasting for both packet prediction and visual correction. Rates are in
+// the car's own axes, so the incremental rotation multiplies on the right.
+function advance(r, dt, a = ZERO) {
+  if (dt <= 0) return;
+  for (let i = 0; i < 3; ++i) {
+    const dv = a[i] * dt;
+    r[POS + i] += (r[VEL + i] + 0.5 * dv) * dt;
+    r[VEL + i] += dv;
+  }
+  const vx = r[ANG], vy = r[ANG + 1] + a[3] * dt * 0.5, vz = r[ANG + 2], rate = Math.hypot(vx, vy, vz);
+  r[ANG + 1] += a[3] * dt;
+  if (!rate) return;
+  const s = Math.sin(rate * dt / 2) / rate;
+  const bx = vx * s, by = vy * s, bz = vz * s, bw = Math.cos(rate * dt / 2);
+  const x = r[Q0], y = r[Q0 + 1], z = r[Q0 + 2], w = r[Q0 + 3];
+  r[Q0] = w * bx + x * bw + y * bz - z * by;
+  r[Q0 + 1] = w * by + y * bw + z * bx - x * bz;
+  r[Q0 + 2] = w * bz + z * bw + x * by - y * bx;
+  r[Q0 + 3] = w * bw - x * bx - y * by - z * bz;
+}
+
 class StateBuffer {
-  constructor() { this.t = -Infinity; this.span = 0; this.rec = makeRecord(); this.prev = makeRecord(); this.version = 0; }
-  clear() { this.t = -Infinity; this.version++; }
+  constructor() {
+    this.rec = makeRecord(); this.drawn = makeRecord();
+    this.acc = [0, 0, 0, 0];
+    this.clear();
+  }
+  clear() { this.t = this.last = -Infinity; }
   push(t, rec) {
     if (t <= this.t) return;
-    this.span = (t - this.t) / 1000; this.t = t;
-    [this.prev, this.rec] = [this.rec, this.prev]; this.rec.set(rec);
-    this.version++;
+    const span = (t - this.t) / 1000, a = this.acc;
+    const valid = span > 0.004 && span < 0.15 && rec[RESPAWNS] === this.rec[RESPAWNS];
+    for (let i = 0; i < 3; i++) a[i] = valid ? (rec[VEL + i] - this.rec[VEL + i]) / span : 0;
+    const mag = Math.hypot(a[0], a[1], a[2]);
+    if (mag > MAX_ACCEL) for (let i = 0; i < 3; i++) a[i] *= MAX_ACCEL / mag;
+    // A turn develops over several packets. Kerb impacts are impulsive,
+    // so avoid prolonging the pitch and roll accelerations.
+    const yaw = valid ? (rec[ANG + 1] - this.rec[ANG + 1]) / span : 0;
+    a[3] = valid && Math.abs(yaw) < 4 ? a[3] + (yaw - a[3]) * (1 - Math.exp(-span / 0.04)) : 0;
+    this.t = t;
+    this.rec.set(rec);
   }
   sample(t, out) {
     if (this.t === -Infinity) return false;
-    out.set(this.rec); this._predict(out, Math.min(t - this.t, PREDICT) / 1000);
+    const dt = Math.max(0, Math.min(t - this.t, PREDICT)) / 1000;
+    out.set(this.rec);
+    advance(out, dt, this.acc);
+    out[S] += Math.hypot(out[POS] - this.rec[POS], out[POS + 2] - this.rec[POS + 2]);
     return true;
   }
-  _predict(out, dt) {
-    if (dt <= 0) return;
-    // the acceleration between the last two states, and the body's turn rates, both held
-    const { span, prev } = this, a = [0, 1, 2].map((i) => (span > 0.004 && span < 0.15 ? (out[VEL + i] - prev[VEL + i]) / span : 0)), k = Math.min(1, MAX_ACCEL / (Math.hypot(...a) || 1));
-    for (let i = 0; i < 3; i++) { out[POS + i] += (out[VEL + i] + a[i] * k * dt / 2) * dt; out[VEL + i] += a[i] * k * dt; }
-    out[S] += Math.hypot(out[VEL], out[VEL + 2]) * dt;
-    const [x, y, z, w] = out.subarray(Q0, Q0 + 4), turn = out.subarray(ANG, ANG + 3), rate = Math.hypot(...turn) || 1;
-    const [bx, by, bz] = turn.map((v) => v / rate * Math.sin(rate * dt / 2)), bw = Math.cos(rate * dt / 2);
-    out.set([w * bx + x * bw + y * bz - z * by, w * by + y * bw + z * bx - x * bz, w * bz + z * bw + x * by - y * bx, w * bw - x * bx - y * by - z * bz], Q0);
+  // Compare both poses at the same instant. Decay only the correction,
+  // preserving forward motion and taking the shorter arc between quaternions.
+  smooth(t, dt, fade, rec) {
+    const old = this.drawn;
+    let cut = this.last > -Infinity && rec[RESPAWNS] !== old[RESPAWNS];
+    if (!cut && this.last > -Infinity) {
+      // Trapezoidal integration between observed linear and angular rates.
+      for (let i = VEL; i < ANG + 3; i++) old[i] = (old[i] + rec[i]) * 0.5;
+      advance(old, (Math.min(t, this.limit) - this.last) / 1000);
+      let jump = 0, dot = 0;
+      for (let i = 0; i < 3; i++) jump += (old[POS + i] - rec[POS + i]) ** 2;
+      for (let i = Q0; i < Q0 + 4; i++) dot += old[i] * rec[i];
+      cut = jump > SNAP_M * SNAP_M || Math.abs(dot) < 0.7;
+      if (!cut) {
+        for (let i = POS; i < POS + 3; i++) rec[i] += (old[i] - rec[i]) * fade;
+        // A local packet needs almost no smoothing. Keep the time
+        // constant below 32 ms even on a distant spectator camera.
+        const turn = Math.exp(-dt / Math.max(0.001, Math.min(0.032, (t - this.t) * 0.0004)));
+        for (let i = Q0; i < Q0 + 4; i++) rec[i] += ((dot < 0 ? -old[i] : old[i]) - rec[i]) * turn;
+      }
+    }
+    this.last = Math.max(t, this.t); this.limit = this.t + PREDICT;
+    old.set(rec);
+    return cut;
   }
 }
 
@@ -111,8 +147,6 @@ class NetClient {
   follow(race) {
     this.race = race;
     this.buffers = race.cars.map(() => new StateBuffer());
-    // per remote car: the correction still fading out, and what was drawn last
-    this.smooth = race.cars.map(() => ({ off: [0, 0, 0], version: -1, pos: [0, 0, 0], vel: [0, 0, 0], t: 0, respawns: -1 }));
     this.srvDist = race.cars.map((c) => c.raceDist);     // each car's distance at the host's latest timing
     this.snap = null;
   }
@@ -164,7 +198,6 @@ class NetClient {
     this.reclaim = msg.to === 'host' && !this.isAway && !car.finished;
     if (msg.to === 'host') {
       // (what was drawn before this machine drove the car says nothing of where it is now)
-      const sm = this.smooth[car.index]; sm.version = -1; sm.off.fill(0);
       race.setRemote(car); this.buffers[car.index].clear(); this.handlers.handover?.(msg.to); return;
     }
     // The host's state is msg.t old by now: the car's own AI drives it on to the present, then the driver has it.
@@ -213,7 +246,7 @@ class NetClient {
     this._place(at, dt);
     this._order();
     let reach = 0, k = 0;
-    for (const car of race.cars) if (car.remote && this.buffers[car.index].t > -Infinity) { reach += at - this.buffers[car.index].t; k++; }
+    for (const car of race.cars) if (car.remote && this.buffers[car.index].t > -Infinity) { reach += Math.max(0, Math.min(PREDICT, at - this.buffers[car.index].t)); k++; }
     const st = this.stats;
     st.extrapolatedMs += ((k ? reach / k : 0) - st.extrapolatedMs) * Math.min(1, dt * 4);
     this.sendAcc += dt;
@@ -234,20 +267,7 @@ class NetClient {
     for (const car of this.race.cars) {
       const buf = this.buffers[car.index];
       if (!car.remote || !buf.sample(t, rec)) continue;
-      const sm = this.smooth[car.index], off = sm.off;
-      // (a car put back, or moved by metres: its last pose is no motion, so it raises the event a local put-back does)
-      let cut = rec[RESPAWNS] !== Math.min(car.respawns || 0, 255);
-      if (rec[RESPAWNS] !== sm.respawns) off.fill(0);
-      else if (sm.version >= 0 && buf.version !== sm.version) {
-        // a newer state moved the prediction: go on from where the car was drawn and fade the difference out (a jump
-        // of metres, a collision say, is drawn as it is)
-        const h = (t - sm.t) / 1000;
-        let jump = 0;
-        for (let i = 0; i < 3; i++) { off[i] = sm.pos[i] + sm.vel[i] * h + off[i] - rec[POS + i]; jump += off[i] * off[i]; }
-        if (jump > SNAP_M * SNAP_M) { off.fill(0); cut = true; }
-      }
-      for (let i = 0; i < 3; i++) { off[i] *= fade; sm.pos[i] = rec[POS + i]; sm.vel[i] = rec[VEL + i]; rec[POS + i] += off[i]; }
-      sm.version = buf.version; sm.t = t; sm.respawns = rec[RESPAWNS];
+      const cut = buf.smooth(t, dt, fade, rec) || rec[RESPAWNS] !== Math.min(car.respawns || 0, 255);
       rec[S] = ((rec[S] % L) + L) % L;
       writeCar(car, rec, dt);
       car.savePrev();

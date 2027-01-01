@@ -1,11 +1,13 @@
 // The surface textures, made at load:
 //   noise     1024^2 rgba8, tileable: r = perlin fbm, g = cellular F1, b = fine grain, a = ridged fbm
-//   matAlbedo 1024^2 desktop / 512^2 mobile x MAT_COUNT rgba8unorm-srgb array: rgb albedo, a = height (BLADES: cover)
+//   matAlbedo 1024^2 desktop / 512^2 mobile x MAT_COUNT sRGB (BC3 where available): rgb albedo, a = height (BLADES: cover)
 //   matNormal 1024^2 desktop / 512^2 mobile x MAT_COUNT rgba8unorm array: rg = tangent normal xy, b = roughness, a = ao
 // The materials are painted by the GPU, stone by stone and blade by blade (materials.js).
-import { gpu, texture, mipCount, fullscreenPipeline, bindGroup, drawFullscreen, sampler, uniformBuffer, WGSL_DOWN_COLOR, downsampleMips } from '../gpu/device.js';
+import { bindings, tex2d, uniform } from './bindings.js';
+import { gpu, texture, mipCount, fullscreenPipeline, bindGroup, drawFullscreen, sampler, uniformBuffer, layerView, WGSL_DOWN_COLOR, downsampleMips } from '../gpu/device.js';
 import { WGSL_COMMON } from './common.js';
 import { SURFACES, WGSL_PERIODIC, WGSL_SURFACES } from './materials.js';
+import { albedoArray, albedoEncoder, paintAlbedo } from '../gpu/albedo.js';
 
 // A material's layer in the arrays, and the metres its tile covers.
 const MAT = Object.fromEntries(SURFACES.map(({ key }, layer) => [key, layer])), MAT_COUNT = SURFACES.length;
@@ -34,27 +36,31 @@ ${WGSL_PERIODIC}
   return vec4f(r, g, b, pridged(uv * 6.0, 6.0, 6));
 }`;
 
-// What a surface looks like (materials.js), before it is graded. Heights in texels: their differences are slopes.
-const PAINT_FS = ({ paint, metres }) => /* wgsl */`
+// One entry per surface in one module. Four subtexel samples retain fine edges.
+// Convert height to texels here so finite differences in the grading pass are slopes.
+const paintEntry = ({ paint, metres }) => /* wgsl */`
+@fragment fn fs_${paint}(in: FsOut) -> Painted {
+  var c = vec3f(0.0); var z = 0.0; var r = 0.0;
+  for (var k = 0; k < 4; k++) {
+    let m = ${paint}(in.uv + (vec2f(f32(k & 1), f32(k >> 1)) - 0.5) * ${0.5 / MAT_SIZE});
+    c += max(m.c, vec3f(0.0)) * 0.25;
+    z += m.z * ${(0.25 * MAT_SIZE / metres).toFixed(3)};
+    r += m.r * 0.25;
+  }
+  return Painted(vec4f(c, z), vec4f(z * z, r, 0.0, 1.0));
+}`;
+const PAINT_FS = /* wgsl */`
 ${WGSL_COMMON}
 ${WGSL_PERIODIC}
 ${WGSL_SURFACES}
 struct Painted { @location(0) colour: vec4f, @location(1) more: vec4f }
-@fragment fn fs_main(in: FsOut) -> Painted {
-  // (four looks within the texel: the edge of a stone or a leaf is seldom on its border)
-  var c = vec3f(0.0); var z = 0.0; var r = 0.0;
-  for (var k = 0; k < 4; k++) { let m = ${paint}(in.uv + (vec2f(f32(k & 1), f32(k >> 1)) - 0.5) * ${0.5 / MAT_SIZE}); c += max(m.c, vec3f(0.0)) * 0.25; z += m.z * ${(0.25 * MAT_SIZE / metres).toFixed(3)}; r += m.r * 0.25; }
-  return Painted(vec4f(c, z), vec4f(z * z, r, 0.0, 1.0));
-}`;
+${SURFACES.map(paintEntry).join('\n')}`;
 
 // Graded: colour, roughness and height to the means asked for (their own means are the last mips), the normal from the
 // slopes, and the shade of a hollow from how far the ground around it stands above it.
 const GRADE_FS = /* wgsl */`
 struct Aim { albedo: vec3f, rough: f32, height: f32, spread: f32 }
-@group(0) @binding(0) var<uniform> aim: Aim;
-@group(0) @binding(1) var samp: sampler;
-@group(0) @binding(2) var colour: texture_2d<f32>;
-@group(0) @binding(3) var more: texture_2d<f32>;
+${bindings({ aim: uniform('Aim'), samp: 'sampler', colour: tex2d, more: tex2d })}
 struct Graded { @location(0) albedoH: vec4f, @location(1) normal: vec4f }
 @fragment fn fs_main(in: FsOut) -> Graded {
   let own = textureSampleLevel(colour, samp, in.uv, 0.0); let mean = textureSampleLevel(colour, samp, in.uv, 16.0); let rest = textureSampleLevel(more, samp, in.uv, 16.0);
@@ -96,7 +102,7 @@ const DOWN_NORMAL_FS = /* wgsl */`
 function createTextures() {
   const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT;
   const noise = texture('noise', 'rgba8unorm', NOISE_SIZE, NOISE_SIZE, { mips: mipCount(NOISE_SIZE, NOISE_SIZE), usage });
-  const matAlbedo = texture('matAlbedo', 'rgba8unorm-srgb', MAT_SIZE, MAT_SIZE, { layers: MAT_COUNT, mips: mipCount(MAT_SIZE, MAT_SIZE), usage });
+  const matAlbedo = albedoArray('matAlbedo', MAT_SIZE, MAT_SIZE, MAT_COUNT, mipCount(MAT_SIZE, MAT_SIZE));
   const matNormal = texture('matNormal', 'rgba8unorm', MAT_SIZE, MAT_SIZE, { layers: MAT_COUNT, mips: mipCount(MAT_SIZE, MAT_SIZE), usage });
   return {
     noise, matAlbedo, matNormal, noiseView: noise.createView(),
@@ -104,14 +110,14 @@ function createTextures() {
   };
 }
 async function bakeTextures({ noise, matAlbedo, matNormal }) {
-  const [pNoise, pGrade, pDownSrgb, pDownLin, pDownNormal, pDownPaint, ...paints] = await Promise.all([
-    fullscreenPipeline('bake-noise', NOISE_FS, [{ format: 'rgba8unorm' }]),
+  const [encode, pNoise, pGrade, pDownSrgb, pDownLin, pDownNormal, pDownPaint, ...paints] = await Promise.all([
+    albedoEncoder(), fullscreenPipeline('bake-noise', NOISE_FS, [{ format: 'rgba8unorm' }]),
     fullscreenPipeline('grade', GRADE_FS, [{ format: 'rgba8unorm-srgb' }, { format: 'rgba8unorm' }]),
     fullscreenPipeline('mip-srgb', WGSL_DOWN_COLOR, [{ format: 'rgba8unorm-srgb' }]),
     fullscreenPipeline('mip-lin', WGSL_DOWN_COLOR, [{ format: 'rgba8unorm' }]),
     fullscreenPipeline('mip-normal', DOWN_NORMAL_FS, [{ format: 'rgba8unorm' }]),
     fullscreenPipeline('mip-paint', WGSL_DOWN_COLOR, [{ format: 'rgba16float' }]),
-    ...SURFACES.map((s) => fullscreenPipeline('paint ' + s.key, PAINT_FS(s), [{ format: 'rgba16float' }, { format: 'rgba16float' }])),
+    ...SURFACES.map(({ key, paint }) => fullscreenPipeline('paint ' + key, PAINT_FS, [{ format: 'rgba16float' }, { format: 'rgba16float' }], 'fs_' + paint)),
   ]);
   const queue = gpu.device.queue, enc = gpu.device.createCommandEncoder();
   drawFullscreen(enc, pNoise, [noise.createView({ baseMipLevel: 0, mipLevelCount: 1 })], [], 'noise');
@@ -120,17 +126,19 @@ async function bakeTextures({ noise, matAlbedo, matNormal }) {
   const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT, mips = mipCount(MAT_SIZE, MAT_SIZE);
   const wet = ['colour', 'more'].map((name) => texture('paint ' + name, 'rgba16float', MAT_SIZE, MAT_SIZE, { mips, usage })), aim = uniformBuffer('grade', 32);
   const group = bindGroup(pGrade, 0, [aim, sampler('linearRepeat'), ...wet.map((t) => t.createView())]);
-  const first = (t, layer = 0) => t.createView({ dimension: '2d', baseArrayLayer: layer, arrayLayerCount: 1, baseMipLevel: 0, mipLevelCount: 1 });
+  const paint = paintAlbedo(matAlbedo, encode);
   SURFACES.forEach(({ albedo, rough, height }, layer) => {
     queue.writeBuffer(aim, 0, new Float32Array([...albedo, rough, ...height]));
     const enc = gpu.device.createCommandEncoder();
-    drawFullscreen(enc, paints[layer], wet.map((t) => first(t)), [], 'paint');
+    drawFullscreen(enc, paints[layer], wet.map((t) => layerView(t)), [], 'paint');
     for (const t of wet) downsampleMips(enc, t, pDownPaint, 0, 'paint-mip');
-    drawFullscreen(enc, pGrade, [first(matAlbedo, layer), first(matNormal, layer)], [group], 'grade');
-    downsampleMips(enc, matAlbedo, pDownSrgb, layer, 'albedo-mip');
+    drawFullscreen(enc, pGrade, [layerView(paint.image, paint.layer(layer)), layerView(matNormal, layer)], [group], 'grade');
+    downsampleMips(enc, paint.image, pDownSrgb, paint.layer(layer), 'albedo-mip');
     downsampleMips(enc, matNormal, pDownNormal, layer, 'normal-mip');
+    paint.store(enc, layer);
     queue.submit([enc.finish()]);
   });
+  paint.destroy();
   for (const t of [...wet, aim]) t.destroy();
 }
 

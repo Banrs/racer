@@ -1,27 +1,11 @@
-// Race manager: field setup, starts (standing, rolling, formation, Le Mans), laps/sectors/positions, collisions, events.
-//
-// Roles ('solo' | 'host' | 'client'):
-//  - Remote cars (car.remote) are written externally; race.remoteMoved(car, t) stamps host timing.
-//  - 'host': runs AI + race control; human cars turn remote at green and return to AI via takeOver() on finish/leave.
-//  - 'client': simulates only race.player after giveControl(car); snapshots supply phase, clock, order, and timing.
-//
-// Key inputs/outputs:
-//  - race.step(dt, input): fixed 1/360 s substeps; input { steer, throttle, brake, handbrake, shiftUp, shiftDown, boost, interact }.
-//  - race.phase: 'formation' -> 'grid' (standing/lemans) -> 'racing' -> 'finished'; race.startLights (0..5), race.time, race.alpha.
-//  - Per-car state: pose/vel/accel, rpm/gear (-1 R, 1..8), assists ({ abs, tc, sc, steerHelp: 0|1|2, autoGears, autoBoost }),
-//    boostEnergy/boostActive, wheels[4], s/d, lap/lapsDone/place/raceDist/sector/gaps/finished/disqualified/ghost/remote,
-//    outside (out of the circuit, beyond the barrier line) and outLeft (seconds before it is put back),
-//    Le Mans board/runner (race.boardStage(car), race.doorOpen(car)).
-//  - Events (race.events): phase, green, jumpStart ({ car, penalty: seconds added to its time in all, dsq? }), doorPrompt,
-//    collision, wallHit, wallScrape, bottom, shift, backfire, sector, lap, overtake, finish,
-//    respawn ({ car, limits: put back by the track limits }),
-//    and in a timed race timeUp (the time is up: the lap the leader is on is the last) and flag ({ car, laps }).
-//  - opts.tyres ({ compound: 'auto' | a compound's id, for the human cars }): every car runs the race on one set of
-//    tyres that warms, wears and suits the weather or does not (sim/compound.js; car.tyres). Without it every tyre is
-//    the same and stays as new.
-//  - opts.drivers (per grid slot, null for none: { aggression, patience, consistency, lateBrake (0..1), wet, tyres
-//    (-1..1) }, game/rivals.js): the rival at that slot races to a style of their own in place of traits drawn from
-//    the seed (car.driver): how they attack and defend, how they go in the rain, how long their tyres last.
+// Race.step advances formation, grid, racing and finish in 1/360 s steps. Read startLights, time and
+// interpolation alpha on Race. race.events carries phase, penalty, contact, timing, driver and result changes.
+// In timed races timeUp makes the leader's current lap the last. flag records the lap count for each finisher.
+// Hosts own timing, AI and race control. At green, human cars become remote until takeOver on finish or leave.
+// Call remoteMoved after applying a remote pose. Clients simulate only race.player after giveControl and get
+// the clock, order and timing from snapshots.
+// opts.tyres enables a single set that warms and wears. opts.drivers can replace seeded traits per slot
+// (game/rivals.js).
 import { clamp, lerp, smoothstep, mulberry32 } from '../core/math.js';
 import { finish } from '../core/pieces.js';
 import { getTrack } from '../world/track/track.js';
@@ -29,6 +13,8 @@ import { makeCarParams, classParams, SIM_HZ, RAD_TO_RPM } from './params.js';
 import { ARETE } from './arete.js';
 import { Car } from './vehicle.js';
 import { RacingLine } from './line.js';
+import { formationLane, followFormation } from './formation.js';
+import { flyingStart } from './placement.js';
 import { AIDriver } from './ai.js';
 import { collideCars, inside } from './contact.js';
 import { echelon, placeRunners, waitForGreen, stepRunners, boardStage, doorOpen, leaveEchelon } from './lemans.js';
@@ -39,18 +25,9 @@ import { AID_PRESETS, aidsPreset } from './aids.js';
 // aids: the driving-aids preset ('off' | 'medium' | 'full' | 'custom', src/sim/aids.js); abs / tc / sc / steerHelp are its levels 0..2
 const DEFAULT_ASSISTS = { aids: 'full', abs: 2, tc: 2, sc: 2, steerHelp: 2, autoGears: true, autoBoost: true };   // autoBoost: hybrid deploys by itself (Shift still boosts by hand)
 
-// ---------------------------------------------------------------------------------------- wake (slipstream / dirty air)
-// The wake of one car as felt by a car behind it. x: gap from the leader's tail to the follower's nose (m), y: lateral
-// offset of the two centres (m), vLead / vFollow (m/s), W / Lc: car width / length (m). Writes out.tow (0..1, scales
-// the car's draftDrag: 1 = the full drag reduction, about 30 %, right behind) and out.dirty (fraction of downforce lost
-// in the disturbed air). Shapes, after wind-tunnel / CFD data for following race cars:
-//  - drag deficit: about half strength at 2.5 car lengths, decaying as 1/(1 + x/x0); ~10 % less drag still at ~6 car
-//    lengths, fading out by ~30 car lengths (several tens of metres at speed),
-//  - laterally a Gaussian about a car wide right behind, widening with distance (the wake spreads), so pulling out
-//    loses the tow progressively,
-//  - dirty air: downforce loss up to ~40 % one length behind, falling off faster (e-folding ~5 car lengths) and in a
-//    narrower core,
-//  - both negligible at low speed (the wake needs flow), nothing while the cars overlap side by side.
+// Wake at a follower. x is the bumper gap and y the lateral offset, both in metres. tow scales draftDrag,
+// halving near 2.5 car lengths as the wake widens. dirty is the fraction of downforce lost, peaking near 40% in
+// a narrower core with a five-length e-folding distance. Both fade at low speed and vanish alongside.
 const WAKE = { x0: 2.5, reach: 32, sigma0: 0.55, spread: 0.03, dirtyMax: 0.4, dirtyLen: 3, dirtySigma0: 0.5, dirtySpread: 0.02, vLow: 12, vFull: 42 };
 function wake(out, x, y, vLead, vFollow, W, Lc) {
   out.tow = 0; out.dirty = 0;
@@ -197,7 +174,7 @@ class Race {
 
     this.phase = 'formation';
     this.time = 0; this.tick = 0; this.acc = 0; this.alpha = 0;
-    this.timeToGreen = 0;
+    this.timeToGreen = this.lemans ? this._lightsOut : 0;     // the overview starts before the first grid tick
     this.complete = false;
     this.finishCount = 0; this.leaderFinishTime = -1; this.endWindow = END_WINDOW;
     this.bestLap = 0; this.bestLapCar = -1; this.bestSectors = [0, 0, 0];
@@ -265,7 +242,6 @@ class Race {
   *_settingUp(opts, rnd) {
     const { track, start, grip, weather } = this, L = track.length;
     for (const line of this.lines.values()) yield* line.building();
-    this._setGrip(this._gripNow = grip);
     // Tyres that wear (sim/compound.js): a car's grip is then the weather's share times its own tyres'.
     this.tyres = !!opts.tyres;
     // the least grip the rivals' plans are built for: the wettest the race will see, on the worst tyres they cover
@@ -277,6 +253,8 @@ class Race {
       yield* line.ending(this._planLo < grip);
       for (const a of ais) { yield; if (this._planLo < grip) a.setPlan(1); a.setPlan(0); }
     }
+    // The grid can be wet even when the forecast's fastest profile is dry.
+    this._setGrip(this._gripNow = weather.gripAt(0));
     this._wx = {};
     if (this.tyres) this._fitTyres(opts.tyres);
     this._wetSkill();
@@ -302,20 +280,21 @@ class Race {
     if (this.standingStart) {
       this._placeOnGrid();
       if (start !== 'formation') this.phase = 'grid';
-      else this._buildPace();
+      else {
+        yield* this._buildPace();
+        this._lane = yield* formationLane(track, this.cars, this.grid);
+      }
       return;
     }
 
-    // ---- rolling start
-    yield;
-    this._buildPace();
-    yield;
-    this._placeRolling(this.formationDistance);
-    if (opts.flyingStart) {
+    if (!opts.flyingStart) {
+      yield* this._buildPace();
+      this._placeRolling(this.formationDistance);
+    } else {
       // the run-up: on the racing line at the profile speed (at most 310 km/h, a Blanchimont arrival); timed from the line
       for (const car of this.cars) {
-        const s = track.wrapS(L - (opts.flyingStart.distance ?? 1000) - car.index * 60), line = car.line;
-        car.reset(s, line.offsetAt(s), Math.min(line.speedAt(s, car.ai.profile), 310 / 3.6));
+        const s = track.wrapS(L - (opts.flyingStart.distance ?? 1000) - car.index * 60);
+        flyingStart(car, s);
         car._sPrev = car.s; car.raceDist = car.s - L;
       }
       this._updateOrder();
@@ -363,22 +342,28 @@ class Race {
   }
 
   // Formation pace along the lap: slow enough for the whole two-wide pack wherever any of it is cornering.
-  _buildPace() {
+  *_buildPace() {
     const line = this.line, M = line.m, ds = line.ds, n = this.carCount;
     const base = new Float32Array(M);
     for (let i = 0; i < M; i++) {
       const s = i * ds;
+      if (!(i % 2048)) yield;
       base[i] = this.paceSpeed;
       for (const l of this.lines.values()) base[i] = Math.min(base[i], 0.6 * l.speedAt(s));
     }
     const pack = this.standingStart ? this.grid[0].s - this.grid.at(-1).s : (Math.ceil(n / 2) - 1) * ROW_GAP;
     const back = Math.ceil((pack + 8) / ds), fwd = Math.ceil(8 / ds);
-    const pace = new Float32Array(M);
-    for (let i = 0; i < M; i++) {
-      let m = 1e9;
-      for (let j = -back; j <= fwd; j++) { const v = base[(i + j + M) % M]; if (v < m) m = v; }
-      pace[i] = m;
+    // Rolling minimum over the whole field. Keep candidate stations in
+    // increasing speed order. Each enters and leaves the queue just once.
+    const pace = new Float32Array(M), q = new Int32Array(M + back + fwd);
+    for (let i = -back, first = 0, end = 0; i < M + fwd; i++) {
+      if (first < end && q[first] < i - back - fwd) first++;
+      const v = base[(i + M) % M];
+      while (first < end && base[(q[end - 1] + M) % M] >= v) end--;
+      q[end++] = i;
+      if (i >= fwd) pace[i - fwd] = base[(q[first] + M) % M];
     }
+    yield;
     for (let lap = 0; lap < 2; lap++) {
       for (let i = 0; i < M; i++) { const j = (i + 1) % M; const v = Math.sqrt(pace[i] * pace[i] + 2 * 1.6 * ds); if (v < pace[j]) pace[j] = v; }
       for (let i = M - 1; i >= 0; i--) { const j = (i + 1) % M; const v = Math.sqrt(pace[j] * pace[j] + 2 * 2.0 * ds); if (v < pace[i]) pace[i] = v; }
@@ -397,9 +382,11 @@ class Race {
   }
 
   _placeOnGrid() {
+    this._lane = null;
     for (const c of this.cars) {
       const slot = this.grid[c.index];
       c.reset(slot.s, slot.d, 0, slot.yaw);
+      if (c.class === 'f1') c.lamp = +c._wetSafetyLight();    // the grid and formation lap bypass Car.step
       c.raceDist = slot.s;
       c._sPrev = c.s;
       c._gridX = c.pos[0]; c._gridZ = c.pos[2];
@@ -411,36 +398,16 @@ class Race {
   }
 
   _standingFormation(h) {
-    // The pace train preserves the stagger while gathering onto the line. In the last
-    // 75 m each driver fans out towards their assigned box as the whole field slows.
-    const L = this.track.length, remain = L - this._formationProgress;
-    const lead = this.grid[0].s + this._formationProgress;
-    const v0 = this._formationSpeed;
-    const speed = this._formationSpeed = Math.min(this.paceAt(lead), v0 + 1.8 * h, Math.sqrt(4 * remain));
-    const pull = clamp(0.12 + 0.3 * (speed - v0) / (1.8 * h), 0, 0.5);      // the throttle that goes with it, to be heard
-    const ds = Math.min(speed * h, remain);
-    this._formationProgress += ds;
-    if (L - this._formationProgress < 0.005) {
+    // A 2 m/s² stop integrated over the tick, down to the marked grid position.
+    const remain = this._lane.length - this._formationProgress, old = this._formationSpeed;
+    const v = this._formationSpeed = Math.min(this.paceAt(this.cars[0].s), old + 1.8 * h, Math.max(0, Math.sqrt(4 * remain) - 2 * h));
+    this._formationProgress += Math.min((v + old) * h / 2, remain);
+    if (this._lane.length - this._formationProgress < 0.00002) {
       this._placeOnGrid();
       this._setPhase('grid');
       return;
     }
-    const gridBlend = 1 - smoothstep(0, 75, Math.min(this._formationProgress, L - this._formationProgress));
-    for (const c of this.cars) {
-      const box = this.grid[c.index], s = box.s + this._formationProgress;
-      const d = lerp(c.line.offsetAt(s), box.d, gridBlend);
-      const px = c.pos[0], py = c.pos[1], pz = c.pos[2];
-      const qx = c.quat[0], qy = c.quat[1], qz = c.quat[2], qw = c.quat[3];
-      c.reset(s, d, speed);
-      c.startPhase = true;
-      c.pPos[0] = px; c.pPos[1] = py; c.pPos[2] = pz;
-      c.pQuat[0] = qx; c.pQuat[1] = qy; c.pQuat[2] = qz; c.pQuat[3] = qw;
-      // the wheels turned into the road's bend (steer: + = right, the curvature + = left), the same all through a step
-      const steer = -Math.atan(c.p.wheelbase * this.track.frame(s).k);
-      c.steerAngle = steer; c.steer = clamp(steer / c.p.steerLock, -1, 1); c.throttle = pull;
-      for (const w of c.wheels) { w.pSpin = w.spin; w.spin += ds / w.radius; if (w.front) w.steer = w.pSteer = steer; }
-      c.raceDist = s;
-    }
+    for (const c of this.cars) followFormation(c, this._lane, this._formationProgress, v, (v - old) / h, h);
   }
 
   _gridStep(h) {
@@ -454,7 +421,7 @@ class Race {
         pl.aiActive = false;
         pl.assists = pl._humanAssists;
         this._applyInput(pl, input);
-        pl.step(h);
+        pl.step(h, this.weather.rateAt(this.time));
         pl.collideWalls(h);
         collideCars(this);
         for (const c of this.cars) if (c !== pl) {
@@ -495,10 +462,19 @@ class Race {
   clearEvents() { this.events.length = 0; }
   setAssists(a) { if (this.player) mergeAssists(this.player._humanAssists, a); }
 
+  // Distance the field still has to travel, including the short run-up of
+  // a rolling race. Clients receive unwrapped track progress from the host.
+  get formationLeft() {
+    if (this.phase !== 'formation') return 0;
+    if (!this.standingStart) return Math.max(0, this.rollingGate - this.cars[0].raceDist);
+    if (this.control) return this._lane.length - this._formationProgress;
+    return Math.max(0, this.grid[0].s + this.track.length - this.cars[0].raceDist);
+  }
+
   get playerControl() { const p = this.player; return !!p && this.phase === 'racing' && !p.finished; }
 
   // Advances the race by real time dt (seconds), applying the human input.
-  step(dt, input) {
+  step(dt, input, onTick) {
     if (dt > 0.1) dt = 0.1;
     if (this.phase === 'grid' && this.control && !this.lemans) {
       const up = !!input?.shiftUp;
@@ -517,12 +493,19 @@ class Race {
       this._prevUp = up; this._prevDown = down;
     }
     this._input = input || null;
-    this.acc += dt;
-    const h = this.h;
-    if (this.acc >= h) {
-      do { this._fixed(h); this.acc -= h; } while (this.acc >= h);
-      this._interactHit = false;
+    const keys = input?.keyPath, h = this.h, carried = this.acc, acc = carried + dt;
+    // A frame landing within a picosecond of a tick counts as exact.
+    // Subtract the whole interval once to avoid losing a tick to roundoff.
+    const n = Math.floor((acc + 1e-12) / h);
+    for (let i = 1; i <= n; i++) {
+      keys?.sample(i * h - carried, this.player?.speed, input);
+      // Contact backs remote cars up from their predicted end-of-frame poses.
+      this.acc = acc - (i - 1) * h;
+      this._fixed(h); onTick?.(h);
     }
+    if (n) this._interactHit = false;
+    keys?.sample(dt, this.player?.speed, input);
+    this.acc = Math.max(0, acc - n * h);
     this.alpha = this.acc / h;
   }
 
@@ -578,7 +561,7 @@ class Race {
         if (this.time < c.ai.reaction) continue;
         c.ai.reaction = 0;
       }
-      c.step(h);
+      c.step(h, c.aiActive ? 0 : this.weather.rateAt(this.time));
       c.collideWalls(h);
       if (!this._sound(c)) this.respawn(c);      // (before any other car can read it)
       // (put back on the road: solid again after a moment, but not while inside another car)
@@ -641,8 +624,7 @@ class Race {
     const W = this.weather, wx = this._wx, std = this.track.def?.laps ?? 3, noise = mulberry32((this.seed ^ 0x7e57a11) >>> 0);
     const water = (t) => W.sample(t, wx).water;
     for (const c of this.cars) {
-      // (a driver's lap over the lap its plan adds up to: game/trial.js MEDAL_PACE)
-      const lapSeconds = 1.09 * c.line.lapTime(c.ai.profile), stdSeconds = std * lapSeconds, raceSeconds = this.duration || this.laps * lapSeconds;
+      const lapSeconds = c.line.plannedLap(c.ai.profile), stdSeconds = std * lapSeconds, raceSeconds = this.duration || this.laps * lapSeconds;
       const id = c.isPlayer && COMPOUND_IDS.includes(o.compound) ? o.compound
         : pickCompound({ raceSeconds, stdSeconds, difficulty: this.difficulty, water, noise: c.isPlayer ? null : () => (noise() - 0.5) * 0.008 });
       fitTyres(c, id, { stdSeconds, raceSeconds, lapSeconds, length: this.track.length });
@@ -801,15 +783,9 @@ class Race {
     }
   }
 
-  // ------------------------------------------------------------------------------------ track limits
-  // The barriers have openings, and a car can drive out through one onto the open ground. Out there its lap distance
-  // would still come from the nearest stretch of track, so cutting across country to another part of the circuit
-  // would count as having driven there. So a car beyond the barrier line (beside the pits: the pit lane's far edge)
-  // is out of the circuit: its timing stops (_timing), the driver is warned (car.outside, car.outLeft: seconds
-  // left), and it is put back where it left when it has not rejoined in time, or rejoins somewhere that gains it
-  // distance it did not drive. Each machine puts back the cars it simulates. For another machine's car the timing
-  // waits for that, 3 s longer than the car had; then the host takes the car and puts it back itself (its AI has it
-  // until the driver's machine asks for it again), and a client goes by where the host has it.
+  // Suspend timing outside the barrier or pit lane boundary. Nearest-track projection alone would credit
+  // shortcuts. Restore the exit point on timeout or an unearned distance gain. Allow remote owners three extra
+  // seconds before the host takes over. Clients defer to that correction.
   _limits(dt) {
     if (this.phase !== 'racing' && this.phase !== 'finished') return;
     const tr = this.track, n = tr.n, fr = this._fr;
@@ -1042,13 +1018,8 @@ class Race {
     this.events.push({ type: 'respawn', car: car.index, limits });
   }
 
-  // ------------------------------------------------------------------------------------ results
-  // Finished cars carry real times; cars still running get a projected finish (provisional: true), never earlier than
-  // now. Every time includes the car's penalty. The order is by the laps a car is classified with (flagLaps), then by
-  // time: while the session is open a running car is taken to go the full distance (in a timed race, to finish the lap
-  // it is on), so it stands ahead of a finished car whose penalty puts it behind; once the session is over
-  // (race.complete) it has the laps it did. A timed race's finishers have the laps they took the flag with, so a car
-  // lapped by then is classified laps down (lapsDown: how many fewer than the winner). Disqualified cars are last.
+  // Classify by flag laps, then time including penalties, with disqualifications last. Project a running car to
+  // race distance or its current timed lap, never earlier than now. Once complete, count only laps driven.
   getClassification() {
     const cars = this.cars, L = this.track.length, timed = !!this.duration;
     const rows = [];

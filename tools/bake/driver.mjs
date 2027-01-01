@@ -1,19 +1,33 @@
 // The driver's figure as world/people/assets.js loads it: the near and far lists of figure.js, and a distant one.
-import { simplifyCarMesh } from './lods.mjs';
+import { MeshoptSimplifier } from 'meshoptimizer/simplifier';
 import { octahedral, writeLevel, writeWalk } from './meshcode.mjs';
 import { readDriverBody } from './driverbody.mjs';
 import { BUILD_RANGE, COLUMNS, PATTERN_RANGE, PZONE, SEAT_RANGE } from '../../src/world/people/assets.js';
 import { buildFigure } from '../../src/world/people/figure.js';
 
-// A third index list for drivers a few dozen pixels tall, most of a field: the far mesh with the edges of its overall,
-// gloves, hood and shell collapsed onto vertices they already have (so few triangles: at most), belts first as in the
-// others. Boots, visor and fittings are small, and stay. (Zones moved clear of the car's, whose lamps it spares.)
+await MeshoptSimplifier.ready;
+
+// Keep belts first and every small fitting. Score collapses on both shapes of the cloth so
+// folds and joints remain visible as the figure climbs into the car.
 const DISTANT = new Map([[PZONE.SUIT, 1900], [PZONE.GLOVE, 640], [PZONE.BALACLAVA, 160], [PZONE.SHELL, 1100]]);
 function distantFigure(M) {
-  const { indices, belts } = M.far, zones = M.zones.map((z) => z + 128), kept = [], thinned = new Map([...DISTANT.keys()].map((z) => [z, []]));
-  for (let t = belts; t < indices.length; t += 3) (thinned.get(M.zones[indices[t]]) || kept).push(indices[t], indices[t + 1], indices[t + 2]);
-  const out = [...indices.subarray(0, belts), ...kept];
-  for (const [zone, list] of thinned) for (const v of simplifyCarMesh({ positions: M.positions, normals: M.normals, zones, indices: Uint32Array.from(list) }, DISTANT.get(zone)).indices) out.push(v);
+  const { indices, belts } = M.far, out = Array.from(indices.subarray(0, belts));
+  const groups = new Map([...DISTANT.keys()].map(z => [z, []]));
+  for (let t = belts; t < indices.length; t += 3) {
+    const v = indices[t];
+    (groups.get(M.zones[v]) ?? out).push(v, indices[t + 1], indices[t + 2]);
+  }
+  const pose = new Float32Array(M.count * 9);
+  for (let i = 0; i < M.count; i++) for (let k = 0; k < 3; k++) {
+    const j = 3 * i + k;
+    pose[i * 9 + k] = M.normals[j]; pose[i * 9 + k + 3] = M.seat[j]; pose[i * 9 + k + 6] = M.seatNormals[j];
+  }
+  for (const [zone, list] of groups) {
+    const [level] = MeshoptSimplifier.simplifyWithAttributes(Uint32Array.from(list), M.positions, 3, pose, 9,
+      [0.15, 0.15, 0.15, 0.7, 0.7, 0.7, 0.15, 0.15, 0.15], null, DISTANT.get(zone) * 3, 1,
+      ['Sparse', 'Permissive', 'PreserveFolds']);
+    for (const i of level) out.push(i);
+  }
   return { indices: Uint32Array.from(out), belts };
 }
 

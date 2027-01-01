@@ -3,19 +3,24 @@
 // buffer; a compute pass sorts the visible ones each frame into per-view, per-type, per-LOD lists that are drawn with
 // indirect draws: full mesh near and hemi-octahedral impostors (baked on the GPU at load from the full mesh: albedo,
 // normal, depth) in the distance for trees, full and reduced mesh for the undergrowth, with dithered cross-fades.
-import { gpu, shader, FULLSCREEN_VS, renderPipeline, computePipeline, buffer, uniformBuffer, sampler, bindGroup } from '../../gpu/device.js';
-import { frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, V } from '../../render/common.js';
+import { layoutGroup, gpu, shader, FULLSCREEN_VS, renderPipeline, computePipeline, computePassPipeline, buffer, uniformBuffer, sampler, bindGroup, bindLayout, pipelineLayout } from '../../gpu/device.js';
+import { MIRROR_SLOTS } from '../../render/mirrors.js';
+import { albedoEncoder, paintAlbedo } from '../../gpu/albedo.js';
+import { frameBindGroupLayout, gbufferPipeline, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, V } from '../../render/common.js';
 import { createFoliageTextures, buildMips, downsamplePipeline, createAlbedoNormalPair, createMsaaTargets, msaaResolvePass, FOLIAGE_TRANS, LEAF_ROUGH } from './foliagetex.js';
 import { inPieces } from '../../core/pieces.js';
 import { growVegetation } from './treegen.js';
-import { VEG_WGSL, IMP_WGSL, CROWN_DEPTH, CULL_WGSL, IMP, LEAF_THIN, MAX_TYPES, VIEWS } from './shaders.js';
+import { VEG_WGSL, IMP_WGSL, CROWN_DEPTH, CULL_WGSL, IMP, OUTLINE, LEAF_THIN, MAX_TYPES, VIEWS, LOD_BASE, BLOCKS, MESH_LIMIT } from './shaders.js';
 import { TERRAIN, blocked } from '../terrain/terraingen.js';
 import { cross } from '../geom.js';
 import { mulberry32, hash2, smoothstep, clamp } from '../../core/math.js';
 
 const TYPE_FLOATS = 28;        // floats per type in the type table (seven vec4)
 const DRAW_STRIDE = 256;
-const CULL_BYTES = 48 + 30 * 16 + 64 + 16 + 16;
+// WebGPU's dynamic offset overload can read one element of this table.
+// A busy forest submits hundreds of draws across cascades and rear views.
+const OFFSETS = Uint32Array.from({ length: Math.max(BLOCKS + MIRROR_SLOTS * 5, IMP.F ** 2) * MAX_TYPES }, (_, i) => i * DRAW_STRIDE);
+const CULL_BYTES = 640 + MIRROR_SLOTS * 16;
 // per quality: LOD distance scale of the trees and of the undergrowth, undergrowth density
 const QUALITY = { low: [0.7, 0.55, 0.35], medium: [0.8, 0.75, 0.7], high: [1, 1, 1], ultra: [1.5, 1.4, 1] };
 
@@ -25,12 +30,15 @@ function vnoise(x, z) {
   const a = hash2(ix, iz), b = hash2(ix + 1, iz), c = hash2(ix, iz + 1), d = hash2(ix + 1, iz + 1);
   return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
 }
-// hemi-octahedral direction of frame (i, j) on an F x F grid
-function hemiDec(u, v) {
-  const tx = u * 2 - 1, ty = v * 2 - 1, px = (tx + ty) / 2, pz = (tx - ty) / 2;
-  const y = Math.max(0, 1 - Math.abs(px) - Math.abs(pz)), l = Math.hypot(px, y, pz);
-  return [px / l, y / l, pz / l];
-}
+// The hemi-octahedral frame directions are identical for every species.
+// Only the crown's projected height and radius depend on the tree.
+const FRAMES = Array.from({ length: IMP.F ** 2 }, (_, i) => {
+  const tx = (i % IMP.F) / (IMP.F - 1) * 2 - 1, ty = Math.floor(i / IMP.F) / (IMP.F - 1) * 2 - 1;
+  const x = (tx + ty) / 2, z = (tx - ty) / 2, y = Math.max(0, 1 - Math.abs(x) - Math.abs(z));
+  const len = Math.hypot(x, y, z), d = [x / len, y / len, z / len], l = Math.hypot(d[2], d[0]);
+  const right = l > 1e-4 ? [d[2] / l, 0, -d[0] / l] : [1, 0, 0];
+  return { basis: [...right, 0, ...cross(d, right), 0, ...d, 0], sin: d[1], cos: Math.sqrt(Math.max(0, 1 - d[1] ** 2)) };
+});
 
 class Trees {
   constructor(track, sampler_) {
@@ -46,7 +54,7 @@ class Trees {
   *_place(types) {
     const T = TERRAIN, sm = this.sampler, track = this.track, env = this.env, TS = track.def.env.trees;
     const roles = {};
-    types.forEach((t, i) => { (roles[t.def.role] = roles[t.def.role] || []).push(i); });
+    types.forEach(({ def }, i) => (roles[def.role] ??= []).push(i));
     const pick = (role, r) => { const l = roles[role]; return l[Math.min(l.length - 1, Math.floor(r * l.length))]; };
     const per = types.map(() => []);
     const add = (t, x, y, z, yaw, scale, seed, tint) => {
@@ -58,8 +66,7 @@ class Trees {
       per[t].push(x, y, z, yaw, scale, t, seed, tint);
     };
     const rnd = mulberry32(90210);
-    // Keep new understorey placements independent of the surveyed stands.
-    const under = mulberry32(731041);
+    // Draw a fixed number per candidate. Rejecting one root must not move the rest of the circuit.
     const info = {}, loc = {};
     const melezes = TS.larches ? [track.sOf(TS.larches[0]), track.sOf(TS.larches[1])] : [0, -1];
     const okGround = (x, z, minBeyond) => {
@@ -74,6 +81,7 @@ class Trees {
     // The mantle of a wood: a closed belt of thickets along its rim, waist to twice head high and as uneven as the light
     // they got, brambles running out of it into the grass. ox, oz: the way out of the wood; a hedgerow has none.
     const mantle = (x, z, ox, oz) => {
+      const under = mulberry32(731041 ^ Math.imul(Math.floor(4 * x), 8191) ^ Math.floor(4 * z));
       // the rim runs along the axis on which the wood goes on both ways
       let along = 0, most = -1;
       for (let k = 0; k < 4; k++) {
@@ -105,7 +113,7 @@ class Trees {
       const grove = vnoise(x / 70 + 11, z / 70 + 5);
       if (r < (rim ? 0.24 : 0.09)) return 'birch';
       const dark = env === 'upland' ? 'spruce' : 'pine', share = env === 'upland' ? smoothstep(0.42, 0.56, grove) * 0.93 : 0.85 - smoothstep(0.27, 0.71, grove) * 0.6;
-      const sp = rnd() < share * (rim && env !== 'upland' ? 0.6 : 1) ? dark : 'broad';
+      const sp = hash2(Math.floor(x), Math.floor(z)) < share * (rim && env !== 'upland' ? 0.6 : 1) ? dark : 'broad';
       return rim ? sp + 'Edge' : sp;
     };
     const spacing = 5.2, n = Math.floor(T.nearSize / spacing);
@@ -158,12 +166,12 @@ class Trees {
           const b = 6.5 + 40 * Math.pow(rsm(), 1.6), along = (rsm() - 0.5) * step;
           const d = sg * (edgeD + b);
           const x = tr.px[i] + tr.lx[i] * d - tr.lz[i] * along, z = tr.pz[i] + tr.lz[i] * d + tr.lx[i] * along;
-          const ra = rsm(), rb = rsm(), rc = rsm();
+          const ra = rsm(), rb = rsm(), rc = rsm(), chance = rsm(), yaw = rsm(), seed = rsm(), tint = rsm();
           const dens = sm.forest(x, z);
           if (dens < 0.25) continue;
           // plants grow in patches
           const patch = vnoise(x / 13 + 5.3, z / 13 + 1.1);
-          if (rsm() > smoothstep(0.25, 0.7, patch) + 0.15) continue;
+          if (chance > smoothstep(0.25, 0.7, patch) + 0.15) continue;
           const isSapling = dens >= 0.35 && ra >= 0.6 && ra < 0.68 && roles.sapling;
           const y = okGround(x, z, isSapling ? 7.5 : 6.5);
           if (!Number.isFinite(y)) continue;
@@ -176,7 +184,7 @@ class Trees {
           else if (ra < 0.78) { t = pick('stump', rb); sc = 0.7 + 0.6 * rc; sink = 0.08; }
           else if (ra < 0.84 && roles.rock) { t = pick('rock', rb); sc = 0.35 + 1.1 * rc * rc; sink = 0.25 * sc; }
           else { t = pick('fern', rb); sc = 0.6 + 0.5 * rc; }
-          add(t, x, y - sink, z, rsm() * 6.283, sc, rsm(), rsm());
+          add(t, x, y - sink, z, yaw * 6.283, sc, seed, tint);
         }
       }
     }
@@ -193,12 +201,13 @@ class Trees {
           const i = Math.floor((s + u) / tr.ds);
           const w = sign * (d + u * turn + 1.4 * (field() - 0.5));
           const x = tr.px[i] + tr.lx[i] * w, z = tr.pz[i] + tr.lz[i] * w;
-          if (sm.forest(x, z) > 0.22 || field() < 0.095) continue;
+          const chance = field(), scale = field(), type = field(), yaw = field(), seed = field(), tint = field();
+          if (sm.forest(x, z) > 0.22 || chance < 0.095) continue;
           const y = okGround(x, z, 11);
           if (!Number.isFinite(y)) continue;
           const tree = Math.abs(u - oak) < 2.1;
-          const size = tree ? 0.61 + field() * 0.25 : h * (0.62 + field() * 0.55 + 0.16 * Math.sin(u * 0.19));
-          add(pick(tree ? 'broadEdge' : 'thicket', field()), x, y - 0.1, z, Math.atan2(-tr.lx[i], -tr.lz[i]) + (field() - 0.5) * 0.6, size, field(), field());
+          const size = tree ? 0.61 + scale * 0.25 : h * (0.62 + scale * 0.55 + 0.16 * Math.sin(u * 0.19));
+          add(pick(tree ? 'broadEdge' : 'thicket', type), x, y - 0.1, z, Math.atan2(-tr.lx[i], -tr.lz[i]) + (yaw - 0.5) * 0.6, size, seed, tint);
         }
         s += span + 15 + field() * 63;
       }
@@ -207,78 +216,74 @@ class Trees {
   }
 
   // farDepth: view of the renderer's depth pyramid (render/fardepth.js)
-  async init(farDepth) {
+  // Placement is already grouped by species. Upload directly and keep only the
+  // trees and tall hedges until the reflection grid is built.
+  _upload(per) {
+    let count = 0, tall = 0;
+    const typeBase = per.map((a, t) => {
+      const base = count;
+      count += a.length / 8;
+      if (this.types[t].def.imp) tall += a.length;
+      return base;
+    });
+    this.count = count;
+    const trees = new Float32Array(tall);
+    // The longest mesh band ends before 221 m even on Ultra
+    // (130 + 7 m for rocks, ×1.4 ×1.15). It fits in at most 3 × 3
+    // cells around the eye. Reserve room for the densest nine.
+    const cells = new Map();
+    this.instBuf = buffer('veg-instances', Math.max(1, count) * 32, GPUBufferUsage.STORAGE, dest => {
+      const inst = new Float32Array(dest);
+      let cursor = 0;
+      per.forEach((a, t) => {
+        const start = typeBase[t] * 8;
+        inst.set(a, start);
+        for (let j = start; j < start + a.length; j += 8) {
+          const key = Math.floor(inst[j] / MESH_LIMIT) * 65536 + Math.floor(inst[j + 2] / MESH_LIMIT);
+          cells.set(key, (cells.get(key) || 0) + 1);
+        }
+        if (this.types[t].def.imp) {
+          trees.set(inst.subarray(start, start + a.length), cursor);
+          cursor += a.length;
+        }
+      });
+    });
+    this.poseCount = [...cells.values()].sort((a, b) => b - a).slice(0, 9).reduce((a, b) => a + b, 0);
+    return { typeBase, trees };
+  }
+
+  async init(farDepth, main) {
+    this.tallFrom = -1;
     const d = gpu.device;
     const ft = await createFoliageTextures(), veg = await inPieces(growVegetation(this.env));
-    this.foliage = ft;
     this.types = veg.types; this.quadFirst = veg.quadFirst; this.hull = veg.hull;
     this.mesh = veg.mb.upload('vegetation');
-    const nT = this.types.length;
-    // ---- instances, sorted by type
-    const per = await inPieces(this._place(this.types));
-    const counts = per.map((a) => a.length / 8), N = counts.reduce((a, b) => a + b, 0);
-    this.count = N;
-    const inst = new Float32Array(Math.max(1, N) * 8);
-    const typeBase = [];
-    let o = 0;
-    for (let t = 0; t < nT; t++) { typeBase.push(o / 8); inst.set(per[t], o); o += per[t].length; }
-    this.instBuf = buffer('veg-instances', inst, GPUBufferUsage.STORAGE);
-    // the trees and tall hedges a reflection can meet (render/rtscene.js treeGrid): all but the undergrowth
-    this.standing = {
-      types: this.types.map((t) => t.bounds), origin: TERRAIN.nearOrigin, size: TERRAIN.nearSize,
-      trees: inst.filter((v, i) => this.types[inst[(i & ~7) + 5]].def.imp),
-    };
-    // One cutoff word per plant, then three lists (full, reduced, impostor) per view: the main one and each cascade
-    // (and a last block: main-view impostors beyond the shadow cascades)
-    const visBlocks = 1 + 3 * VIEWS + 1;
-    this.farBlock = visBlocks - 1;
-    this.visBuf = buffer('veg-visible', visBlocks * Math.max(1, N) * 4, GPUBufferUsage.STORAGE);
+    const { typeBase, trees } = this._upload(await inPieces(this._place(this.types)));
+    const N = this.count;
+    // One packed plant index and fade per list entry. The main and
+    // mirror submissions reuse both the list storage and the sway records.
+    const outline = Math.ceil(BLOCKS * Math.max(1, N) / 64) * 64; // 256-byte binding alignment
+    const rows = IMP.F * IMP.F * (IMP.ROWS + 1);
     // ---- per-type table
     let layer = 0;
     const tdata = new Float32Array(MAX_TYPES * TYPE_FLOATS);
     this.types.forEach((ty, t) => {
-      const def = ty.def, P = ty.P, b = ty.bounds;
+      const { def, P, bounds: b } = ty, leaf = P.layer, [near, far] = def.lod;
       ty.layer = def.imp ? layer++ : -1;
-      const small = !def.imp;
-      // Trees go from the full mesh straight to the impostor (baked from the full mesh) at 70 m, at 1080p / 55 deg
-      // (scaled by quality, size and renderer.lodScale in the cull pass), over a dithered band a fifth of that wide;
-      // the shadow cascades draw them at the same LOD with the same dither, except that the two coarse cascades take
-      // the reduced mesh, the same layout thinned (treegen.js), where the view has the full one. (The main view has no
-      // reduced-mesh band: thinning changes the dappled light a crown lets through onto the trees nearer the camera,
-      // and with the casters following the view the LOD error in motion would rise from 3.1 to 5.3.) Undergrowth:
-      // full, reduced, then a fade-out.
-      tdata.set(small ? [...def.lod, 6, 14] : [def.lod[0], def.lod[0], def.lod[0] * 0.2, def.lod[0] * 0.2], t * TYPE_FLOATS);
-      tdata.set([b.rh, b.y0, b.y1, ty.layer], t * TYPE_FLOATS + 4);
-      const bark = P.bark || [0.8, 0.7, 0.6];
-      ty.tone = [bark[0], bark[1], bark[2], P.layer !== undefined ? FOLIAGE_TRANS[P.layer] : 0];       // bark colour, foliage translucency
-      tdata.set(ty.tone, t * TYPE_FLOATS + 8);
-      // misc.z: the foliage roughness vegSurface gives this type's leaves (shaders.js), for its impostor
-      const rough = P.layer === undefined ? 0.5 : LEAF_ROUGH[P.layer];
-      tdata.set([typeBase[t], def.shadow, rough, small ? 1 : 0], t * TYPE_FLOATS + 12);
-      tdata.set(b.prof, t * TYPE_FLOATS + 16);
-      tdata.set(b.stem, t * TYPE_FLOATS + 22);
-      // the mean of what vegSurface reads texel by texel from the atlas, for the impostor
-      tdata[t * TYPE_FLOATS + 24] = P.layer === undefined ? 1 : LEAF_THIN[0] + (LEAF_THIN[1] - LEAF_THIN[0]) * ft.thinness[P.layer];
+      // Mesh to impostor for trees, full to reduced to culled for small
+      // plants. The second shadow cascade also uses thinned branches.
+      const lod = def.imp ? [near, near, near * 0.2, near * 0.2] : [near, far, 6, 14];
+      ty.tone = [...(P.bark || [0.8, 0.7, 0.6]), FOLIAGE_TRANS[leaf] ?? 0];
+      // Match the mesh's average transmission and roughness in the atlas.
+      const thin = leaf === undefined ? 1 : LEAF_THIN[0] + (LEAF_THIN[1] - LEAF_THIN[0]) * ft.thinness[leaf];
+      tdata.set([...lod, b.rh, b.y0, b.y1, ty.layer, ...ty.tone,
+        typeBase[t], def.shadow, LEAF_ROUGH[leaf] ?? 0.5, +!def.imp, ...b.prof, ...b.stem, thin], t * TYPE_FLOATS);
     });
     this.impLayers = layer;
+    this.visBuf = buffer('veg-visible', (outline + rows * layer) * 4, GPUBufferUsage.STORAGE);
+    this.poses = buffer('veg-sway', Math.max(1, this.poseCount) * 32, GPUBufferUsage.STORAGE);
     this.typeBuf = buffer('veg-types', tdata, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
-    // ---- indirect args and per-draw uniforms: slot = (view * types + type) * 3 + lod
-    const slots = (VIEWS + 1) * nT * 3;
-    this.argsTemplate = new Uint32Array(slots * 5 + 4);
-    this.argsTemplate[slots * 5] = 3;       // the crown-depth triangle, drawn when the cull keeps a main-view impostor
-    const du = new Uint32Array(slots * DRAW_STRIDE / 4);
-    for (let v = 0; v < VIEWS; v++) for (let t = 0; t < nT; t++) for (let l = 0; l < 3; l++) {
-      // (impostors: the hull in the main view, a plain quad in the shadow maps, where the sun looks down on the crowns)
-      const slot = (v * nT + t) * 3 + l, r = l < 2 ? this.types[t].ranges[l] : v ? { first: this.quadFirst, count: 6 } : this.hull;
-      this.argsTemplate.set([r.count, 0, r.first, 0, 0], slot * 5);
-      du.set([(1 + 3 * v + l) * N + typeBase[t], l, v, l === 2 && v > 0 ? 1 : 0], slot * DRAW_STRIDE / 4);
-    }
-    // the far main-view impostors (CULL_WGSL emitFar) have their own slots after the others
-    for (let t = 0; t < nT; t++) {
-      const slot = (VIEWS * nT + t) * 3;
-      this.argsTemplate.set([6, 0, this.quadFirst, 0, 0], slot * 5);
-      du.set([this.farBlock * N + typeBase[t], 2, 0, 1], slot * DRAW_STRIDE / 4);       // (w = 1: a plain quad, vs_imp)
-    }
+    const du = this._drawTables(N, typeBase, outline, rows);
     this.argsBuf = buffer('veg-args', this.argsTemplate, GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC);
     this.drawBuf = buffer('veg-draw', du, GPUBufferUsage.UNIFORM);
     this.cullU = uniformBuffer('veg-cull', CULL_BYTES);
@@ -287,118 +292,143 @@ class Trees {
     this.cullU32 = new Uint32Array(this.cullData);
     // ---- impostor atlases
     const F = IMP.F, AW = F * IMP.FW, AH = F * IMP.FH;
-    this.impMips = 5;
-    ({ albedo: this.impA, normal: this.impN } = createAlbedoNormalPair('veg-imp', AW, AH, Math.max(1, this.impLayers), this.impMips));
-    this.dummy = d.createTexture({ label: 'veg-dummy', format: 'rgba8unorm', size: [1, 1, 1], usage: GPUTextureUsage.TEXTURE_BINDING });
+    ({ albedo: this.impA, normal: this.impN } = createAlbedoNormalPair('veg-imp', AW, AH, Math.max(1, layer), 5));
 
     // ---- pipelines
     const VF = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT;
-    this.layout = d.createBindGroupLayout({
+    this.layout = bindLayout({
       label: 'veg',
       entries: [
         { binding: 0, visibility: VF, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 16 } },
-        { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
-        { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        ...[1, 2, 3].map(binding => ({ binding, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } })),
         { binding: 4, visibility: VF, buffer: { type: 'uniform' } },
         ...[5, 6, 7, 8].map((binding) => ({ binding, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d-array' } })),
         { binding: 9, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
       ],
     });
-    const group = (impA, impN) => d.createBindGroup({
-      layout: this.layout,
-      entries: [
-        { binding: 0, resource: { buffer: this.drawBuf, size: 16 } },
-        { binding: 2, resource: { buffer: this.instBuf } }, { binding: 3, resource: { buffer: this.visBuf } }, { binding: 4, resource: { buffer: this.typeBuf } },
-        { binding: 5, resource: ft.albedo.createView({ dimension: '2d-array' }) }, { binding: 6, resource: ft.normal.createView({ dimension: '2d-array' }) },
-        { binding: 7, resource: impA.createView({ dimension: '2d-array' }) }, { binding: 8, resource: impN.createView({ dimension: '2d-array' }) },
-        { binding: 9, resource: sampler('anisoClamp') },
-      ],
-    });
+    const arrayView = t => t.createView({ dimension: '2d-array' });
+    const group = (impA, impN) => layoutGroup(this.layout, [
+      { buffer: this.drawBuf, size: 16 }, this.poses, this.instBuf, this.visBuf, this.typeBuf,
+      ...[ft.albedo, ft.normal, impA, impN].map(arrayView), sampler('anisoClamp'),
+    ]);
     this.group = group(this.impA, this.impN);
-    this.bakeVegGroup = group(this.dummy, this.dummy);
-    this.bakeLayout = d.createBindGroupLayout({ label: 'veg-bake', entries: [{ binding: 0, visibility: VF, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 80 } }] });
+    this.bakeLayout = bindLayout({ label: 'veg-bake', entries: [{ binding: 0, visibility: VF, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 80 } }] });
     const vm = shader('vegetation', VEG_WGSL), im = shader('impostors', IMP_WGSL), cm = shader('veg-cull', CULL_WGSL);
-    const layout = d.createPipelineLayout({ bindGroupLayouts: [frameBindGroupLayout(), this.layout] });
-    const bakeLayout = d.createPipelineLayout({ bindGroupLayouts: [frameBindGroupLayout(), this.layout, this.bakeLayout] });
-    [this.pipeMG, this.pipeMS, this.pipeIG, this.pipeIF, this.pipeIS, this.pipeBake, this.pipeCull] = await Promise.all([
-      renderPipeline({ label: 'veg-gbuffer', layout, vertex: { module: vm, entryPoint: 'vs', buffers: [VERTEX_LAYOUT] },
-        fragment: { module: vm, entryPoint: 'fs_gbuffer', targets: gbufferTargets() }, primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: DEPTH_MAIN }),
-      renderPipeline({ label: 'veg-shadow', layout, vertex: { module: vm, entryPoint: 'vs_shadow', buffers: [VERTEX_LAYOUT] },
-        fragment: { module: vm, entryPoint: 'fs_shadow', targets: [] }, primitive: shadowPrimitive('none'), depthStencil: depthShadow(4, 3.0) }),
-      renderPipeline({ label: 'veg-imp', layout, vertex: { module: im, entryPoint: 'vs_imp', buffers: [] },
-        fragment: { module: im, entryPoint: 'fs_imp', targets: gbufferTargets() }, primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: DEPTH_MAIN }),
-      renderPipeline({ label: 'veg-imp-far', layout, vertex: { module: im, entryPoint: 'vs_imp', buffers: [] },
-        fragment: { module: im, entryPoint: 'fs_imp_far', targets: gbufferTargets() }, primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: DEPTH_MAIN }),
-      renderPipeline({ label: 'veg-imp-shadow', layout, vertex: { module: im, entryPoint: 'vs_imp', buffers: [] },
-        fragment: { module: im, entryPoint: 'fs_imp_shadow', targets: [] }, primitive: shadowPrimitive('none'), depthStencil: depthShadow(4, 3.0) }),
+    const layout = pipelineLayout(frameBindGroupLayout(), this.layout);
+    const bakeLayout = pipelineLayout(frameBindGroupLayout(), this.layout, this.bakeLayout);
+    const cull = async mirrors => {
+      const pipe = await computePipeline({ label: mirrors ? 'veg-rear' : 'veg-cull',
+        layout: 'auto', compute: { module: cm, entryPoint: 'cull', constants: { mirrors } } });
+      const group = bindGroup(pipe, 0, [this.cullU, this.instBuf, this.visBuf, this.argsBuf, this.typeBuf, farDepth, this.poses, main.ubo]);
+      return { pipe, group };
+    };
+    const shadow = (label, module, vs, fs, buffers) => renderPipeline({
+      label, layout, vertex: { module, entryPoint: vs, buffers }, fragment: { module, entryPoint: fs, targets: [] },
+      primitive: shadowPrimitive(), depthStencil: depthShadow(4, 3),
+    });
+    const impostor = (label, fs) => gbufferPipeline(label, layout, im, { buffers: [], vs: 'vs_imp', fs });
+    const depth = shader('veg-depth', FULLSCREEN_VS + CROWN_DEPTH);
+    [this.pipeMG, this.pipeMS, this.pipeIG, this.pipeIF, this.pipeIS, this.pipeBake, this.mainCull, this.rearCull,
+      this.trimPipe, this.visiblePipe, this.depthPipe, this.downPipe, this.encode] = await Promise.all([
+      gbufferPipeline('veg-gbuffer', layout, vm),
+      shadow('veg-shadow', vm, 'vs_shadow', 'fs_shadow', [VERTEX_LAYOUT]),
+      impostor('veg-imp', 'fs_imp'), impostor('veg-imp-far', 'fs_imp_far'),
+      shadow('veg-imp-shadow', im, 'vs_imp', 'fs_imp_shadow', []),
       renderPipeline({ label: 'veg-bake', layout: bakeLayout, vertex: { module: vm, entryPoint: 'vs_bake', buffers: [VERTEX_LAYOUT] },
         fragment: { module: vm, entryPoint: 'fs_bake', targets: [{ format: 'rgba8unorm-srgb' }, { format: 'rgba8unorm' }] },
         primitive: { topology: 'triangle-list', cullMode: 'none' },
         depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' }, multisample: { count: 4 } }),
-      computePipeline({ label: 'veg-cull', layout: 'auto', compute: { module: cm, entryPoint: 'cull' } }),
-    ]);
-    const depth = shader('veg-depth', FULLSCREEN_VS + CROWN_DEPTH);
-    [this.visiblePipe, this.depthPipe] = await Promise.all([
-      renderPipeline({ label: 'veg-visible', layout, vertex: { module: im, entryPoint: 'vs_imp', buffers: [] },
-        fragment: { module: im, entryPoint: 'fs_imp_visible', targets: gbufferTargets() }, primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: DEPTH_MAIN }),
+      cull(0), cull(1), computePassPipeline('veg-outline', OUTLINE, 'trim'),
+      impostor('veg-visible', 'fs_imp_visible'),
       renderPipeline({ label: 'veg-depth', layout: 'auto', vertex: { module: depth, entryPoint: 'vs_full' },
         fragment: { module: depth, entryPoint: 'fs_depth', targets: [] }, depthStencil: { ...DEPTH_MAIN, depthCompare: 'always' } }),
+      downsamplePipeline(true), albedoEncoder(),
     ]);
-    this.cullGroup = bindGroup(this.pipeCull, 0, [this.cullU, this.instBuf, this.visBuf, this.argsBuf, this.typeBuf, farDepth]);
+    this.baked = !layer;
+    if (layer) {
+      this.dummy = d.createTexture({ label: 'veg-dummy', format: 'rgba8unorm', size: [1, 1, 1], usage: GPUTextureUsage.TEXTURE_BINDING });
+      this.bakeVegGroup = group(this.dummy, this.dummy);
+      this.trimGroup = bindGroup(this.trimPipe, 0, [arrayView(this.impN), { buffer: this.visBuf, offset: outline * 4 }]);
+      this._bakeUniforms();
+    }
+    this.ready = true;
+    return { types: this.types.map(t => t.bounds), origin: TERRAIN.nearOrigin, size: TERRAIN.nearSize, trees };
+  }
+
+  _bakeUniforms() {
     // impostor frame uniforms: per impostor type and frame, the frame basis and extents
-    const FR = F * F, bk = new Float32Array(Math.max(1, this.impLayers) * FR * DRAW_STRIDE / 4);
-    for (const ty of this.types) {
-      if (ty.layer < 0) continue;
-      const b = ty.bounds, hx = b.rh * 1.03 + 0.05, He = b.y1 - b.y0, cy = (b.y0 + b.y1) / 2, rad = Math.hypot(b.rh, He / 2);
-      for (let j = 0; j < F; j++) for (let i = 0; i < F; i++) {
-        const dd = hemiDec(i / (F - 1), j / (F - 1));
-        let r = [dd[2], 0, -dd[0]]; const rl = Math.hypot(r[0], r[2]); r = rl > 1e-4 ? [r[0] / rl, 0, r[2] / rl] : [1, 0, 0];
-        const u = cross(dd, r);
-        const sy = dd[1], cyy = Math.sqrt(Math.max(0, 1 - sy * sy));
-        const hy = 0.5 * (He * cyy + 2 * b.rh * sy) * 1.03 + 0.05;
-        bk.set([...r, 0, ...u, 0, ...dd, 0, hx, hy, cy, rad, ...ty.tone], (ty.layer * FR + j * F + i) * DRAW_STRIDE / 4);
-      }
+    const bk = new Float32Array(this.impLayers * FRAMES.length * DRAW_STRIDE / 4);
+    for (const { layer, bounds: b, tone } of this.types) {
+      if (layer < 0) continue;
+      const hx = b.rh * 1.03 + 0.05, height = b.y1 - b.y0, cy = (b.y0 + b.y1) / 2, radius = Math.hypot(b.rh, height / 2);
+      FRAMES.forEach(({ basis, sin, cos }, i) => {
+        const hy = 0.5 * (height * cos + 2 * b.rh * sin) * 1.03 + 0.05;
+        bk.set([...basis, hx, hy, cy, radius, ...tone], (layer * FRAMES.length + i) * DRAW_STRIDE / 4);
+      });
     }
     this.bakeBuf = buffer('veg-bake-u', bk, GPUBufferUsage.UNIFORM);
-    this.bakeGroup = d.createBindGroup({ layout: this.bakeLayout, entries: [{ binding: 0, resource: { buffer: this.bakeBuf, size: 80 } }] });
-    this.downPipe = await downsamplePipeline();
-    this.planes = new Float32Array(30 * 4);
-    this.baked = false;
-    this.ready = true;
+    this.bakeGroup = layoutGroup(this.bakeLayout, [{ buffer: this.bakeBuf, size: 80 }]);
   }
 
   // Renders every impostor type from F x F directions into its atlas layer (4x MSAA, a random share of the samples per card), then mips.
   _bake(frameGroup) {
     const d = gpu.device, F = IMP.F, AW = F * IMP.FW, AH = F * IMP.FH;
-    if (this.impLayers > 0) {
-      const msaa = createMsaaTargets(AW, AH);
-      const enc = d.createCommandEncoder();
-      for (const ty of this.types) {
-        if (ty.layer < 0) continue;
-        const pass = msaaResolvePass(enc, msaa, this.impA, this.impN, ty.layer, [0.035, 0.06, 0.03, 0], [0.5, 0.5, 0.5, 0.6]);
-        pass.setPipeline(this.pipeBake);
-        pass.setBindGroup(0, frameGroup);
-        pass.setBindGroup(1, this.bakeVegGroup, [0]);
-        pass.setVertexBuffer(0, this.mesh.vb); pass.setIndexBuffer(this.mesh.ib, 'uint32');
-        const r = ty.ranges[0];
-        for (let j = 0; j < F; j++) for (let i = 0; i < F; i++) {
-          pass.setViewport(i * IMP.FW, j * IMP.FH, IMP.FW, IMP.FH, 0, 1);
-          pass.setBindGroup(2, this.bakeGroup, [(ty.layer * F * F + j * F + i) * DRAW_STRIDE]);
-          pass.drawIndexed(r.count, 1, r.first, 0, 0);
-        }
-        pass.end();
+    const paint = paintAlbedo(this.impA, this.encode), msaa = createMsaaTargets(AW, AH);
+    const enc = d.createCommandEncoder();
+    for (const ty of this.types) {
+      if (ty.layer < 0) continue;
+      const pass = msaaResolvePass(enc, msaa, paint, this.impN, ty.layer, [0.035, 0.06, 0.03, 0.6], [0.5, 0.5, 0.5, 0]);
+      pass.setPipeline(this.pipeBake);
+      pass.setBindGroup(0, frameGroup);
+      pass.setBindGroup(1, this.bakeVegGroup, OFFSETS, 0, 1);
+      pass.setVertexBuffer(0, this.mesh.vb); pass.setIndexBuffer(this.mesh.ib, 'uint32');
+      const r = ty.ranges[0];
+      for (let j = 0; j < F; j++) for (let i = 0; i < F; i++) {
+        pass.setViewport(i * IMP.FW, j * IMP.FH, IMP.FW, IMP.FH, 0, 1);
+        pass.setBindGroup(2, this.bakeGroup, OFFSETS, ty.layer * F * F + j * F + i, 1);
+        pass.drawIndexed(r.count, 1, r.first, 0, 0);
       }
-      buildMips(enc, this.downPipe, this.impA, this.impN, this.impLayers, this.impMips);
-      d.queue.submit([enc.finish()]);
-      for (const t of [msaa.msA, msaa.msN, msaa.msD]) t.destroy();
+      pass.end();
+      buildMips(enc, this.downPipe, paint, this.impN, ty.layer);
     }
-    this.bakeBuf?.destroy();
-    this.dummy?.destroy();
+    const trim = enc.beginComputePass({ label: 'veg-outline' });
+    trim.setPipeline(this.trimPipe); trim.setBindGroup(0, this.trimGroup);
+    trim.dispatchWorkgroups(F * F, IMP.ROWS + 1, this.impLayers); trim.end();
+    d.queue.submit([enc.finish()]);
+    this.trimGroup = null;
+    paint.destroy();
+    for (const t of [msaa.msA, msaa.msN, msaa.msD]) t.destroy();
+    this.bakeBuf.destroy(); this.dummy.destroy();
     this.bakeBuf = this.dummy = this.bakeVegGroup = this.bakeGroup = null;
     this.baked = true;
   }
 
-  prepare(renderer, view) {
+  prepare(renderer, view) { this._prepare(renderer, view, renderer.lodScale); }
+  // Slots are contiguous by LOD then type. A mirror needs its own far list
+  // but no shadow lists. Only the small, immutable draw uniforms coexist.
+  _drawTables(N, typeBase, outline, rows) {
+    const nT = this.types.length, main = BLOCKS * nT, rear = MIRROR_SLOTS * 5 * nT;
+    this.argsTemplate = new Uint32Array(main * 5 + 5);
+    this.argsTemplate[main * 5 + 1] = 3;    // draw the crown-depth triangle if the cull kept a main impostor
+    this.mirrorArgs = new Uint32Array(rear * 5 + 1);
+    const du = new Uint32Array((main + rear) * DRAW_STRIDE / 4);
+    for (let i = 0; i < main + rear; i++) {
+      const mirror = i >= main, slot = mirror ? i - main : i;
+      const b = Math.floor(slot / nT), t = i % nT, ty = this.types[t];
+      let v = 0;
+      if (!mirror) while (v + 1 < VIEWS && b >= LOD_BASE[v + 1] + (v >= 2)) v++;
+      const level = mirror ? b % 5 : b - LOD_BASE[v], l = Math.min(level, 2);
+      const r = l < 2 ? ty.ranges[l] : v || level > 2 ? { first: this.quadFirst, count: 6 } : this.hull;
+      (mirror ? this.mirrorArgs : this.argsTemplate).set([r.count, 0, r.first, 0, 0], slot * 5);
+      const shape = v && l === 2 ? outline + rows * ty.layer : +(level > 2);
+      du.set([b * N + typeBase[t], l, v, shape], i * DRAW_STRIDE / 4);
+    }
+    return du;
+  }
+
+  prepareMirrors(renderer, list, lodScale) { this._prepare(renderer, renderer.main, lodScale, list); }
+
+  _prepare(renderer, view, lodScale, mirrors) {
     if (!this.ready || !this.count) return;
     const d = gpu.device;
     if (!this.baked) this._bake(view.group);
@@ -410,45 +440,75 @@ class Trees {
     // by screen-space error asks (Luebke et al. 2002, ch. 4); limited to 0.75..1.15 so native 4K or a narrow view
     // does not multiply the meshes drawn (the meshes in a band grow with the square of the scale: at 1.3, native 4K
     // cost 1 ms more in a forest).
-    const ls = clamp(renderer.lodScale || 1, 0.75, 1.15);
+    const ls = clamp(lodScale || 1, 0.75, 1.15);
     // w: impostors beyond the farthest cascade (no shadow map there) keep the card's depth (fs_imp_far)
     const sp = renderer.shadows.splits, farImp = sp[sp.length - 1] * 1.05;
     f[0] = cam[0]; f[1] = cam[1]; f[2] = cam[2]; f[3] = farImp;
     f[4] = k[0] * ls; f[5] = k[1] * ls; f[6] = k[2];
     // no shadow lists while the sun is down or for cached cascades not refreshed this frame
-    const sunUp = view.data[V.sunDir + 3] > 0.5;
+    const sunUp = !mirrors && view.data[V.sunDir + 3] > 0.5;
+    this.cullPass = mirrors ? this.rearCull : this.mainCull;
     let mask = 0;
     if (sunUp) for (let i = 0; i < 4; i++) if (!renderer.shadows.refresh || renderer.shadows.refresh[i]) mask |= 1 << i;
-    u[8] = this.count; u[9] = sunUp ? VIEWS : 1; u[10] = this.types.length; u[11] = mask;
-    const pl = this.planes;
-    const fill = (v, V) => {
-      for (let p = 0; p < 6; p++) {
-        const o = (v * 6 + p) * 4;
-        if (V && p < V.planeCount) {
-          const vp = V.planes, po = p * 4;
-          pl[o] = vp[po]; pl[o + 1] = vp[po + 1]; pl[o + 2] = vp[po + 2]; pl[o + 3] = vp[po + 3];
-        } else { pl[o] = 0; pl[o + 1] = 0; pl[o + 2] = 0; pl[o + 3] = 1; }
+    u[8] = this.count; u[9] = mirrors ? mirrors.length : sunUp ? VIEWS : 1; u[10] = this.types.length; u[11] = mask;
+    for (let i = 0; i < VIEWS; i++) {
+      const v = mirrors ? mirrors[i]?.mv : i ? renderer.shadows.views[i - 1] : view;
+      const base = 12 + i * 24;
+      if (v) f.set(v.planes, base);
+      if (v && (!i || mirrors)) {
+        // 48 pixels in metres at camera depth. Work relative to the main
+        // eye for precision, with a separate offset for each tilted lens.
+        const a = 156 + 4 * i, pixel = 96 / (v.projNJ[5] * v.height);
+        let w = 0;
+        for (let j = 0; j < 3; j++) {
+          f[a + j] = pixel * v.data[V.camFwd + j];
+          w += f[a + j] * (cam[j] - v.pos[j]);
+        }
+        f[a + 3] = w;
+        // Each lens resolves its own set of branches. The initial broad
+        // cut uses the largest range so it can never drop a smaller view.
+        // Relax the main camera minimum gradually for small images. A
+        // direct proportional cut loses whole branches against the sky.
+        // At 0.1 the closest pair of fade bands is still 2.53 m apart,
+        // safely above the 1 m minimum width assumed by lodInterval.
+        const zoom = v.lodScale ?? ls;
+        f[168 + i] = mirrors ? Math.min(ls, Math.max(zoom, clamp(Math.sqrt(2 * zoom), 0.1, 0.75))) / ls : 1;
       }
-    };
-    fill(0, view);
-    const sv = renderer.shadows.views;
-    this.tallFrom = renderer.shadows.tallFrom || 0;
-    for (let i = 0; i < 4; i++) fill(1 + i, sv[i]);
-    f.set(pl, 12);
+      for (let j = base + 4 * (v?.planeCount || 0); j < base + 24; j += 4) {
+        f[j] = f[j + 1] = f[j + 2] = 0;
+        f[j + 3] = 1;
+      }
+    }
+    const tallFrom = renderer.shadows.tallFrom || 0;
+    // At ~20 pixels per crown the extra geometry costs more than the empty corners.
+    const trimThrough = renderer.shadows.res > 2048 ? 3 : 2;
+    if (this.tallFrom !== tallFrom || this.trimThrough !== trimThrough) {
+      this.trimThrough = trimThrough;
+      this.tallFrom = tallFrom;
+      this.types.forEach(({ def, ranges }, t) => {
+        if (!def.imp) return;
+        for (let v = 1; v < VIEWS; v++) {
+          const stride = this.types.length * 5, slot = LOD_BASE[v] * stride + t * 5;
+          for (let l = v >= 3 ? 1 : 0; l < 2; l++) this.argsTemplate[slot + l * stride] = v <= tallFrom ? ranges[l].woody : ranges[l].count;
+          this.argsTemplate[slot + 2 * stride] = v <= trimThrough ? IMP.ROWS * 6 : 6;
+          this.argsTemplate[slot + 2 * stride + 2] = this.quadFirst + (v <= trimThrough ? 6 : 0);
+        }
+      });
+    }
     // occlusion against last frame's depth, unless the camera cut or the target was just made
     f.set(view.prevViewProjNJ, 12 + 120);
-    f[148] = view.projNJ[0]; f[149] = view.projNJ[5]; f[150] = renderer.resetHistory ? 0 : 1; f[151] = 2.0;
+    f[148] = view.projNJ[0]; f[149] = view.projNJ[5]; f[150] = mirrors || renderer.resetHistory ? 0 : 1; f[151] = 2.0;
     const travel = k === QUALITY.ultra ? null : renderer.shutterTravel;
     f[152] = sp[2]; f[153] = this.tallFrom;
     f[154] = travel ? travel[0] : 0; f[155] = travel ? travel[2] : 0;
     d.queue.writeBuffer(this.cullU, 0, this.cullData);
-    d.queue.writeBuffer(this.argsBuf, 0, this.argsTemplate);
+    d.queue.writeBuffer(this.argsBuf, 0, mirrors ? this.mirrorArgs : this.argsTemplate);
   }
 
   // into the renderer's (or the mirrors') culling pass, after prepare
   cull(pass) {
     if (!this.ready || !this.count) return;
-    pass.setPipeline(this.pipeCull); pass.setBindGroup(0, this.cullGroup);
+    pass.setPipeline(this.cullPass.pipe); pass.setBindGroup(0, this.cullPass.group);
     pass.dispatchWorkgroups(Math.ceil(this.count / 64));
   }
 
@@ -457,7 +517,7 @@ class Trees {
     if (!this.ready || !this.count || !this.impLayers) return;
     if (this.depthSrc !== renderer.depthView) {
       this.depthSrc = renderer.depthView;
-      this.depthGroup = bindGroup(this.depthPipe, 0, [renderer.gViews[1], renderer.gViews[0]]);
+      this.depthGroup = bindGroup(this.depthPipe, 0, [renderer.gViews[2], renderer.gViews[0]]);
     }
     const p = enc.beginRenderPass({ label: 'crown-depth', colorAttachments: [],
       depthStencilAttachment: { view: renderer.depthView, depthLoadOp: 'load', depthStoreOp: 'store' } });
@@ -465,36 +525,31 @@ class Trees {
     p.drawIndirect(this.argsBuf, this.argsTemplate.byteLength - 16); p.end();
   }
 
+  _draw(pass, slot, offset) {
+    pass.setBindGroup(1, this.group, OFFSETS, offset + slot, 1);
+    pass.drawIndexedIndirect(this.argsBuf, slot * 20);
+  }
+
   draw(pass, kind, v, view) {
     if (!this.ready || !this.count) return;
-    const shadow = kind === 'shadow', nT = this.types.length;
+    const shadow = kind === 'shadow', nT = this.types.length, mirror = !shadow && view?.isMirror;
+    const base = mirror ? 5 * view.mirrorIndex : LOD_BASE[v], offset = mirror ? BLOCKS * nT : 0;
     pass.setVertexBuffer(0, this.mesh.vb);
     pass.setIndexBuffer(this.mesh.ib, 'uint32');
     pass.setPipeline(shadow ? this.pipeMS : this.pipeMG);
+    const distant = shadow && v >= 3;
     for (let t = 0; t < nT; t++) {
-      if (shadow && v - 1 > this.types[t].def.shadow) continue;
-      for (let l = 0; l < 2; l++) {
-        const slot = (v * nT + t) * 3 + l;
-        pass.setBindGroup(1, this.group, [slot * DRAW_STRIDE]);
-        pass.drawIndexedIndirect(this.argsBuf, slot * 20);
-      }
+      const { def } = this.types[t];
+      if (shadow && (v - 1 > def.shadow || distant && def.imp)) continue;
+      for (let l = distant ? 1 : 0; l < 2; l++) this._draw(pass, (base + l) * nT + t, offset);
     }
     // (no impostors in a cascade that leaves the crowns to the next one: shadows.js tallFrom)
     if (shadow && v - 1 < this.tallFrom) return;
     pass.setPipeline(shadow ? this.pipeIS : view === this.mainView ? this.visiblePipe : this.pipeIG);
-    for (let t = 0; t < nT; t++) {
-      if (this.types[t].layer < 0) continue;
-      const slot = (v * nT + t) * 3 + 2;
-      pass.setBindGroup(1, this.group, [slot * DRAW_STRIDE]);
-      pass.drawIndexedIndirect(this.argsBuf, slot * 20);
-    }
-    if (shadow) return;
-    pass.setPipeline(this.pipeIF);
-    for (let t = 0; t < nT; t++) {
-      if (this.types[t].layer < 0) continue;
-      const slot = (VIEWS * nT + t) * 3;
-      pass.setBindGroup(1, this.group, [slot * DRAW_STRIDE]);
-      pass.drawIndexedIndirect(this.argsBuf, slot * 20);
+    for (let level = 2; level <= (shadow ? 2 : 4); level++) {
+      if (level === 4) pass.setPipeline(this.pipeIF);
+      const first = (base + level) * nT;
+      for (let t = 0; t < nT; t++) if (this.types[t].layer >= 0) this._draw(pass, first + t, offset);
     }
   }
 }

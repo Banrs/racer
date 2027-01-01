@@ -1,3 +1,6 @@
+import { ZONE } from '../world/carslot.js';
+import { v3add, v3sub, v3cross, m3vec, m3fromAxisAngle } from '../world/people/rigmath.js';
+
 // Collision and distant-light fallback only. The followed car's beams always use triangle depth.
 // In car-local space, with the origin on the road, a low hull with rounded ends supports a
 // narrower canopy. Return the squared distance in unit radii and the closest parameter on
@@ -28,19 +31,54 @@ fn carProfile(p: vec3f, v: vec3f, end: f32, size: vec3f) -> vec2f {
 // the four influence regions onto X and Z once per frame, then intersect two
 // columns in the lighting pass. Shared by the main view and both mirrors.
 const MAX_CAR_OCC = 20, BINS = 128, BIN_M = 8, SUN_REACH = 60;
-const MASK_OFFSET = 12 + MAX_CAR_OCC * 16;
+const PIVOT_OFFSET = 12 + MAX_CAR_OCC * 16, MASK_OFFSET = PIVOT_OFFSET + 4;
 // A separate uniform table keeps the dynamic and static sectors independent.
 // Static IDs outside this prefix use the full proximity mask.
 const STATIC_LAMPS = 256;
 const SECTOR_OFFSET = MASK_OFFSET + BINS * 2 * 4, SECTORS = 64, LOCAL_LAMPS = 32;
 function occluderData() {
   const data = new Float32Array(SECTOR_OFFSET + LOCAL_LAMPS * SECTORS);
+  data.controls = data.subarray(PIVOT_OFFSET, MASK_OFFSET);
   data.masks = new Uint32Array(data.buffer, MASK_OFFSET * 4, BINS * 2 * 4);
   data.sectors = new Uint32Array(data.buffer, SECTOR_OFFSET * 4);
   data.bounds = new Float32Array(MAX_CAR_OCC);                        // radius of the sphere round each car
   data.casters = new Float32Array(MAX_CAR_OCC);                       // what goes with its z axis (WGSL_CAR_U)
   data.places = [];                                                   // which of all the cars each one is (ssr.js)
   return data;
+}
+// Dashboard LCDs stay fixed. A wheel-mounted panel follows the same pivot
+// and angle as the mesh, including any offset from the steering column.
+const pos = [0, 0, 0], normal = [0, 0, 0], rot = new Float64Array(9);
+function instrumentPose(out, model, b, o) {
+  const panel = model.anchors?.wheelDisplay;
+  if (!panel) return;
+  if (out.screen !== panel) {
+    const art = model.articulations?.find(a => a.channel === 'steer');
+    out.screen = panel;
+    out.pivot = art?.pivot || panel.centre;
+    out.mount = art && model.body.parts[model.body.zones.indexOf(ZONE.DISPLAY)] === art.part ? art : null;
+  }
+  const p = out.pivot, a = out.mount;
+  v3cross(normal, panel.right, panel.up);
+  const area = Math.hypot(normal[0], normal[1], normal[2]);
+  if (area < 1e-6) return;
+  let centre = panel.centre;
+  if (a) {
+    const angle = a.angle[0] + (a.angle[1] - a.angle[0]) * b[o + 36];
+    m3fromAxisAngle(rot, a.axis[0], a.axis[1], a.axis[2], angle);
+    centre = v3add(pos, p, m3vec(pos, rot, v3sub(pos, centre, p)));
+    m3vec(normal, rot, normal);
+  }
+  for (let j = 0; j < 3; j++) {
+    const r = o + 4 * j, x = b[r], y = b[r + 1], z = b[r + 2];
+    out.controls[j] = x * p[0] + y * p[1] + z * p[2] + b[r + 3];
+    out[4 + j] = x * centre[0] + y * centre[1] + z * centre[2] + b[r + 3];
+    out[8 + j] = (x * normal[0] + y * normal[1] + z * normal[2]) / area;
+  }
+  out[7] = 4 * area;
+  // Default fill 0..1 (-1 flashes). Ferrari's amber strip uses 2..3 and all red at 4.
+  const fill = b[o + 29];
+  out[11] = model.id === 'ferrari_296gt3' || model.id === 'ferrari_499p' ? (fill < 0 ? 4 : 2 + fill) : fill;
 }
 function bin(d) { return Math.max(0, Math.min(BINS - 1, Math.floor(d / BIN_M + BINS / 2))); }
 function span(masks, base, bit, lo, hi) {
@@ -119,9 +157,16 @@ function indexSectors(cars, lights, masks, offset, first, count) {
 // Per car: origin on the road and half width, x axis and height, y axis and half length, z axis and its model with an eighth
 // of the metres it moves in a frame (carModel, carTravel).
 const WGSL_CAR_U = /* wgsl */`
+// Renderer._carOccluders packs four 16-byte rows per car, origin at ground level.
+struct CarOccluder {
+  origin: vec3f, hx: f32,
+  right: vec3f, height: f32,
+  up: vec3f, hz: f32,
+  back: vec3f, motion: f32,
+}
 struct CarU {
-  head: vec4f, panel: vec4f, panelNormal: vec4f, cars: array<vec4f, ${MAX_CAR_OCC * 4}>,
-  slices: array<vec4u, ${2 * BINS}>,
+  head: vec4f, panel: vec4f, panelNormal: vec4f, cars: array<CarOccluder, ${MAX_CAR_OCC}>,
+  controls: vec4f, slices: array<vec4u, ${2 * BINS}>,
   shadows: array<vec4u, ${LOCAL_LAMPS * SECTORS / 4}>,
 }
 fn occludersAt(p: vec3f) -> vec4u {
@@ -129,19 +174,17 @@ fn occludersAt(p: vec3f) -> vec4u {
   let b = vec2u(clamp(xz, vec2f(0.0), vec2f(${BINS - 1}.0)));
   return carU.slices[b.x] & carU.slices[${BINS}u + b.y];
 }
-fn carModel(w: f32) -> u32 { return u32(w); }
-fn carTravel(w: f32) -> f32 { return fract(w) * 8.0; }
-// Whether p lies on a car: in its box, above the road it stands on.
-fn onCarBody(p: vec3f) -> bool {
-  var mask = occludersAt(p).x;
-  while (mask != 0u) {
-    let i = countTrailingZeros(mask);
-    mask &= mask - 1u;
-    let c0 = carU.cars[i * 4u]; let c1 = carU.cars[i * 4u + 1u]; let c2 = carU.cars[i * 4u + 2u]; let c3 = carU.cars[i * 4u + 3u];
-    let d = p - c0.xyz; let up = dot(d, c2.xyz);
-    if (abs(dot(d, c1.xyz)) < c0.w + 0.05 && up > 0.07 && up < c1.w + 0.3 && abs(dot(d, c3.xyz)) < c2.w + 0.05) { return true; }
-  }
-  return false;
+fn carAxes(c: CarOccluder) -> mat3x3f { return mat3x3f(c.right, c.up, c.back); }
+fn carHalfSize(c: CarOccluder) -> vec3f { return vec3f(c.hx, 0.5 * c.height, c.hz); }
+fn carModel(c: CarOccluder) -> u32 { return u32(c.motion); }
+fn carTravel(c: CarOccluder) -> f32 { return fract(c.motion) * 8.0; }
+// The near list is packed in instance order. A car can be absent if
+// it lies beyond the shadow range. The instance mask fits in head.w.
+fn carSlot(instance: i32) -> i32 {
+  if (instance < 0) { return -1; }
+  let bit = 1u << u32(instance);
+  let present = u32(carU.head.w);
+  return select(-1, i32(countOneBits(present & (bit - 1u))), (present & bit) != 0u);
 }`;
 const WGSL_CAR_INDEX = /* wgsl */`
 ${WGSL_CAR_U}
@@ -160,4 +203,4 @@ fn shadowCasters(lamp: i32, delta: vec2f) -> u32 {
   return carU.shadows[u32(lamp) * ${SECTORS / 4}u + (a >> 2u)][a & 3u];
 }`;
 
-export { WGSL_CAR_PROFILE, WGSL_CAR_U, WGSL_CAR_INDEX, MAX_CAR_OCC, SUN_REACH, occluderData, indexOccluders, indexLampShadows, staticSectors, indexStaticShadows };
+export { WGSL_CAR_PROFILE, WGSL_CAR_U, WGSL_CAR_INDEX, MAX_CAR_OCC, SUN_REACH, occluderData, instrumentPose, indexOccluders, indexLampShadows, staticSectors, indexStaticShadows };

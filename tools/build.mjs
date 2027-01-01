@@ -2,7 +2,7 @@
 // Builds Alpenglow.html from src/: every module reachable from src/main.js, in depth-first dependency order (imports in
 // source order), each wrapped as an entry of the __m registry inside src/index.html.
 //
-//   node tools/build.mjs [--out <file>] [--split <dir>] [--carassets <file>] [--single-player] [--date <version>] [--check]
+//   node tools/build.mjs [--out <file>] [--split <dir>] [--carassets <file>] [--single-player] [--date <version>] [--compact] [--check]
 //
 //   --out        output file (default: Alpenglow.html at the repository root)
 //   --split      for a host that caps the size of a page: write <dir>/index.html without the assets, which it fetches
@@ -12,9 +12,10 @@
 //                    and no embedded race server
 //   --date       the version that the page shows, day/month/year/hour/minute (default: now). A build that changes nothing
 //                else keeps the date of the file on disk
+//   --compact    try Zopfli for the code blocks (optional Python dependency, as in bake.mjs)
 //   --check      build in memory and exit 1 if the file on disk differs semantically (ignoring its date and raw deflate bytes)
 //
-// Code and assets are carried as printable text, base 85 (textBytes in src/core/binary.js): each run of modules is
+// Code and assets are carried as printable text, base 91 (textBytes below): each run of modules is
 // deflated into a <script type=text/plain data-ag=KIND> block, and each asset in src/assets/ that a module names (as a
 // quoted string, e.g. assetBytes('spa_heights.bin')) rides as it is in a <script type=text/plain data-asset=name>
 // block. Assets are compressed already (or not worth compressing), so they are not deflated again. In the page,
@@ -34,8 +35,9 @@
 //  - a module exports with at most one `export { a, b as c };` line, which is the last line of the file,
 //  - each module body must parse as a function body (no top-level await or import.meta).
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
-import { B85, textBytes } from '../src/core/binary.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
@@ -43,7 +45,7 @@ import { createHash } from 'node:crypto';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SRC = path.join(ROOT, 'src');
 const ASSETS = path.join(SRC, 'assets');
-const ASSET_MODULE = 'core/assets.js';                    // (replaced in the page: see GENERATED)
+const ASSET_MODULE = 'core/assets.js';                    // replaced in the page by the bootstrap
 const ENTRY = 'main.js';
 const PLACEHOLDER = '<!-- @game -->';
 const SERVER_ENTRY = '../server/server.mjs';              // (registry ids are relative to src/)
@@ -58,24 +60,57 @@ class BuildError extends Error {}
 
 const names = (list) => list.split(',').map((s) => s.trim()).filter(Boolean);
 
-// The inverse of textBytes: bytes as base-85 text (see src/core/binary.js).
+// Fixed 13-bit pairs in printable ASCII. Exclude < > & from the script
+// body. A single last digit carries up to six bits. Refuse nonzero
+// padding and spare pairs so a damaged block fails before inflation.
+const B91 = "!\"#$%'()*+,-./0123456789:;=?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+function textBytes(text) {
+  const n = text.length, size = Math.floor(n * 13 / 16);
+  if (n !== Math.ceil(size * 16 / 13)) throw new Error('Invalid packed text');
+  const d = new Uint8Array(65536).fill(255);
+  for (let i = 0; i < 91; i++) d[B91.charCodeAt(i)] = i;
+  function pair(i) {
+    const a = d[text.charCodeAt(i)], b = d[text.charCodeAt(i + 1)];
+    const v = a + 91 * b;
+    if ((a | b) & 128 || v > 8191) throw new Error('Invalid packed text');
+    return v;
+  }
+  const out = new Uint8Array(size);
+  let bits = 0, shift = 0, j = 0, i = 0;
+  // 26 new bits plus 0, 2, 4 or 6 pending bits fit one word.
+  for (; i + 3 < n; i += 4) {
+    const v = bits | (pair(i) | pair(i + 2) << 13) << shift;
+    out[j++] = v; out[j++] = v >>> 8; out[j++] = v >>> 16;
+    bits = v >>> 24; shift += 2;
+    if (shift === 8) { out[j++] = bits; bits = shift = 0; }
+  }
+  if (i + 1 < n) { bits |= pair(i) << shift; shift += 13; i += 2; }
+  if (i < n) bits |= d[text.charCodeAt(i)] << shift;
+  while (j < size) { out[j++] = bits; bits >>>= 8; }
+  if (bits) throw new Error('Invalid packed text');
+  return out;
+}
+
+// Write low bits first. One short digit
+// suffices for 1–6 bits, two digits for 7–13 bits (91² > 8192).
 function bytesText(bytes) {
-  const n = bytes.length, full = n >> 2, rest = n & 3, out = Buffer.alloc(full * 5 + (rest && rest + 1)), d = [0, 0, 0, 0, 0];
-  let o = 0;
-  const put = (v, count) => {
-    for (let k = 4; k >= 0; k--) { d[k] = v % 85; v = (v - d[k]) / 85; }
-    for (let k = 0; k < count; k++) out[o++] = B85.charCodeAt(d[k]);
-  };
-  let i = 0;
-  for (; i < full * 4; i += 4) put(((bytes[i] << 24) | (bytes[i + 1] << 16) | (bytes[i + 2] << 8) | bytes[i + 3]) >>> 0, 5);
-  if (rest) { let v = 0; for (let k = 0; k < 4; k++) v = v * 256 + (k < rest ? bytes[i + k] : 0); put(v, rest + 1); }
+  const out = Buffer.alloc(Math.ceil(bytes.length * 16 / 13));
+  let bits = 0, length = 0, i = 0;
+  for (const byte of bytes) {
+    bits |= byte << length;
+    length += 8;
+    if (length < 13) continue;
+    const v = bits & 8191;
+    out[i++] = B91.charCodeAt(v % 91); out[i++] = B91.charCodeAt(v / 91);
+    bits >>>= 13; length -= 13;
+  }
+  if (length) out[i++] = B91.charCodeAt(bits % 91);
+  if (length > 6) out[i] = B91.charCodeAt(bits / 91);
   return out.toString('latin1');
 }
 
-// The module the page replaces: the bootstrap (or the race server) provides __ASSET.
-const GENERATED = {
-  [ASSET_MODULE]: { deps: [], code: 'const assetBytes = (name) => __ASSET(name);\nreturn { assetBytes };\n' },
-};
+// Only the asset source changes between development and a bundled page.
+const embeddedAssets = { deps: [], code: 'const assetBytes = (name) => __ASSET(name);\nreturn { assetBytes };\n' };
 
 // The registry id of an import specifier, relative to src/ (server modules: ../server/x.mjs).
 function resolve(from, spec) {
@@ -86,7 +121,7 @@ function resolve(from, spec) {
   return id;
 }
 
-// Drops whole-line `//` comments and indentation from code, and from WGSL templates (`/* wgsl */` before the backtick),
+// Drops `//` comments and indentation from code, and from WGSL templates (`/* wgsl */` before the backtick),
 // but nowhere else: other templates, strings, block comments and regular expressions keep every character.
 function strip(id, code) {
   const out = [], stack = [{ wgsl: null, braces: 0 }];   // code (wgsl null) and `${` frames, and the templates around
@@ -108,13 +143,19 @@ function strip(id, code) {
         else if (c === inner && !(inner === '/' && regexClass)) inner = null, prev = word = 'x';
         continue;
       }
+      // Never consume an interpolation, template boundary or escape in
+      // a shader comment. Ordinary templates include raw data and URLs.
+      if (c === '/' && text[i + 1] === '/' && (frame.wgsl === null ||
+          (frame.wgsl && !/[`\\]|\$\{|\*\//.test(text.slice(i))))) {
+        out[out.length - 1] = text.slice(0, i).trimEnd();
+        break;
+      }
       if (frame.wgsl !== null) {
         if (c === '\\') i++;
         else if (c === '`') stack.pop(), prev = word = 'x';
         else if (c === '$' && text[i + 1] === '{') stack.push({ wgsl: null, braces: 0 }), i++, prev = '{';
         continue;
       }
-      if (c === '/' && text[i + 1] === '/') break;
       if (c === '/' && text[i + 1] === '*') { inner = '*'; i++; continue; }
       if (c === '/' && (/^\s*$|[(,=:[!&|?{};+\-*%<>~^]\s*$/.test(prev)
         || /^(return|typeof|case|in|of|new|delete|void|throw|yield|await)$/.test(word))) { inner = '/'; continue; }
@@ -185,7 +226,7 @@ function build({ carassets, singlePlayer, split, level = 9, date = buildDate() }
     }
     const file = id === 'world/carassets.js' && carassets ? path.resolve(carassets) : path.join(SRC, id);
     if (!fs.existsSync(file)) throw new BuildError(`${chain.at(-1) ?? 'entry'}: cannot find ${id}`);
-    const mod = GENERATED[id] ?? transform(id, fs.readFileSync(file, 'utf8'));
+    const mod = id === ASSET_MODULE ? embeddedAssets : transform(id, fs.readFileSync(file, 'utf8'));
     modules.set(id, mod);
     for (const dep of mod.deps) visit(dep, [...chain, id]);
     order.push(id);
@@ -225,7 +266,7 @@ const fail = (prefix, error) => {
   document.getElementById('preload')?.remove();
 };
 (async () => {
-  const B85 = ${JSON.stringify(B85)};
+  const B91 = ${JSON.stringify(B91)};
   ${textBytes}
   // Each asset is read once (its reader keeps what it decodes), so its text is let go as soon as it is read.
   const assets = new Map();
@@ -264,10 +305,23 @@ const fail = (prefix, error) => {
   return { html, count: order.length, version, blocks, assets };
 }
 
-// The page's packed <script> tags: the code blocks deflated at this zlib level, then the assets as they are.
+// The release build uses the same optional raw DEFLATE optimiser as bake.mjs.
+// Only compressed bytes change. Keep the checked-in assets and module hash intact.
 function packedBlocks(blocks, assets, level = 9) {
+  const compact = level === 'compact';
+  const data = blocks.map(({ body }) => deflateRawSync(body, { level: compact ? 9 : level }));
+  if (compact) {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'alpenglow-'));
+    try {
+      const files = data.map((_, i) => path.join(dir, i + '.bin'));
+      files.forEach((file, i) => fs.writeFileSync(file, data[i]));
+      execFileSync(process.env.PYTHON || 'python3',
+        [path.join(ROOT, 'tools/reconstruction/deflate.py'), ...files], { stdio: 'inherit' });
+      files.forEach((file, i) => { data[i] = fs.readFileSync(file); });
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  }
   return [
-    ...blocks.map(({ kind, body }) => `<script type=text/plain data-ag=${kind}>${bytesText(deflateRawSync(Buffer.from(body), { level }))}</script>`),
+    ...blocks.map(({ kind }, i) => `<script type=text/plain data-ag=${kind}>${bytesText(data[i])}</script>`),
     ...assets.map(({ name, bytes }) => `<script type=text/plain data-asset=${name}>${bytesText(bytes)}</script>`),
   ];
 }
@@ -317,7 +371,7 @@ const __BUILD = '${version}';
 const __m = Object.create(null);
 {
   const html = require('node:fs').readFileSync(gameFile, 'utf8');
-  const B85 = ${JSON.stringify(B85)};
+  const B91 = ${JSON.stringify(B91)};
   ${textBytes}
   const assets = new Map(Array.from(html.matchAll(/<script type=text[/]plain data-asset=([^\\s>]+)>([^<]*)<[/]script>/g), (m) => [m[1], m[2]]));
   const __ASSET = async (name) => {
@@ -350,8 +404,28 @@ function segmentsOf(html) {
   return segments;
 }
 
+// Migration only. Older pages use big-endian base 85, with n+1 digits for
+// the last n bytes. Complete a short group with 84s before extracting bytes.
+function read85(text) {
+  const alphabet = '!#%()*+,-.0123456789:;=?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_abcdefghijklmnopqrstuvwxyz{|}~';
+  const out = new Uint8Array(Math.floor(text.length * 4 / 5));
+  for (let i = 0, j = 0; i < text.length; i += 5) {
+    const n = Math.min(5, text.length - i);
+    let v = 0;
+    for (let k = 0; k < 5; k++) {
+      const digit = k < n ? alphabet.indexOf(text[i + k]) : 84;
+      if (digit < 0) throw new Error('Invalid base 85 digit');
+      v = v * 85 + digit;
+    }
+    if (n === 1 || v > 0xffffffff) throw new Error('Invalid base 85 group');
+    for (let k = 1; k < n; k++) out[j++] = v >>> (32 - 8 * k);
+  }
+  return out;
+}
+
 // Unpack an Alpenglow HTML bundle into its surrounding segments, inflated module blocks and assets.
 function unpackHtml(html) {
+  const decode = html.includes('const B85 = ') ? read85 : textBytes;
   const blocks = [];
   const assets = [];
   for (const [, type, kind, payload] of html.matchAll(PACKED_BLOCK)) {
@@ -361,7 +435,7 @@ function unpackHtml(html) {
     const what = type === 'ag' ? `packed block ${blocks.length} (${kind})` : `asset ${kind}`;
     let bytes;
     try {
-      bytes = textBytes(payload);
+      bytes = decode(payload);
     } catch (e) {
       throw new BuildError(`${what} is not valid packed text: ${e.message}`);
     }
@@ -420,6 +494,7 @@ function main(argv) {
     else if (a === '--split') Object.assign(opt, { split: path.resolve(next()), singlePlayer: true });
     else if (a === '--carassets') opt.carassets = next();
     else if (a === '--check') opt.check = true;
+    else if (a === '--compact') opt.level = 'compact';
     else if (a === '--date') {
       opt.date = next();
       if (!DATE.test(opt.date)) throw new BuildError(`--date ${opt.date} is not day/month/year/hour/minute, such as ${buildDate()}`);
@@ -462,4 +537,4 @@ if (isMain) {
   }
 }
 
-export { BuildError, build, buildDate, bytesText, packedBlocks, unpackHtml, checkHtml };
+export { BuildError, build, buildDate, bytesText, textBytes, packedBlocks, unpackHtml, checkHtml };

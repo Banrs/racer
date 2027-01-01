@@ -1,27 +1,17 @@
-// Wheel tracks: what the tyres of the cars near the camera do to the ground, kept in two top-down maps around the
-// camera that the ground shaders read (frame bindings 6 and 7, `wheelTracks()` and `waterShift()` in common.js).
-//
-// The game reports every wheel in contact with the ground (game.js -> wheel()) with its load, slip and size.
-//
-// MARKS (binding 6, rgba8). Each stretch a wheel covers on ground that takes a mark becomes a segment in a ring
-// buffer. Every frame with one of them in the window the map is cleared and the whole ring redrawn with a `max` blend
-// (so the window can follow the camera, and ageing needs no state on the GPU):
-//   gravel   r = sinkage * (1 - q*q) across the mark, a = sinkage (of RUT_MAX). The depth is Bekker's pressure-
-//            sinkage relation for a wheel of this width, diameter and load in loose gravel; a spinning or sliding
-//            wheel digs further. Stays until the ring forgets it.
-//   grass    g = pressed flat (stands up again within a minute or two), a = turf torn by a sliding wheel (stays).
-//   asphalt  r = rubber laid by a tyre sliding on a dry road (stays).
-//
-// WATER (binding 7, r16float): a simulation, stepped every frame while the road is wet. The field is the depth of
-// the water film relative to undisturbed (0), from -1 (pushed clear) upward (heaped). A tyre clears its footprint and
-// heaps part of what it displaced along both sides (the rest leaves as spray); from then on the film levels under
-// its own weight: flow between neighbouring cells goes with their difference in depth and with the depth available
-// to flow (thin-film levelling), so a track closes from its edges inward, and falling rain fills what is missing.
-import { gpu, texture, uniformBuffer, shader, renderPipeline, fullscreenPipeline, bindGroup } from '../gpu/device.js';
+// Two camera-relative fields feed wheelTracks and waterShift in common.js.
+// Marks (6, rgba8) redraw the live ring with max blending as the window moves.
+// On gravel A is Bekker pressure sinkage relative to RUT_MAX and R applies
+// the parabolic cross section. On grass G recovers from flattening while A
+// retains tears. On dry asphalt R accumulates rubber.
+// Water (7, r16float) holds film depth relative to undisturbed water, −1
+// when clear. Tyres pile displaced film along each side and lose some to
+// spray. Depth and slope drive flow back into the track. Rain replenishes it.
+import { layoutGroup, gpu, texture, uniformBuffer, shader, renderPipeline, fullscreenPipeline, bindGroup, bindLayout, pipelineLayout } from '../gpu/device.js';
 
 const RUT_MAX = 0.15;            // metres of sinkage a mark value of 1 stands for
 
 const SIZE = 2048, SPAN = 192;          // texels and metres across the window (about 9 cm a texel)
+const TEXEL = SPAN / SIZE;
 const CAP = 16384;                      // marks remembered
 const WCAP = 1024;                      // water segments one frame can lay
 const MAX_WHEELS = 256, WF = 6;         // per wheel: segment start x, z, time last seen, kind, last x, z
@@ -128,27 +118,23 @@ class WheelTracks {
     this.near = false;                   // a mark lies in the window
     this._info = [0, 0, 1 / SPAN, 0];
     // water: lazily allocated on first wet frame (16 MB saved in dry races); 1x1 dummy keeps frame bind group valid
-    this.water = null; this.scratch = null;
-    this._dummyWater = texture('wheel-water-none', 'r16float', 1, 1, { usage: GPUTextureUsage.TEXTURE_BINDING });
-    this.waterView = this._dummyWater.createView();
-    this.scratchView = null;
+    this.dry = [texture('wheel-water-none', 'r16float', 1, 1, { usage: GPUTextureUsage.TEXTURE_BINDING }).createView()];
+    this.waterViews = this.dry;
+    this.current = 0;
     this.wdata = new Float32Array(WCAP * 8); this.wcount = 0;
     this.wbuf = d.createBuffer({ label: 'wheel-water', size: WCAP * 32, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
     this.simU = uniformBuffer('wheel-water-u', 32);
     this.su = new Float32Array(8);
     this.wet = 0; this.rain = 0; this.dt = 0;
-    this.waterOn = false;                // the field holds a simulation (the road is wet)
-    this.waterOrigin = [0, 0]; this.waterFresh = true;
-    this.simG = null;
+    this.rect = null; this.waterOrigin = [0, 0];
   }
 
   async init() {
-    const d = gpu.device;
     const module = shader('wheel-tracks', MARKS);
     const layout = [{ arrayStride: 32, stepMode: 'instance', attributes: [
       { shaderLocation: 0, offset: 0, format: 'float32x4' }, { shaderLocation: 1, offset: 16, format: 'float32x4' }] }];
-    const bgl = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} }] });
-    const pl = d.createPipelineLayout({ bindGroupLayouts: [bgl] });
+    const bgl = bindLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} }] });
+    const pl = pipelineLayout(bgl);
     const pipe = (label, vs, fs, format, op) => renderPipeline({
       label, layout: pl, vertex: { module, entryPoint: vs, buffers: layout },
       fragment: { module, entryPoint: fs, targets: [{ format, blend: { color: { operation: op, srcFactor: 'one', dstFactor: 'one' }, alpha: { operation: op, srcFactor: 'one', dstFactor: 'one' } } }] },
@@ -160,30 +146,30 @@ class WheelTracks {
       pipe('wheel-water-rim', 'vs_rim', 'fs_rim', 'r16float', 'add'),
       fullscreenPipeline('wheel-water-sim', SIM, [{ format: 'r16float' }], 'fs_sim'),
     ]);
-    this.group = d.createBindGroup({ layout: bgl, entries: [{ binding: 0, resource: { buffer: this.ubo } }] });
+    this.group = layoutGroup(bgl, [this.ubo]);
   }
 
-  // Lazily allocate the 2 x 2048^2 r16float water targets when the road first gets wet; returns true if waterView changed.
-  ensureWater() {
-    if (this.water) return false;
-    const U = GPUTextureUsage;
-    this.water = texture('wheel-water', 'r16float', SIZE, SIZE, { usage: U.TEXTURE_BINDING | U.RENDER_ATTACHMENT | U.COPY_SRC | U.COPY_DST });
-    this.waterView = this.water.createView();
-    this.scratch = texture('wheel-water-b', 'r16float', SIZE, SIZE);
-    this.scratchView = this.scratch.createView();
-    this.simG = bindGroup(this.pipeSim, 0, [this.simU, this.waterView]);
-    return true;
+  _releaseWater() {
+    if (this.water) for (const t of this.water) t.destroy();
+    this.water = this.simG = this.rect = null;
+    this.waterViews = this.dry; this.current = this.wcount = 0;
   }
 
-  // forget everything (a new world)
-  reset() { this.head = 0; this.count = 0; this.near = false; this.lo = this.hi = -1; this.last.fill(0); this.wcount = 0; this.waterFresh = true; }
+  reset() {
+    this.head = this.count = this.time = 0;
+    this.near = false; this.lo = this.hi = -1; this.last.fill(0);
+    this._releaseWater();
+  }
+
+  // After a jump in time, never join a new skid to the discarded run.
+  breakContact() { this.last.fill(0); }
 
   // One wheel in contact with the ground this frame. id: stable per wheel; w: the wheel (cx, cz: contact point,
   // surface: SURF of the track, load: N, slip: 1 = at the tyre's peak, front); radius: of the wheel (m); wet: water
   // on the track 0..1.
-  wheel(id, w, radius, wet) {
+  wheel(id, w, radius, wet, ox = 0, oz = 0) {
     if (id >= MAX_WHEELS) return;
-    const x = w.cx, z = w.cz, sf = w.surface, load = Math.max(w.load || 0, 0), slip = w.slip || 0;
+    const x = w.cx + ox, z = w.cz + oz, sf = w.surface, load = Math.max(w.load || 0, 0), slip = w.slip || 0;
     const L = this.last, o = id * WF, t = this.time;
     const gone = t - L[o + 2];
     const speed = gone > 1e-4 && gone < 0.12 ? Math.hypot(x - L[o + 4], z - L[o + 5]) / gone : 0;
@@ -237,15 +223,13 @@ class WheelTracks {
     if (this.count < CAP) this.count++;
   }
 
-  // camPos: the main camera; time: the renderer's clock (the one wheel() stamps segments with); wet: water on the
-  // track 0..1; rain: falling now 0..1
-  update(camPos, time, wet = 0, rain = 0) {
-    if (time < this.time - 0.5) this.reset();          // the clock started again (a new session): old marks would never age
-    this.dt = Math.min(Math.max(time - this.time, 0), 1 / 30);
-    this.time = time; this.wet = wet; this.rain = rain;
-    const texel = SPAN / SIZE, q = gpu.device.queue;
-    this.origin[0] = Math.floor((camPos[0] - SPAN / 2) / texel) * texel;
-    this.origin[1] = Math.floor((camPos[2] - SPAN / 2) / texel) * texel;
+  // Age the traces in game time. A paused camera can still move the window.
+  update(camPos, dt, wet = 0, rain = 0) {
+    this.dt = Math.min(Math.max(dt, 0), 1 / 15);
+    this.time += Math.max(dt, 0); this.wet = wet; this.rain = rain;
+    const q = gpu.device.queue;
+    this.origin[0] = Math.floor((camPos[0] - SPAN / 2) / TEXEL) * TEXEL;
+    this.origin[1] = Math.floor((camPos[2] - SPAN / 2) / TEXEL) * TEXEL;
     if (this.lo >= 0) q.writeBuffer(this.buf, this.lo * 32, this.data, this.lo * 8, (this.hi - this.lo + 1) * 8);
     this.lo = this.hi = -1;
     // (a mark is up to 6 m long, and its start is what is looked at)
@@ -253,14 +237,14 @@ class WheelTracks {
     this.near = false;
     for (let k = 0, e = this.count * 8; k < e; k += 8) if (D[k] > x0 && D[k] < x1 && D[k + 1] > z0 && D[k + 1] < z1) { this.near = true; break; }
     const u = this.u;
-    u[0] = this.origin[0]; u[1] = this.origin[1]; u[2] = 1 / SPAN; u[4] = time;
+    u[0] = this.origin[0]; u[1] = this.origin[1]; u[2] = 1 / SPAN; u[4] = this.time;
     q.writeBuffer(this.ubo, 0, u);
   }
   // what the ground shaders need: [corner x, corner z, 1 / span, 1 when the marks map holds anything + 2 when the
   // water field does]
   get info() {
     const out = this._info;
-    out[0] = this.origin[0]; out[1] = this.origin[1]; out[3] = (this.near ? 1 : 0) + (this.wet > 0.02 && this.water ? 2 : 0);
+    out[0] = this.origin[0]; out[1] = this.origin[1]; out[3] = (this.near ? 1 : 0) + (this.rect ? 2 : 0);
     return out;
   }
 
@@ -275,29 +259,51 @@ class WheelTracks {
   }
 
   _water(enc) {
-    const wet = this.wet > 0.02, q = gpu.device.queue;
-    if (!wet) {
+    if (this.wet <= 0.02) {
+      if (this.water) this._releaseWater();
       this.wcount = 0;
-      if (this.waterOn && this.water) {                           // the road dried: nothing left to level
-        enc.beginRenderPass({ colorAttachments: [{ view: this.waterView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] }).end();
-        this.waterOn = false;
-      }
-      this.waterFresh = true;
       return;
     }
-    this.ensureWater();
-    const texel = SPAN / SIZE, su = this.su, dt = this.dt;
-    // from the field as the last frame left it, moved by as many texels as the window has
-    su[0] = this.waterFresh ? 0 : Math.round((this.origin[0] - this.waterOrigin[0]) / texel);
-    su[1] = this.waterFresh ? 0 : Math.round((this.origin[1] - this.waterOrigin[1]) / texel);
-    su[2] = Math.min(WATER_D * dt / (texel * texel), 0.1);        // (four neighbours at up to 2.25 times this: below 1)
-    su[3] = this.waterFresh ? 0 : Math.exp(-dt / 20);
-    su[4] = this.rain * dt * RAIN_FILL;
-    q.writeBuffer(this.simU, 0, su);
-    this.waterOrigin[0] = this.origin[0]; this.waterOrigin[1] = this.origin[1];
-    this.waterFresh = false; this.waterOn = true;
-    const pass = enc.beginRenderPass({ label: 'wheel-water', colorAttachments: [{ view: this.scratchView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] });
-    pass.setPipeline(this.pipeSim); pass.setBindGroup(0, this.simG); pass.draw(3);
+    const q = gpu.device.queue, [x, z] = this.origin, prev = this.rect;
+    const dx = Math.round((x - this.waterOrigin[0]) / TEXEL), dz = Math.round((z - this.waterOrigin[1]) / TEXEL);
+    if (!this.wcount && (!prev || (!this.dt && !dx && !dz))) return;
+
+    // The five-point stencil can only spread a disturbance by one texel.
+    // Scroll the previous bounds, clip to the new window, then include each rim.
+    const grow = this.dt ? 1 : 0;
+    let left = SIZE, top = SIZE, right = 0, bottom = 0;
+    const include = (l, t, r, b) => {
+      if (r <= 0 || b <= 0 || l >= SIZE || t >= SIZE) return;
+      left = Math.max(0, Math.min(left, Math.floor(l))); top = Math.max(0, Math.min(top, Math.floor(t)));
+      right = Math.min(SIZE, Math.max(right, Math.ceil(r))); bottom = Math.min(SIZE, Math.max(bottom, Math.ceil(b)));
+    };
+    if (prev) include(prev[0] - dx - grow, prev[1] - dz - grow, prev[2] - dx + grow, prev[3] - dz + grow);
+    const flow = left < right;
+    for (let i = 0; i < this.wcount * 8; i += 8) {
+      const d = this.wdata, r = d[i + 4] * 2.2;
+      include((Math.min(d[i], d[i + 2]) - r - x) / TEXEL, (Math.min(d[i + 1], d[i + 3]) - r - z) / TEXEL,
+              (Math.max(d[i], d[i + 2]) + r - x) / TEXEL, (Math.max(d[i + 1], d[i + 3]) + r - z) / TEXEL);
+    }
+    if (left >= right) { this.rect = null; this.wcount = 0; return; }
+    this.rect = [left, top, right, bottom];
+    this.waterOrigin[0] = x; this.waterOrigin[1] = z;
+    if (!this.water) {
+      this.water = ['a', 'b'].map(k => texture('wheel-water-' + k, 'r16float', SIZE, SIZE));
+      this.waterViews = this.water.map(t => t.createView());
+      this.simG = this.waterViews.map(v => bindGroup(this.pipeSim, 0, [this.simU, v]));
+    }
+    const src = this.current;
+    this.current ^= 1;
+    const pass = enc.beginRenderPass({ label: 'wheel-water', colorAttachments: [
+      { view: this.waterViews[this.current], loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
+    ] });
+    pass.setScissorRect(left, top, right - left, bottom - top);
+    if (flow) {
+      // At most 4 × 1.5² × 0.1 flows out, even on the longest GPU frame.
+      this.su.set([dx, dz, Math.min(WATER_D * this.dt / (TEXEL * TEXEL), 0.1), Math.exp(-this.dt / 20), this.rain * this.dt * RAIN_FILL]);
+      q.writeBuffer(this.simU, 0, this.su);
+      pass.setPipeline(this.pipeSim); pass.setBindGroup(0, this.simG[src]); pass.draw(3);
+    }
     if (this.wcount) {
       // this frame's tyres: what they pushed aside first, then the strip they cleared
       q.writeBuffer(this.wbuf, 0, this.wdata, 0, this.wcount * 8);
@@ -307,8 +313,6 @@ class WheelTracks {
       this.wcount = 0;
     }
     pass.end();
-    // (copied back, not swapped: the frame bind groups hold the one texture)
-    enc.copyTextureToTexture({ texture: this.scratch }, { texture: this.water }, [SIZE, SIZE]);
   }
 }
 

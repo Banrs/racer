@@ -2,11 +2,90 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Particles, rearLampScale, spraySizeScale } from '../src/render/particles.js';
+import { sweptFilm } from '../src/world/track/drainage.js';
+import { waterAt } from '../src/sim/weather.js';
+import { wetRoadGrip } from '../src/sim/tire.js';
+import { CAR_FERRARI_499P } from '../src/world/cars/ferrari_499p.js';
 import { course, gamesOn, model } from './helpers.mjs';
 
 const track = await course('arvenne');
 const game = await gamesOn(track);
 const { raceSeed, startSetting } = await import('../src/game/game.js');     // (once gamesOn has set up window)
+
+test('temperatures and pressures use a forecast set without fitting it to a wear-free car', () => {
+  const g = game(), opt = { car: 'ferrari_296gt3', cars: 1, laps: 1 };
+  for (const [weather, type] of [['clear', 'soft'], ['drying', 'inter'], ['storm', 'wet']]) {
+    g.start({ ...opt, weather });
+    assert.equal(g.instruments.fallback.compound.id, type);
+    assert.equal(g.race.player.tyres, undefined);
+  }
+  g.start({ ...opt, weather: 'rain', tyres: 'hard' });
+  assert.equal(g.race.player.tyres.compound.id, 'hard');
+  assert.equal(g.instruments.fallback, null);
+});
+
+test('tyres and spray use drainage at each axle, including spray on a remote car', () => {
+  const g = game();
+  g.start({ car: 'ferrari_499p', cars: 1, laps: 1, playerSlot: 0, weather: 'storm', seed: 11 });
+  const { race } = g, { player: c, h, weather } = race, rate = weather.rateAt(0);
+  c.reset(735, 0, 80);
+  c.tire.wet = 0.72;
+  c.aiActive = false;
+  c.step(h, rate);
+  const films = c.wheels.map((w, i) => {
+    const sf = w.surf, film = sweptFilm(track.drainage.at(sf, sf.d), rate, 1);
+    assert.equal(w.wetK, wetRoadGrip(1, waterAt(c.line, sf, 1), c.tyres, i, w.surface, Math.abs(w.vl), film));
+    return film;
+  });
+  assert.ok(new Set(films).size === 4 && new Set(c.wheels.map(w => w.wetK)).size > 1);
+  g.camera.world.set(c.pos, 12);
+  Object.assign(g.renderer, { wetness: 1, rainRate: rate, rain: 1 });
+  g.fx.wind = [0, 0, 0];
+  g._effects(1 / 60);
+  const mean = values => values.reduce((a, b) => a + b) * 0.25;
+  assert.ok(Math.abs(g.sprayDepths[0] - mean(films)) < 1e-9);
+  c.remote = true;
+  const remote = c.wheels.map(w => {
+    w.surf.d = NaN; // the remote packet doesn't include local wheel samples
+    const loc = track.locate(w.cx, w.cz, c.trackHint, {});
+    return sweptFilm(track.drainage.at(loc, loc.d), rate, 1);
+  });
+  g._effects(1 / 60);
+  assert.ok(Math.abs(g.sprayDepths[0] - mean(remote)) < 1e-9);
+});
+
+test('the sun follows elapsed race time through a reset, pause and rewind', () => {
+  let sky;
+  const g = game({ setEvening: t => { sky = t; } });
+  const session = { car: 'ferrari_499p', cars: 2, playerSlot: 0, laps: 2, timeOfDay: 'dusk', seed: 7 };
+  g.start(session);
+  const [rise, set] = g.sunArc;
+  assert.equal(sky, rise);
+  g.skipFormation();
+  g.update(0);
+  // A rolling field can cross the green line part-way through a step.
+  assert.ok(g.race.time >= 0 && g.race.time <= g.race.h);
+  assert.equal(sky, rise + (set - rise) * (g.race.time / g.sunDuration));
+  g.race.time = g.sunDuration / 2;
+  g.update(0);
+  const half = sky;
+  assert.ok(Math.abs(half - (rise + set) / 2) < 1e-8);
+  g.player.reset(track.length * 0.8, 0, 50);
+  g.paused = true;
+  g.update(0.5);
+  assert.equal(sky, half);
+  g.race.time /= 2;
+  g.update(0);
+  assert.ok(Math.abs(sky - (rise + 0.25 * (set - rise))) < 1e-8);
+  g.start({ ...session, duration: 900 });
+  g.skipFormation();
+  g.race.time = 450;
+  g.update(0);
+  assert.equal(sky, half);
+  g.race.time = 908;
+  g.update(0);
+  assert.equal(sky, set);
+});
 
 test('mixed fields of small grids start, the player within their own class', () => {
   const g = game();
@@ -111,6 +190,7 @@ test('with the controls off a start waits for the driver, and a race under way r
   g.start({ hotlap: true, car: 'ferrari_499p', laps: 1 });
   race = g.race;
   d0 = race.player.raceDist;
+  assert.ok(Math.abs(d0 + g.track.def.flyingDistance) < 1e-4);
   run(2, false);
   assert.equal(race.tick, 0);
   assert.equal(race.player.raceDist, d0, 'the run-up waits for the driver');
@@ -119,6 +199,45 @@ test('with the controls off a start waits for the driver, and a race under way r
   assert.ok(t0 > 0.4);
   run(2, false);
   assert.ok(Math.abs(race.time - t0 - 2) < 0.01, `2 s with the controls off: the session clock moved ${(race.time - t0).toFixed(2)} s`);
+});
+
+test('a restart releases the rear view while the new intro holds the car', () => {
+  const g = game(), opts = { car: 'redbull_rb17', hotlap: true, seed: 7 };
+  g.start(opts);
+  g.update(1 / 60, { lookBack: true });
+  assert.ok(g.camera.lookBack);
+  g.paused = true; g.inputEnabled = false;
+  g.start(opts);
+  g.update(1 / 60);
+  assert.equal(g.race.tick, 0);
+  assert.equal(g.camera.lookBack, false);
+});
+
+test('the Le Mans overview holds its place when the grid clock starts', async () => {
+  const g = (await gamesOn(track, [CAR_FERRARI_499P]))();
+  g.inputEnabled = false;
+  g.start({ car: CAR_FERRARI_499P.id, cars: 2, start: 'lemans', seed: 7 });
+  const eye = g.camera.eye.slice();
+  g.inputEnabled = true;
+  g.update(1 / 60);
+  assert.ok(eye[1] > 500);
+  assert.ok(Math.hypot(...g.camera.eye.map((v, i) => v - eye[i])) < 0.1);
+});
+
+test('a wet formation lap clears water under the tyres and keeps the rear warning on', () => {
+  const g = game();
+  g.start({ car: 'redbull_rb17', cars: 2, start: 'formation', weather: 'changeable', seed: 6 });
+  const { water, rate, rain, grip } = g.race.weather.sample(0);
+  assert.ok(grip < 0.8 && g.race.weather.gripHi > 0.95);
+  assert.ok(g.race.cars.every(c => c.tire.wet === grip));
+  Object.assign(g.renderer, { wetness: water, rainRate: rate, rain });
+  for (let i = 0; i < 50; i++) g.update(0.1);
+  assert.ok(g.race.cars.every(c => c.wheels.every(w => w.contact)));
+  assert.ok(g.sprayDepths.every(depth => depth > 0));
+  assert.equal(g.rs[0].lamp, 1);
+  g.skipFormation(); g.update(0);
+  assert.equal(g.race.phase, 'grid');
+  assert.equal(g.rs[0].lamp, 1);
 });
 
 test('results: a car still running has no time, and the page follows the classification until it is final', () => {
@@ -199,7 +318,8 @@ test('each rear strip follows the brake and its own mount without duplicating th
   assert.equal(packed.length, 3);
   assert.ok(Math.abs(Math.hypot(...a.pos.map((v, i) => b.pos[i] - v)) - 1.6) < 1e-5);
   assert.ok(render(1)[0].cd > a.cd * 4);
-  assert.equal(render(1, 2).length, 0);
+  assert.equal(render(1, 3).length, 2, 'the centre warning light counts once');
+  assert.equal(render(1, 2).length, 0, 'keep the pair together');
 });
 
 test('tyre speed changes the sizes and cross sections of wet spray at constant swept volume', () => {
@@ -300,4 +420,46 @@ test('rear light spill tapers at dusk and remains visible overnight', () => {
   assert.equal(rearLampScale(0.5), 1);
   assert.ok(rearLampScale(0.5) > rearLampScale(0) && rearLampScale(0) > rearLampScale(-0.25));
   assert.ok(rearLampScale(-0.25) > 0);
+});
+
+test('preparing a field can yield without changing the live session or visible cars', () => {
+  const g = game();
+  g.start({ car: 'ferrari_499p', cars: 3, seed: 1 });
+  const old = g.race, signals = g.renderer.signals;
+  const job = g.prepare({ car: 'redbull_rb17', start: 'formation', cars: 12, seed: 88 });
+  let step = job.next(), yielded = 0;
+  while (!step.done) {
+    assert.equal(g.race, old);
+    assert.equal(g.renderer.signals, signals);
+    assert.equal(g.cars.visible, 3);
+    yielded++;
+    step = job.next();
+  }
+  assert.ok(yielded > 10);
+  g.enter(step.value);
+  assert.equal(g.cars.visible, 12);
+  assert.equal(g.race.phase, 'formation');
+  assert.equal(g.race.seed, 88);
+});
+
+test('the 296 timer measures to the line while the tower counts down to the grid', async () => {
+  const car = 'ferrari_296gt3', other = 'redbull_rb17';
+  const make = await gamesOn(track, [model(car, 'gt3'), model(other, 'f1')]), g = make();
+  g.start({ car, start: 'formation', cars: 2, playerSlot: 0, seed: 7,
+    humans: [{ car, slot: 0, name: 'A' }, { car: other, slot: 1, name: 'B' }] });
+  const c = g.race.player;
+  let near = 1e6, far = 0, remaining = Infinity;
+  for (let i = 0; i < 10 * 30; i++) {
+    g.update(1 / 30, null);
+    const s = g.snapshot();
+    assert.equal(s.phase, 'formation');
+    assert.ok(s.formationLeft < remaining && s.formationLeft > track.length * 0.9);
+    remaining = s.formationLeft;
+    near = Math.min(near, s.startDistance);
+    if (c.raceDist > 20) far = Math.max(far, s.startDistance);
+    assert.equal(s.lapTime, 0);
+  }
+  assert.ok(near < 0.5 && far > 60);
+  g.skipFormation();
+  assert.equal(g.snapshot().formationLeft, 0);
 });

@@ -19,10 +19,17 @@ function lookAt(eye, at, fov) {
   const f = at.map((v, k) => v - eye[k]), l = Math.hypot(...f);
   return placeOf(eye, f.map((v) => v / l), fov);
 }
-// k of the way from a to b, the short way round
-function between(a, b, k) {
+// Minimum-jerk blend with both velocity and acceleration zero at each stop.
+function easeShot(time, duration) {
+  const t = clamp(time / duration, 0, 1);
+  return t * t * t * (10 + t * (6 * t - 15));
+}
+// Keep the choice of orbit fixed as a target moves through the opposite heading.
+function between(a, b, k, reference = b.turn) {
   const out = {};
-  for (const key in a) out[key] = a[key] + (key === 'turn' || key === 'yaw' ? wrapAngle(b[key] - a[key]) : b[key] - a[key]) * k;
+  for (const key of ['dist', 'y', 'pitch', 'fov']) out[key] = a[key] + (b[key] - a[key]) * k;
+  out.turn = a.turn + (wrapAngle(reference - a.turn) + b.turn - reference) * k;
+  out.yaw = a.yaw + wrapAngle(b.yaw - a.yaw) * k;
   return out;
 }
 // The camera there: where it stands, and the way it looks
@@ -31,4 +38,4 @@ function viewFrom(p) {
   return { eye, f: [Math.sin(h) * c, Math.sin(p.pitch), Math.cos(h) * c], fov: p.fov };
 }
 
-export { HANDOVER, widen, placeOf, lookAt, between, viewFrom };
+export { HANDOVER, widen, easeShot, placeOf, lookAt, between, viewFrom };

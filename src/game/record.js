@@ -33,7 +33,7 @@ function enterSession(r, ctx) {
     pole: !!o.season?.qualified && r.drive.grid === 1 });
   r.card = applyReport(profile, r.report);
   saveProfile(profile);
-  if (r.trial?.newBest) saveTrace(ctx.circuit, ctx.car, g.bestLap, g.bestTrace);
+  if (r.trial?.newBest) saveTrace(ctx.circuit, ctx.car, g.bestLap, g.bestTrace, g.bestSpeeds);
   return r;
 }
 

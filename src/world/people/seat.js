@@ -2,52 +2,81 @@
 // hands on the turning wheel. All in car model metres (right, up, aft).
 import { DEG, clamp, lerp, smoothstep } from '../../core/math.js';
 import { wheelOffset } from './cabin.js';
-import { GRASP, mixGrasp } from './hands.js';
+import { GRASP, mixGrasp, WHEEL_HOLD } from './hands.js';
 import { v3set, v3sub, m3vec, m3euler, m3fromAxisAngle, steerWheelInfo } from './rigmath.js';
 
 // How a car seats its driver, in degrees: the pelvis leant back, the low and the high back rounding forward over it; the
 // ankles from the pelvis (half their width, up, ahead) and the knees' spread; the elbows, [out, up, back] at rest, and the
-// room for them to either side (m, their middle); the hands' height on the grips; how short the seat and belts press the trunk.
+// room for them to either side (m, their middle); hand height when inverted; how short the seat and belts press the trunk.
 const SEAT = {
-  lmp: { lean: 56, bend: [-14, -22], feet: [0.066, 0.05, -0.745], knee: 0, elbow: [0.42, -0.85, 0.30], room: 0.19 },
+  lmp: { lean: 56, bend: [-14, -22], feet: [0.066, 0.05, -0.745], knee: 0, elbow: [0.42, -0.85, 0.30], room: 0.19, hands: -0.035 },
   f1: { lean: 61, bend: [-19, -24], feet: [0.058, 0.13, -0.72], knee: -0.02, elbow: [0.30, -0.90, 0.28], room: 0.19, hands: -0.025 },
   gt: { lean: 36, bend: [-14, -18], feet: [0.085, 0.02, -0.70], knee: 0.16, elbow: [0.42, -0.85, 0.30], room: 0.24 },
   rb17: { lean: 54, bend: [-30, -28], feet: null, knee: 0.55, elbow: [0.42, -0.85, 0.30], room: 0.19, hands: -0.012, press: 0.74 },
 };
 const seatOf = (model) => SEAT[model.driverRig ? 'rb17' : model.class === 'f1' ? 'f1' : model.class === 'gt3' ? 'gt' : 'lmp'];
 
-// Hand over hand: past a third of a turn the hand that has gone under the wheel lets go and takes the other grip as it comes
-// up on its side, and then the one over the top does the same. [lets go, has the other grip], degrees of lock.
-const UNDER = [100, 154].map((d) => d * DEG), OVER = [156, 226].map((d) => d * DEG);
+const V = Array.from({ length: 4 }, () => new Float64Array(3)), R = new Float64Array(9), shift = new Float64Array(4);
 
-const V = Array.from({ length: 6 }, () => new Float64Array(3)), R = new Float64Array(9), shift = new Float64Array(4);
-// The hand's goal on the wheel turned by `angle` (+ clockwise to the driver); `travel` < 0: the RB17's on its way to the column.
-function steer(rig, G, i, wheel, S, angle, travel = 0) {
-  const [radial, up, ahead, point, normal] = V, s = i ? 1 : -1, { pivot, axis, grip } = wheel, lock = Math.abs(angle), H = G.hand[i];
-  const [from, to] = s * angle < 0 ? OVER : UNDER, moved = smoothstep(from, to, lock) + smoothstep(from + Math.PI, to + Math.PI, lock);
-  const phase = moved % 1, off = Math.min(1, 6 * phase * (1 - phase)), at = angle - Math.sign(angle) * Math.PI * moved, rise = -s * at / DEG;
+// Clockwise to the driver. During a handover the lower hand goes first, followed by the upper hand.
+// Negative travel carries the RB17 wheel from the passenger seat to the column.
+function steer(rig, G, i, wheel, S, angle, travel, fit) {
+  const [radial, up, point, normal] = V, s = i ? 1 : -1, { pivot, axis, grip } = wheel, H = G.hand[i];
+  const over = s * angle < 0, lock = Math.abs(angle) / DEG, carried = smoothstep(0.05, 0.5, -travel);
+  const release = fit ? Math.max(smoothstep(0.03, 0.30, -travel), over ? smoothstep(151, 191, lock) : smoothstep(89, 109, lock)) : 1;
+  let at = angle, rise = -s * angle / DEG, off = 0, x, y, z, tilt, cr, sr, cf, sf, past = 0.028;
+  if (!release) {
+    // A closed grip stays rigid in the wheel frame, including both thumbs in their slots.
+    ({ x, y, z, tilt, cr, sr, cf, sf } = fit);
+    H.grasp.set(fit.digits);
+  } else {
+    const t = over ? smoothstep(156, 250, lock) : smoothstep(96, 158, lock);
+    at -= Math.sign(angle) * Math.PI * t;
+    rise = -s * at / DEG;
+    off = 1 - (2 * t - 1) ** 10;
+    const [a, b] = grip.half, roll = (8 + 70 * carried + 0.1 * Math.abs(rise)) * DEG;
+    const c = Math.cos(roll), q = Math.sin(roll);
+    const deep = Math.hypot(a * c, b * q) + 0.064 * off - 0.047 * (4 * t * (1 - t)) ** 2;
+    // One hand holds the inverted rim as the other withdraws. Leave room for both palms.
+    const together = smoothstep(118, 146, lock) * (1 - smoothstep(181, 209, lock));
+    x = grip.r + c * deep;
+    y = lerp(S.hands ?? 0, -0.070 + 0.022 * smoothstep(153, 166, lock), together);
+    z = grip.z + 0.017 * off + q * deep;
+    tilt = (20 - 0.25 * Math.max(0, rise - 30)) * DEG;
+    past = 0.048 - b;
+    cr = 1; sr = 0; cf = c; sf = q;
+    mixGrasp(H.grasp, GRASP.rim, GRASP.open, off * 0.8);
+    if (release < 1) {
+      const rake = fit.rake * (1 - release), face = lerp(fit.roll, roll, release);
+      cr = Math.cos(rake); sr = Math.sin(rake); cf = Math.cos(face); sf = Math.sin(face);
+      x = lerp(fit.x, x, release); y = lerp(fit.y, y, release); z = lerp(fit.z, z, release);
+      tilt = lerp(fit.tilt, tilt, release); past = lerp(0.028, past, release);
+      mixGrasp(H.grasp, fit.digits, H.grasp, release);
+      if (over) {
+        // Extend the thumb out of the slot before sliding the palm past the spoke.
+        const lift = 4 * release * (1 - release);
+        y -= 0.7 * (fit.y + 0.052) * lift;
+        H.grasp[0] -= 23 * lift; H.grasp[3] += 6 * lift;
+      }
+    }
+  }
   m3fromAxisAngle(R, axis[0], axis[1], axis[2], at);
-  for (let k = 0; k < 3; k++) ahead[k] = axis[k];
-  m3vec(radial, R, v3set(radial, wheel.right[0] * s, wheel.right[1] * s, wheel.right[2] * s)); m3vec(up, R, wheel.up);
-  // the hand rolls round the grip as it goes over the top or under, and as the wheel lies flat, to spare the wrist
-  const carried = smoothstep(0.05, 0.5, -travel);
-  const roll = (8 + 70 * carried + 0.10 * Math.max(0, rise) - 0.10 * Math.min(0, rise)) * DEG, c = Math.cos(roll), q = Math.sin(roll), [a, b] = grip.half, deep = Math.hypot(a * c, b * q) + 0.045 * off;
-  // both on one grip for a moment, a hand's breadth apart
-  const half = lock < 230 * DEG ? lock : lock - Math.PI, slide = lerp(S.hands ?? 0, -0.049, smoothstep(118 * DEG, 146 * DEG, half) * (1 - smoothstep(166 * DEG, 196 * DEG, half)));
+  m3vec(radial, R, wheel.right); m3vec(up, R, wheel.up);
   for (let k = 0; k < 3; k++) {
-    normal[k] = -radial[k] * c + ahead[k] * q;
-    point[k] = pivot[k] + radial[k] * grip.r + up[k] * slide - ahead[k] * grip.z - normal[k] * deep;
+    const r = radial[k] * s;
+    point[k] = pivot[k] + r * x + up[k] * y - axis[k] * z;
+    normal[k] = axis[k] * sf - (r * cr + up[k] * sr) * cf;
+    up[k] = up[k] * cr - r * sr;
   }
   if (travel < 0) {
     wheelOffset(shift, travel); m3euler(R, shift[3], 0, 0);
     m3vec(point, R, v3sub(point, point, pivot)); m3vec(normal, R, normal); m3vec(up, R, up);
     for (let k = 0; k < 3; k++) point[k] += pivot[k] + shift[k];
   }
-  rig.hold(G, i, point, normal, up, (20 - 0.25 * Math.max(0, rise - 30)) * DEG, 0.048 - b);
+  rig.hold(G, i, point, normal, up, tilt, past);
   const [out, high, back] = S.elbow, top = smoothstep(25, 150, rise), under = smoothstep(25, 120, -rise);
   v3set(H.elbow, s * (out + 0.35 * top - 0.25 * under), high + 0.30 * top + 0.3 * carried, back);
-  mixGrasp(H.grasp, GRASP.rim, GRASP.open, off * 0.8);
-  v3set(H.own, 1 - off, 0, S.room);
+  v3set(H.own, 1 - 0.25 * off, 0.18 * off, S.room);
 }
 
 // Press through the ball of each boot, on the treads of the car's own pedals. The ribs are 11 mm above the inclined plate,
@@ -67,19 +96,25 @@ function poseSeated(rig, G, profile, car, travel = 0) {
   const { model } = car, S = seatOf(model), rigged = model.driverRig, A = model.anchors, eye = A.seatEye ?? A.driverEye, [yaw = 0, pitch = 0, roll = 0] = car.headPose ?? [];
   // the eye level first, for the pelvis' place; then the head turns on the neck, and the belted body stays where it is
   rig.fit(profile, S.press); m3euler(G.hipsTurn, S.lean * DEG, 0, 0); v3set(G.bend, S.bend[0] * DEG, S.bend[1] * DEG, 0); G.bend[3] = 0; m3euler(G.head, 0, 0, 0);
-  G.hips.fill(0); rig.lay(G); const e = rig.eye(V[0], G);
-  v3sub(G.hips, eye, e);
+  // The neutral eye relative to the pelvis depends only on the fitted driver and seat.
+  let fit = rig.eyes.get(profile);
+  if (!fit || fit.seat !== S) {
+    G.hips.fill(0); rig.lay(G);
+    fit = { seat: S, eye: rig.eye(new Float64Array(3), G) };
+    rig.eyes.set(profile, fit);
+  }
+  v3sub(G.hips, eye, fit.eye);
   m3euler(G.head, pitch, yaw, roll);
-  const load = [car.brake, car.throttle];
+  const wheel = steerWheelInfo(model), hold = WHEEL_HOLD[model.id], angle = travel < 0 ? 0 : lerp(...wheel.range, car.wheelSteer || 0);
   for (const i of [0, 1]) {
-    const s = i ? 1 : -1, F = G.foot[i];
-    if (rigged) pedal(G, i, load[i], profile.legScale, rigged.pedals[i], rigged.station ?? [0, 0, 0]);
+    const s = i ? 1 : -1, F = G.foot[i], load = i ? car.throttle : car.brake;
+    if (rigged) pedal(G, i, load, profile.legScale, rigged.pedals[i], rigged.station ?? [0, 0, 0]);
     else {
-      const [half, up, ahead] = S.feet, p = clamp(load[i] || 0, 0, 1);
+      const [half, up, ahead] = S.feet, p = clamp(load || 0, 0, 1);
       v3set(F.at, G.hips[0] + s * half, G.hips[1] + up - p * 0.02, G.hips[2] + ahead * profile.legScale - p * 0.04); m3euler(F.turn, (67 - 16 * p) * DEG, -s * 4 * DEG, 0);
     }
     v3set(F.knee, s * S.knee, 1, -0.15); F.own.fill(0);
-    steer(rig, G, i, steerWheelInfo(model), S, travel < 0 ? 0 : lerp(...steerWheelInfo(model).range, car.wheelSteer || 0), travel);
+    steer(rig, G, i, wheel, S, angle, travel, hold);
   }
   return S.press ?? 1;
 }

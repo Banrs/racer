@@ -1,12 +1,6 @@
-// Network races in the browser: the Multiplayer menu's connection and lobby, and the flow of a race whose field the
-// race server runs (server/room.mjs). The racing itself is the offline game: Game, the HUD and the renderer draw a
-// 'client' Race (src/sim/race.js), which NetClient (src/net/client.js) keeps in step with the server.
-//
-//   const online = createOnline(hooks)
-//     hooks: { ui, game(), switchCircuit(id) (resolves once the world is up), startRace(options), toTitle() (opens the lobby) }
-//   online.connect(url, name) · online.leave() · online.backToLobby() · online.start() · online.skip()
-//   online.setting(key, value)   a lobby setting changed in the menu (sent if this player hosts)
-//   online.update(dt)            every frame, before the game steps · online.away(hidden) · online.active
+// NetClient synchronises a client Race with server/room.mjs. Use the normal
+// Game, HUD and renderer. Run update before the simulation step. Only the host
+// publishes lobby changes. Wait for switchCircuit before starting the race.
 import { NetClient } from '../net/client.js';
 import { assistsOf } from '../ui/settings.js';
 

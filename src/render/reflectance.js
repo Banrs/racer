@@ -1,7 +1,6 @@
-// Integrated GGX response to the environment. 128² split-sum table, two floats per cell.
-// Store in a buffer since the base device's 16 sampled textures are in use by the lighting pass.
-// The CPU builds the same deterministic table for every scene, once at boot.
-const SIDE = 128;
+// The filterable RG16F lookup starts with 64 rows of blue noise. Sharing
+// the texture fits the baseline device's 16 sampled textures in lighting.
+const SIDE = 128, BN_N = 64;
 function integrateGGX() {
   const count = 128, table = new Float32Array(SIDE * SIDE * 2);
   const disc = new Float64Array(count * 2);
@@ -39,12 +38,8 @@ function integrateGGX() {
 
 const WGSL_REFLECTANCE = /* wgsl */`
 fn envBRDF(f0: vec3f, rough: f32, nv: f32) -> vec3f {
-  let q = clamp(vec2f(nv, rough), vec2f(0.0), vec2f(1.0)) * ${SIDE - 1}.0;
-  let c = min(vec2u(q), vec2u(${SIDE - 2}u));
-  let d = q - vec2f(c);
-  let i = c.y * ${SIDE}u + c.x;
-  let j = i + ${SIDE}u;
-  let ab = mix(mix(ggxTable[i], ggxTable[i + 1u], d.x), mix(ggxTable[j], ggxTable[j + 1u], d.x), d.y);
+  let uv = (vec2f(nv, rough) * ${SIDE - 1}.0 + vec2f(0.5, ${BN_N}.5)) / vec2f(${SIDE}.0, ${SIDE + BN_N}.0);
+  let ab = textureSampleLevel(lightTable, lin, uv, 0.0).rg;
   let single = f0 * ab.x + vec3f(ab.y);
   // Repeated returns between facets. The cosine-weighted mean of Schlick's fifth power is 1/21.
   let average = f0 + (1.0 - f0) / 21.0;
@@ -68,4 +63,4 @@ fn roughDiffuse(vl: f32, nv: f32, nl: f32, rough: f32) -> f32 {
   return mix(1.0, aggregateDiffuse(vl, nv, nl, rough) / mean, 0.75 * smoothstep(0.55, 0.8, rough));
 }`;
 
-export { integrateGGX, WGSL_REFLECTANCE };
+export { SIDE as BRDF_SIZE, BN_N, integrateGGX, WGSL_REFLECTANCE };

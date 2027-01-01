@@ -5,7 +5,7 @@ const BROWSE_CSS = /* css */`
 .ag[data-screen="browse"] .ag-scrim{opacity:1;background:
   linear-gradient(90deg,rgba(var(--n),.8),rgba(var(--n),.68) 14%,rgba(var(--n),.42) 28%,rgba(var(--n),.16) 40%,transparent 54%),
   linear-gradient(0deg,rgba(var(--n),.84),rgba(var(--n),.56) 14%,rgba(var(--n),.18) 26%,transparent 38%)}
-.ag[data-screen="browse"]:has([data-page="tracks"]) .ag-scrim{background:linear-gradient(90deg,rgba(var(--n),.9),rgba(var(--n),.78) 30%,rgba(var(--n),.66)),linear-gradient(0deg,rgba(var(--n),.7),transparent 40%)}
+.ag-browse[data-page="tracks"]{--map-x:68%;--map-y:44%;background:radial-gradient(ellipse at var(--map-x) var(--map-y),#243449 0%,#141c29 42%,var(--night) 83%)}
 .br-stage,.br-relief,.br-wipe{position:absolute;inset:0;z-index:-1;width:100%;height:100%}
 .ag-browse.on .br-stage.hand{pointer-events:auto;touch-action:none;cursor:grab}
 .br-stage.hand.held{cursor:grabbing}
@@ -32,7 +32,7 @@ const BROWSE_CSS = /* css */`
 .br-rows{border-top:1px solid var(--hair)}
 .br-set{display:grid;grid-template-columns:minmax(0,1fr) 34px minmax(6.4em,auto) 34px;align-items:center;min-height:max(42px,2.9rem);border-bottom:1px solid var(--hair);font-size:1.1rem;font-weight:550;pointer-events:auto;outline:none}
 .br-set b{text-align:center;font-weight:680;white-space:nowrap}
-.br-set .arr{height:100%;display:grid;place-items:center;font-size:1.35em;cursor:pointer}
+.br-set .arr{font-weight:600;height:100%;display:grid;place-items:center;font-size:1.35em;cursor:pointer}
 .br-set .arr.off{opacity:.25}
 .br-set.fixed .arr{visibility:hidden}
 .br-free{grid-area:2/2/3/3}
@@ -56,7 +56,7 @@ const BROWSE_CSS = /* css */`
 @media (max-aspect-ratio:6/5){
   .ag-browse{--v:3vh;grid-template:auto minmax(0,1fr) auto auto auto/minmax(0,1fr)}
   .ag[data-screen="browse"] .ag-scrim{background:linear-gradient(0deg,rgba(var(--n),.95) 30%,rgba(var(--n),.55) 52%,transparent 66%)}
-  .ag[data-screen="browse"]:has([data-page="tracks"]) .ag-scrim{background:linear-gradient(0deg,rgba(var(--n),.96) 40%,rgba(var(--n),.72))}
+  .ag-browse[data-page="tracks"]{--map-x:50%;--map-y:22%}
   .br-top{grid-area:1/1}
   .br-free{grid-area:2/1}
   .br-info{grid-area:3/1;gap:1.8vh;max-height:none}

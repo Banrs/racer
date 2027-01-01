@@ -25,16 +25,21 @@ function trackRows(def, shape, best, car) {
 function createTracks({ settings, setSetting, canSet, fixed, plan }) {
   const canvas = document.createElement('canvas'), relief = new Relief(canvas), calm = matchMedia('(prefers-reduced-motion: reduce)');
   const defOf = (id) => CIRCUITS.find((c) => c.id === id);
-  let last = 0, open = false;
+  let last = 0, open = false, pending = false;
   canvas.className = 'br-relief';
   canvas.setAttribute('aria-hidden', 'true');
+  function request() {
+    if (open && !pending) { pending = true; requestAnimationFrame(tick); }
+  }
   function tick(now) {
+    pending = false;
     if (!open) return;
-    requestAnimationFrame(tick);
+    if (!calm.matches || relief.flight) request();
     const dt = Math.min(0.05, Math.max(0, (now - last) / 1000)); last = now;
     relief.still = calm.matches;
     relief.tick(dt, canvas.clientWidth, canvas.clientHeight, Math.min(2, devicePixelRatio || 1));
   }
+  calm.addEventListener?.('change', request);
   return {
     name: 'tracks', title: 'Circuits',
     help: [[['←', '→'], 'D-pad', 'Circuit'], [['↑', '↓'], null, 'Conditions'], [['A', 'D'], 'R stick', 'Turn'], [['Enter'], 'A', 'Select'], [['Esc'], 'B', 'Back']],
@@ -42,7 +47,7 @@ function createTracks({ settings, setSetting, canSet, fixed, plan }) {
     current: () => settings.circuit,
     blocked: () => (canSet() ? '' : 'The host chooses'),
     rows: () => ['timeOfDay', 'weather'].map((key) => ({ key, fixed: fixed(key) })),
-    open() { open = true; last = performance.now(); relief.flight = null; relief.release(); requestAnimationFrame(tick); },
+    open() { open = true; last = performance.now(); relief.flight = null; relief.release(); request(); },
     show(id, { kicker, name, facts, note, stage }) {
       const def = defOf(id), shape = circuitShape(id), car = MENU_CARS.find((c) => c.id === settings.car)?.name ?? 'car';
       kicker.textContent = def.env.heightfield ? 'Built from survey data' : 'Alpenglow original'; name.textContent = def.name;
@@ -50,11 +55,11 @@ function createTracks({ settings, setSetting, canSet, fixed, plan }) {
       note.textContent = 'Heights are drawn ' + heightScale(shape) + ' times as tall.';
       stage.setAttribute('role', 'img'); stage.setAttribute('aria-label', 'The course of ' + def.name);
       if (canvas.parentNode !== stage) stage.append(canvas);
-      relief.show(shape);
+      relief.show(shape); request();
     },
-    layout(f) { relief.frame = f; },
-    look: { drag: (dx, dy, dt) => relief.drag(dx, dy, dt), release: () => relief.release(), zoom() {} },
-    turn: (turn, tilt) => relief.steer(turn, tilt),
+    layout(f) { relief.frame = f; request(); },
+    look: { hold: () => relief.hold(), drag(...args) { relief.drag(...args); request(); }, release: (dt) => relief.release(dt), zoom() {} },
+    turn(turn, tilt) { if (turn || tilt) { relief.steer(turn, tilt); request(); } },
     // the one selected lies down into the plan at the title's corner
     leaving() { const rect = plan(); return calm.matches || !rect.width ? null : relief.fly(rect); },
     choose(id) { if (id !== settings.circuit) setSetting('circuit', id); },

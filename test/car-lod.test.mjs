@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { m4 } from '../src/core/math.js';
 import { gpu } from '../src/gpu/device.js';
 import { V } from '../src/render/common.js';
-import { carLod, carLevel, PACK_LOD } from '../src/render/carlod.js';
+import { carLod, carLevel, PACK_LOD, shadowIndices } from '../src/render/carlod.js';
 import { Cars } from '../src/render/cars.js';
 
 test('near cars and projected opponents select body and wheel detail across render scales', (t) => {
@@ -80,6 +80,15 @@ test('the driven car takes full detail immediately, even mid-fade or far from a 
   assert.equal(cars.wheels[10 * 48 + 26], 2);
 });
 
+test('shadow indices weld seams, discard collapsed and duplicate faces and keep moving panels independent', () => {
+  const mesh = {
+    positions: new Float32Array([0,0,0, 0,1,0, 0,0,1, 0,0,0, 0,0,0]),
+    zones: new Uint8Array(5), parts: new Uint8Array([0,0,0,0,1]),
+    levels: [new Uint32Array([0,1,2, 2,1,3, 3,0,1, 4,1,2])],
+  };
+  assert.deepEqual([...shadowIndices(mesh, 0.1, false, false)], [0,1,2, 4,1,2]);
+});
+
 test('far shadow cascades use car LOD 2 while near cascades keep 0 or 1', (t) => {
   const device = gpu.device;
   t.after(() => { gpu.device = device; });
@@ -102,6 +111,25 @@ test('far shadow cascades use car LOD 2 while near cascades keep 0 or 1', (t) =>
   // Far cascades (v=3,4): both cars use LOD 2 and coalesce into one run.
   assert.deepEqual(cars.runs[3], [2, 0, 2]);
   assert.deepEqual(cars.runs[4], [2, 0, 2]);
+});
+
+test('one optical run batches every surface and leaves only the cockpit canopy to the rain mask', () => {
+  const calls = [], optics = { canopy: 6, indexCount: 15 };
+  const cars = new Cars({ dims: {}, wheel: { zones: [], positions: [] }, interiorCut: true }, 4);
+  cars.slots = [{ lensPipeline: {}, optics }];
+  cars.runs = [[0, 0, 4]];
+  const draw = () => cars.drawGlazing({ setPipeline() {}, setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {},
+    drawIndexed(...args) { calls.push(args); } }, { atmo: {}, main: {}, textures: {} });
+  cars.interior = -1;
+  draw();
+  assert.deepEqual(calls.splice(0), [[15, 4, 0, 0, 0]]);
+  cars.interior = 2;
+  draw();
+  assert.deepEqual(calls.splice(0), [[15, 2, 0, 0, 0], [9, 1, 6, 0, 2], [15, 1, 0, 0, 3]]);
+  cars.interior = 0;
+  optics.canopy = 15;
+  draw();
+  assert.deepEqual(calls, [[15, 3, 0, 0, 1]]);
 });
 
 test('hasGlazing checks only main-frustum runs for optics-bearing models', (t) => {

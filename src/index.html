@@ -12,7 +12,7 @@
 @font-face {
   font-family: 'Archivo';
   font-style: italic;
-  font-weight: 100 900;
+  font-weight: 600 900;
   font-stretch: 62% 125%;
   font-display: swap;
   src: url(ui/fonts/archivo-italic-latin.woff2) format('woff2');
@@ -50,8 +50,8 @@ body { height: 100%; margin: 0; background: var(--night); color: var(--ink); fon
 #preload { position: absolute; inset: 0; background: var(--night);
   padding: max(5.6vh, env(safe-area-inset-top)) max(16px, 5vw, env(safe-area-inset-left)); }
 /* When this copy was built (tools/build.mjs). Shown while loading and in the menus, not over the race. */
-#version { position:absolute; z-index:1; margin:0; top:max(10px,env(safe-area-inset-top)); right:max(14px,env(safe-area-inset-right));
-  font-size:.95rem; line-height:1.3; font-weight:560; font-variant-numeric:tabular-nums; letter-spacing:.03em; opacity:.72; text-shadow:0 1px 3px #000a; }
+#version { position:absolute; z-index:1; margin:0; top:max(min(1.5vh,10px),env(safe-area-inset-top)); right:max(14px,env(safe-area-inset-right));
+  font-size:.83rem; line-height:1.25; font-weight:560; font-variant-numeric:tabular-nums; letter-spacing:.03em; opacity:.92; text-shadow:0 1px 3px #000a; }
 #ui:has(.ag:is([data-screen="hud"],[data-screen="intro"],[data-screen="results"])) #version { display:none; }
 #diag { position: absolute; left: 16px; top: 16px; max-width: min(92%, 900px); max-height: 90%; overflow: auto; margin: 0;
   font: 12px/1.45 ui-monospace, Consolas, monospace; color: var(--ink); background: rgba(7, 10, 18, .82);

@@ -2,7 +2,30 @@
 // to its lower neighbours, the steeper the fall the more of it (Freeman 1991, multiple flow directions), and what a
 // place carries is the length of road above it that drains through it. Water leaves at the edges, except where a kerb
 // stands: there it gathers and runs along its foot to the next gully or the kerb's end.
-import { clamp, lerp } from '../../core/math.js';
+import { clamp, lerp, smoothstep } from '../../core/math.js';
+
+// Keep optical pooling above the aggregate and the tyre's volume through
+// the texture on the same drainage law. The tyre uses the mean texture
+// of the pavement instead of sampling its sub-centimetre stone masks.
+const REFERENCE_FILM = 0.0005; // m, calibration point for the entrained fractions
+const WGSL_DRAINAGE = /* wgsl */`
+// Drainage of the racing surface: the metric Gallaway equation (TII DN-GEO-03031, 11.3.2), for run metres of road that
+// drain through a place and its fall (world/track/drainage.js). The water's depth above the tops of the stones, in mm.
+fn filmDepth(run: f32, fall: f32, textureMM: f32) -> f32 {
+  return 0.103 * pow(textureMM, 0.11) * pow(max(run, 0.25), 0.43) * pow(max(view.venue.y, 0.0), 0.59) / pow(max(100.0 * fall, 0.5), 0.42) - textureMM;
+}
+`;
+
+// The water (m) a tyre meets where `run` metres of road drain with the slope `fall`: the depth from the base of the
+// texture, as the tread squeezes the water out of the stones too. Keeps the slow stored water fraction through the
+// onset and the end of a shower.
+function sweptFilm({ run, fall }, rate, stored) {
+  if (stored <= 0) return 0;
+  const residual = REFERENCE_FILM * stored * stored;
+  if (!(rate > 0.05)) return residual;
+  const depth = 0.000103 * 0.71 ** 0.11 * Math.max(run, 0.25) ** 0.43 * rate ** 0.59 / Math.max(100 * fall, 0.5) ** 0.42;
+  return residual + (depth * stored * stored - residual) * smoothstep(0.05, 2, rate);
+}
 
 const LANES = 13, MAX_ROWS = 8192;         // places across the road, and the longest texture they fit
 const GULLY = 25;                          // m between the gullies along a kerb
@@ -10,15 +33,18 @@ const CROWN = 0.015;                       // fall to either side of a road draw
 
 const skipOf = (n) => Math.ceil(n / MAX_ROWS), rowsOf = (n) => Math.ceil(n / skipOf(n));
 // The shader's look into texels(): at lap station s (0..1 round the lap) and v (0..1 from the right edge to the left)
-const WGSL_DRAINAGE_AT = (n) => /* wgsl */`
+const WGSL_DRAINAGE_AT = /* wgsl */`
 fn drainageAt(s: f32, v: f32) -> vec4f {
-  return textureSampleLevel(drainTex, dataSamp, vec2f((fract(s) * ${(n / skipOf(n)).toFixed(4)} + 0.5) / ${rowsOf(n)}.0, (clamp(v, 0.0, 1.0) * ${LANES - 1}.0 + 0.5) / ${LANES}.0), 0.0);
+  return textureSampleLevel(drainTex, dataSamp, vec2f((fract(s) * ru.drainCount + 0.5) / ru.drainRows, (clamp(v, 0.0, 1.0) * ${LANES - 1}.0 + 0.5) / ${LANES}.0), 0.0);
 }`;
+
+const blend = (z, a, b, v, t) => lerp(lerp(z[a], z[a + 1], v), lerp(z[b], z[b + 1], v), t);
 
 class Drainage {
   // run: m of road that drain through a place; along, across: the road's fall there (rising forward, and to the left)
   constructor(track) {
-    const { n, ds, hw, edgeShift, surveyRoad: road } = track, skip = this.skip = skipOf(n), rows = this.rows = rowsOf(n);
+    const { n, hw, edgeShift, surveyRoad: road } = track, skip = this.skip = skipOf(n), rows = this.rows = rowsOf(n);
+    this.hw = hw; this.edgeShift = edgeShift;
     const dl = track.length / rows, N = rows * LANES, H = new Float32Array(N), wide = new Float32Array(rows);
     for (let j = 0; j < rows; j++) {
       const i = Math.min(n - 1, j * skip), l = hw[i] + edgeShift[i], r = hw[i] - edgeShift[i];
@@ -56,11 +82,16 @@ class Drainage {
     this.run = run.map((x, c) => { const j = Math.floor(c / LANES), k = c % LANES; let s = 0; for (const dj of [rows - 1, 0, 1]) for (let dk = -1; dk <= 1; dk++) s += run[(j + dj) % rows * LANES + clamp(k + dk, 0, LANES - 1)]; return Math.min(s / 9, 120); });
   }
 
-  // d m left of the centreline of a station (track.frame): { run, fall } (the fall as a slope, 0.01 = 1 %)
-  at(f, d, o = {}) {
-    const { rows } = this, r = f.hw - f.edgeShift, x = (f.i + f.u) / this.skip, j = Math.floor(x) % rows, u = x - Math.floor(x), v = clamp((d + r) / (2 * f.hw), 0, 1) * (LANES - 1), k = Math.min(Math.floor(v), LANES - 2);
-    const get = (a) => lerp(lerp(a[j * LANES + k], a[j * LANES + k + 1], v - k), lerp(a[(j + 1) % rows * LANES + k], a[(j + 1) % rows * LANES + k + 1], v - k), u);
-    o.run = get(this.run); o.fall = Math.hypot(get(this.along), get(this.across));
+  // Interpolate the same three channels as drainageAt, for track.frame,
+  // track.locate or a tyre contact. Keep signed slopes through the blend.
+  at({ i, u }, d, o = {}) {
+    const { rows, hw, edgeShift } = this, next = (i + 1) % hw.length;
+    const w = lerp(hw[i], hw[next], u), shift = lerp(edgeShift[i], edgeShift[next], u);
+    const x = (i + u) / this.skip, j = Math.floor(x), t = x - j;
+    const v = clamp(0.5 + 0.5 * (d - shift) / w, 0, 1) * (LANES - 1), k = Math.min(Math.floor(v), LANES - 2);
+    const a = (j % rows) * LANES + k, b = ((j + 1) % rows) * LANES + k;
+    o.run = blend(this.run, a, b, v - k, t);
+    o.fall = Math.hypot(blend(this.along, a, b, v - k, t), blend(this.across, a, b, v - k, t));
     return o;
   }
 
@@ -72,4 +103,4 @@ class Drainage {
   }
 }
 
-export { Drainage, LANES, WGSL_DRAINAGE_AT };
+export { Drainage, LANES, WGSL_DRAINAGE_AT, WGSL_DRAINAGE, REFERENCE_FILM, sweptFilm };

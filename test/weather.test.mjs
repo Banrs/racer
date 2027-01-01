@@ -3,12 +3,37 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Weather, gripOf, waterHeld } from '../src/sim/weather.js';
 import { Race } from '../src/sim/race.js';
-import { REFERENCE_FILM, sweptFilm, CAP_VOLUME, MIN_RESOLVED, PANE_BINS, PaneRain } from '../src/render/rainPhysics.js';
+import { vTerminal, pupilOf, CAP_VOLUME, MIN_RESOLVED, PANE_BINS, PaneRain } from '../src/render/rainPhysics.js';
+import { lensRays } from '../src/render/lens.js';
 import { LensWater } from '../src/render/windscreen.js';
 import { faintest, reachOf } from '../src/render/rain.js';
 import { Volumetrics } from '../src/render/volumetrics.js';
-import { LANES } from '../src/world/track/drainage.js';
+import { LANES, REFERENCE_FILM, sweptFilm } from '../src/world/track/drainage.js';
 import { course } from './helpers.mjs';
+
+test('lens quadrature follows Snell and Fresnel and measures the outgoing solid angle', () => {
+  const data = lensRays(), n = data.length / 8;
+  const turn = r => Math.asin(r) - Math.asin(0.75 * r);
+  for (let j = 0; j < n; j++) {
+    const [dx, dy, dz, transmission, x, y, m, area] = data.subarray(8 * j, 8 * (j + 1));
+    const r = Math.hypot(x, y), delta = turn(r), h = 1e-6;
+    assert.ok(Math.abs(m - r * r + 0.5) < 1e-7);
+    assert.ok(Math.abs(Math.hypot(dx, dy, dz) - 1) < 1e-7);
+    assert.ok(Math.abs(dz - Math.cos(delta)) < 1e-6 && Math.abs(dx * y - dy * x) < 1e-7 && dx * x + dy * y < 0);
+    const sum = Math.asin(r) + Math.asin(0.75 * r);
+    const reflect = 0.5 * ((Math.sin(delta) / Math.sin(sum)) ** 2 + (Math.tan(delta) / Math.tan(sum)) ** 2);
+    assert.ok(Math.abs(transmission + reflect - 1) < 1e-6);
+    const band = Math.PI * (Math.cos(turn(r - h)) - Math.cos(turn(r + h))) / (2 * h * r * n);
+    assert.ok(Math.abs(area / band - 1) < 1e-5);
+  }
+});
+
+test('fall speeds interpolate the measured size intervals and meet the fine-mist and large-drop limits', () => {
+  for (const [mm, speed] of [[0, 0], [0.04, 0.0432], [0.1, 0.27], [0.25, 0.945], [1, 4.03],
+    [1.1, 4.335], [2, 6.49], [2.2, 6.835], [5.6, 9.16], [5.7, 9.165], [5.8, 9.17], [8, 9.17]]) {
+    assert.ok(Math.abs(vTerminal(mm) - speed) < 1e-9, mm + ' mm');
+  }
+});
 
 test('a streak is drawn as far off as it can be seen, and no more of them than the tier holds', () => {
   const blur = 0.42 * 2 * 0.52 / 1080, tau = 0.25 / 50;
@@ -74,6 +99,45 @@ test('lens integrates headwind, spray and rain at the same rate across frame tim
   assert.ok(n > 0 && Math.abs(n - collect(120)) <= 1);
   assert.ok(collect(60, -1) < n * 0.1);
   assert.ok(collect(30, 1, 0) < n);
+});
+
+test('a field-of-view change crops the same cover, and only the eye responds to light', () => {
+  const lens = new LensWater();
+  const set = (mode, fov, pupil) => {
+    lens.set(1, 35, 1 / 60, mode, 'open', 0, 10, pupil, null, null, null, fov, 1 / 200);
+    const u = lens.u;
+    return { area: u[0] * u[1], crop: u[22], shutter: u[23], radius: u[47] };
+  };
+  const e = { exposure: 0.00001 };
+  const bright = pupilOf(e), dark = pupilOf({ ...e, post: { meteredE: 1 } });
+  assert.ok(dark > bright * 2);
+  const day = set('visor', 1.04, bright);
+  lens.reset = false;
+  const night = set('visor', 0.65, dark);
+  assert.equal(day.area, night.area);
+  assert.ok(!lens.reset && night.crop < day.crop);
+  assert.ok(Math.abs(night.radius / day.radius - dark / bright) < 1e-6);
+  const pod = set('lens', 1.04, bright);
+  assert.ok(lens.reset && pod.area < day.area);
+  assert.equal(pod.radius, set('lens', 0.65, dark).radius);
+  assert.ok(Math.abs(pod.radius - (1 - 0.021 / 40) * 0.0034 / 5.6) < 1e-9);
+  assert.ok(Math.abs(pod.shutter - 1 / 200) < 1e-9);
+});
+
+test('wind, stochastic arrivals and local forces on the camera use simulation time', () => {
+  function advance(hz) {
+    const l = new LensWater();
+    const car = { vel: [0,0,-43], accel: [0,0,0] };
+    const pose = [1,0,0,0, 0,1,0,0, 0,0,1,0], wind = [5,0,0];
+    l.set(1, 43, 0, 'lens', 'pod', 0, 7.5, 0.004, pose, car, wind);
+    l.reset = false;
+    car.accel[0] = 8;
+    for (let i = 0; i < hz; i++) l.set(1, 43, 1 / hz, 'lens', 'pod', 0, 7.5, 0.004, pose, car, wind);
+    const u = l.u;
+    assert.ok(Math.abs(u[20] - 2.6) < 1e-6 && Math.abs(u[36] + 8 * (1 - Math.exp(-1 / 0.12))) < 2e-6);
+    return [u[40], u[41], u[43], u[52] + u[51]];
+  }
+  assert.deepEqual(advance(30), advance(120));
 });
 
 test('lens pauses, drains and never overlays the enclosed cockpit', () => {

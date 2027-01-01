@@ -122,7 +122,7 @@ const ARVENNE = {
   ],
 
   sectors: [['forest1', 0, 'start'], ['lac', 0, 'end']],
-  formationDistance: 560,
+  formationDistance: 560, flyingDistance: 894,
   straightModeZones: [
     { start: 5040, end: 395 }, // final chicane exit to Tribunes, across the line
     { start: 1620, end: 1910 }, // first Épicéas straight

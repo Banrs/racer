@@ -1,20 +1,11 @@
-// Weather over a race: how hard it rains, how much of the sky the cloud closes, how much water lies on the track,
-// the grip that leaves the tyres, and when and where lightning strikes. It is a pure function of the race's seed and
-// clock, worked out once at 1 s steps: every machine in a network race (the race server too) and a flashback that
-// winds the clock back all see the same sky.
-//
-// Kinds: 'clear', 'drying' and 'rain' hold still (the Race scales the tyres once). The others move:
-//   storm       a downpour that gusts from heavy to torrential, with thunder all round the circuit.
-//   changeable  showers come and go: the sky closes, rain sets in and builds, eases off, the cloud breaks, and the
-//               track dries from its line outward. A race opens in one of three places in that cycle (dry with a
-//               shower coming, raining with a break coming, or drying with the next shower further off), so
-//               something always happens within the first laps.
-//
-// The water on the track relaxes toward what the rain can hold up against drainage, W = 1 - exp(-R / 5.3 mm/h) (10
-// mm/h: 0.85, the 'rain' setting's wet through), over about a minute in heavy rain and several in a drizzle; with
-// the rain gone it dries over several minutes, slower under cloud. That is a racing game's clock, not a
-// meteorologist's: a real track takes half an hour, as DriveClub's weather also ran faster than life.
-import { clamp, smoothstep, mulberry32 } from '../core/math.js';
+// A seed and the race clock index one-second samples shared by clients,
+// the server and flashbacks. Clear, drying and rain hold grip constant.
+// Storm varies downpour and lightning. Changeable starts at one of three
+// points in a cycle of showers and line-first drying.
+// Water tends toward 1 − exp(−R / 5.3) for rain in mm/h. Relaxation takes
+// about a minute in heavy rain and several in drizzle. Cloud delays drying.
+// The timescale is compressed to suit short races.
+import { clamp, lerp, smoothstep, mulberry32 } from '../core/math.js';
 
 const STEP = 1;                 // s between samples
 const PRE = 900;                // s worked out before the start, so a race opens on a track that has settled
@@ -44,14 +35,18 @@ function waterOf(g) {
   return 1;
 }
 
-// The water (0..1) under a wheel at station i, d (m) across the road and edge (m) past its edge (track.surface; under 0
-// on the road), with the racing line at lineD: the drying line and the wetter edges the road shader draws (roadmesh.js
-// dryLine and waterOn's bias), without its noise.
-// (The edges' share fades in over a damp track, so the first drops do not step the grip.)
-function waterAt(line, i, d, edge, lineD, water) {
-  const lo = d - lineD, load = 0.34 + 0.66 * line.rubber.laid[i];
-  const dry = (0.5 * Math.exp(-((lo / 1.05) ** 2)) + 0.6 * Math.exp(-((lo / 2.4) ** 2))) * load * 1.25 * (1 - smoothstep(0.62, 0.9, water));
-  return clamp(water + (smoothstep(-2.4, -0.2, edge) * 0.22 * Math.min(1, water / 0.15) - dry) / 1.5, 0, 1);
+// Traffic clears the rubbered strip first. Match roadmesh.js, including
+// interpolation at station boundaries. Sample each contact independently.
+function dryLine(line, { s, i, u }, d, water) {
+  if (!line || water >= 0.9) return 0;
+  const laid = line.rubber.laid, lo = d - line.offsetAt(s);
+  const load = 0.34 + 0.66 * lerp(laid[i], laid[(i + 1) % laid.length], u);
+  return (0.5 * Math.exp(-((lo / 1.05) ** 2)) + 0.6 * Math.exp(-((lo / 2.4) ** 2))) * load * 1.25 * (1 - smoothstep(0.62, 0.9, water));
+}
+
+function waterAt(line, contact, water) {
+  const edge = smoothstep(-2.4, -0.2, contact.edge) * 0.22 * Math.min(1, water / 0.15);
+  return clamp(water + (edge - dryLine(line, contact, contact.d, water)) / 1.5, 0, 1);
 }
 
 const waterHeld = (rate) => (rate > 0.05 ? 1 - Math.exp(-rate / 5.3) : 0);
@@ -159,6 +154,7 @@ class Weather {
     return out;
   }
 
+  rateAt(t) { return this.dynamic ? this._at(this.rate, t) : this._still.rate; }
   gripAt(t) { return this.dynamic ? this._at(this.grip, t) : this._still.grip; }
   _at(a, t) {
     const x = clamp((t + PRE) / STEP, 0, a.length - 1), i = Math.min(Math.floor(x), a.length - 2);
@@ -177,4 +173,4 @@ class Weather {
   }
 }
 
-export { Weather, KINDS as WEATHER_KINDS, gripOf, waterOf, waterAt, waterHeld };
+export { Weather, KINDS as WEATHER_KINDS, gripOf, waterOf, waterAt, dryLine, waterHeld };

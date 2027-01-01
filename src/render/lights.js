@@ -2,6 +2,7 @@
 // then one combined beam per rival, rain lamps and sparks. All passes share the same angular response.
 import { gpu, uniformBuffer, storageBuffer } from '../gpu/device.js';
 import { staticSectors, indexStaticShadows } from './carProfile.js';
+import { FIELD_VIEWS, fieldViews } from './bodyShadows.js';
 import { DEG } from '../core/math.js';
 import { TERRAIN } from '../world/terrain/terraingen.js';
 
@@ -115,6 +116,7 @@ struct LightU {
   head: vec4f, head2: vec4f, dyn: array<Light, ${MAX_DYNAMIC}>,
   centre: vec4f, slices: array<vec4u, ${AXES.length * SLICES / 4}>,
   frames: array<vec4f, ${MAX_DYNAMIC * 2}>,
+  body: array<mat3x4f, ${FIELD_VIEWS}>,
 }
 // head = grid origin xz, cell size, cell count. head2 = dynamic count, static level, all-day flag, projector count.
 fn lampFrame(l: Light) -> mat3x3f {
@@ -128,23 +130,20 @@ fn beamCoords(l: Light, delta: vec3f) -> vec3f {
   let p = delta * lampFrame(l);
   return vec3f(p.xy / (max(p.z, 0.001) * l.prm.yz), p.z);
 }
-// A projector with a collimated centre, reflector spill and a soft upper shutter. The faint cool rim
-// belongs to the light itself, including on coloured paint and in the air. q spans -1..1 at the lens edge.
+// q spans -1..1 in the lens frame. A narrow long-range spot and a
+// wide reflector share one soft cutoff. At 1.9% dip the spot peaks
+// about 0.75° down. See docs/LIGHTING.md for the photometry.
 fn beamProfile(q: vec2f) -> vec3f {
-  // The sharp central lobe reaches down the road. Below it the reflector tapers with
-  // vertical angle to counter the inverse-square and incidence gains on the near asphalt.
-  let xx = q.x * q.x; let yy = q.y * q.y;
-  let r2 = xx + yy;
+  let x2 = q.x * q.x; let y2 = q.y * q.y;
+  let r2 = x2 + y2;
   if (r2 >= 1.0) { return vec3f(0.0); }
-  // With the axis dipped by 1.9%, the cutoff is just below horizontal. The remaining
-  // high beam picks out verge posts without bleaching the livery of the next car.
-  let shutter = 1.0 - 0.90 * smoothstep(-0.02, 0.071, q.y) - 0.07 * smoothstep(0.085, 0.36, q.y);
-  let core = exp2(-15.0 * xx - 112.0 * yy);
-  let taper = inverseSqrt(1.0 + 22.0 * yy);
-  let field = 0.33 * exp2(-3.7 * xx) * taper * taper * taper;
-  var rim = 0.0;
-  if (abs(r2 - 0.46) < 0.09) { rim = 0.009 * (1.0 - smoothstep(0.0, 0.09, abs(r2 - 0.46))) * exp2(-48.0 * yy); }
-  return (core + field + rim) * (shutter * (1.0 - smoothstep(0.34, 1.0, r2)) / 1.33)
+  let dy = q.y - 0.022;
+  let spot = 0.855 * exp2(-120.0 * x2 - 785.0 * dy * dy);
+  let spread = inverseSqrt(1.0 + 34.0 * y2);
+  let field = 0.239 * exp2(-4.2 * x2) * spread * spread * spread;
+  let cut = smoothstep(-0.003, 0.089, q.y);
+  let beam = spot * (1.0 - 0.89 * cut) + field * (1.0 - 0.84 * cut);
+  return beam * (1.0 - smoothstep(0.34, 1.0, r2))
     * mix(vec3f(1.0), vec3f(0.83, 0.94, 1.03), smoothstep(0.04, 0.58, r2));
 }`;
 
@@ -179,10 +178,22 @@ fn lampCell(p: vec3f) -> vec2u {
   }
   return vec2u(h.x, mask);
 }
-fn cellLamp(cb: u32, k: u32) -> u32 { return (lightCells[cb + (k >> 3u)][(k >> 1u) & 3u] >> ((k & 1u) * 16u)) & 0xffffu; }
+fn firstLamp(base: u32, slots: u32) -> u32 {
+  let k = countTrailingZeros(slots);
+  return (lightCells[base + (k >> 3u)][(k >> 1u) & 3u] >> ((k & 1u) * 16u)) & 0xffffu;
+}
 // The lamp's level: the floodlights' dimmer, or 1 for a lamp that burns all day (a garage's work lights: a negative range marks them).
 fn staticLampLevel(id: u32) -> f32 { return select(lightU.head2.y, 1.0, staticLights[id].pos.w < 0.0); }
-fn lightIrradianceDir(l: Light, Ld: vec3f, d2: f32, r2: f32, minD2: f32) -> vec3f {
+// Surface and secondary rays have a unit direction. Froxels and particles
+// pass an unnormalised displacement, saving a reciprocal in the beam path.
+fn movingBeam(i: i32, l: Light, ray: vec3f, len: f32, d2: f32, minD2: f32) -> vec3f {
+  let depth = dot(ray, l.dir.xyz);
+  let rr = d2 * lightU.frames[2 * i].w;
+  if (rr >= 1.0 || d2 < 1e-8 || depth < lightU.frames[2 * i + 1].w * len) { return vec3f(0.0); }
+  let win = 1.0 - rr * rr;
+  return l.color.rgb * beamProfile(beamUV(i, ray, depth)) * (win * win / max(0.67 + d2, minD2));
+}
+fn lightIrradianceDir(i: i32, l: Light, Ld: vec3f, d2: f32, r2: f32, minD2: f32) -> vec3f {
   var I = 1.0;
   if (l.color.w > 0.5) {
     let cd = dot(-Ld, l.dir.xyz);
@@ -190,6 +201,7 @@ fn lightIrradianceDir(l: Light, Ld: vec3f, d2: f32, r2: f32, minD2: f32) -> vec3
       if (cd <= l.dir.w) { return vec3f(0.0); }
       I = sat((cd - l.dir.w) * l.prm.x); I = I * I * (3.0 - 2.0 * I);
     } else {
+      if (i >= 0) { return movingBeam(i, l, -Ld, 1.0, d2, minD2); }
       if (cd < inverseSqrt(1.0 + l.prm.y * l.prm.y)) { return vec3f(0.0); }
       let uv = beamCoords(l, -Ld).xy;
       let falloff = sat(1.0 - sq(d2 / r2));
@@ -203,18 +215,14 @@ fn lightIrradianceDir(l: Light, Ld: vec3f, d2: f32, r2: f32, minD2: f32) -> vec3
 fn lightIrradiance(l: Light, d3: vec3f, d2: f32, minD2: f32) -> vec3f {
   let r2 = l.pos.w * l.pos.w;
   if (d2 >= r2 || d2 < 1e-8) { return vec3f(0.0); }
-  return lightIrradianceDir(l, d3 * inverseSqrt(d2), d2, r2, minD2);
+  return lightIrradianceDir(-1, l, d3 * inverseSqrt(d2), d2, r2, minD2);
 }
 fn movingIrradiance(i: i32, l: Light, delta: vec3f, d2: f32, minD2: f32) -> vec3f {
   if (l.color.w < 1.5) { return lightIrradiance(l, delta, d2, minD2); }
-  let depth = dot(-delta, l.dir.xyz);
-  let rr = d2 * lightU.frames[2 * i].w;
-  if (rr >= 1.0 || d2 < 1e-8 || depth < lightU.frames[2 * i + 1].w * sqrt(d2)) { return vec3f(0.0); }
-  let win = 1.0 - rr * rr;
-  return l.color.rgb * beamProfile(beamUV(i, -delta, depth)) * (win * win / max(0.67 + d2, minD2));
+  return movingBeam(i, l, -delta, sqrt(d2), d2, minD2);
 }
 // Fast diffuse-only evaluation for off-screen secondary bounces (ssr.js shadeHit, ddgi.js shade): skips GGX BRDF.
-fn evalLightDiffuse(l: Light, p: vec3f, N: vec3f, diffC: vec3f) -> vec3f {
+fn evalLightDiffuse(i: i32, l: Light, p: vec3f, N: vec3f, diffC: vec3f) -> vec3f {
   let d3 = l.pos.xyz - p;
   let d2 = dot(d3, d3);
   let r2 = l.pos.w * l.pos.w;
@@ -223,7 +231,7 @@ fn evalLightDiffuse(l: Light, p: vec3f, N: vec3f, diffC: vec3f) -> vec3f {
   let Ld = d3 * invD;
   let nl = dot(N, Ld);
   if (nl <= 0.0) { return vec3f(0.0); }
-  let E = lightIrradianceDir(l, Ld, d2, r2, 0.3);
+  let E = lightIrradianceDir(i, l, Ld, d2, r2, 0.3);
   return diffC * (nl / PI) * E;
 }`;
 // Diffuse only, unshadowed. staticLightsDiffuse: the static lamps that burn now (ddgi.js takes these alone: the
@@ -232,23 +240,18 @@ const WGSL_LIGHTS_DIFFUSE = `${WGSL_LIGHTS_CORE}
 fn staticLightsDiffuse(p: vec3f, N: vec3f, diffC: vec3f) -> vec3f {
   var sum = vec3f(0.0);
   let cb = lampCell(p);
-  var slots = cb.y;
-  while (slots != 0u) {
-    let k = countTrailingZeros(slots);
-    slots &= slots - 1u;
-    let id = cellLamp(cb.x, k);
+  for (var slots = cb.y; slots != 0u; slots &= slots - 1u) {
+    let id = firstLamp(cb.x, slots);
     let lv = staticLampLevel(id);
-    sum += evalLightDiffuse(staticLights[id], p, N, diffC) * lv;
+    if (lv > 0.0) { sum += evalLightDiffuse(-1, staticLights[id], p, N, diffC) * lv; }
   }
   return sum;
 }
 fn localLightsDiffuse(p: vec3f, N: vec3f, diffC: vec3f) -> vec3f {
   var sum = staticLightsDiffuse(p, N, diffC);
-  var candidates = dynamicMask(p);
-  while (candidates != 0u) {
+  for (var candidates = dynamicMask(p); candidates != 0u; candidates &= candidates - 1u) {
     let i = countTrailingZeros(candidates);
-    candidates ^= 1u << i;
-    sum += evalLightDiffuse(lightU.dyn[i], p, N, diffC);
+    sum += evalLightDiffuse(i32(i), lightU.dyn[i], p, N, diffC);
   }
   return sum;
 }`;
@@ -294,7 +297,9 @@ class Lights {
     this.rainCars = new Set();
     this.tailCars = new Set();
     this.level = 0;               // master dimmer of the static lights (0 by day)
-    this.ubo = uniformBuffer('lights', this.data.byteLength);
+    const frames = fieldViews();
+    this.ubo = uniformBuffer('lights', this.data.byteLength + frames.byteLength);
+    gpu.device.queue.writeBuffer(this.ubo, this.data.byteLength, frames);
     this.sectors = staticSectors();
     this.shadowUbo = uniformBuffer('lamp-shadows', this.sectors.byteLength);
     this.staticBuf = storageBuffer('static-lights', 64 * 4);

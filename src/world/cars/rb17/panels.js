@@ -6,7 +6,10 @@ import { BicubicSurface, CubicSpline1D, chordLengths, clamp, sstep5, vAdd, vDot,
 
 function openPanel({ u, v, net, faces, doorFaces = [] }) {
   const ends = k => [0, 0, 0, 0, ...k, 1, 1, 1, 1];
-  const surface = new BicubicSurface({ ku: ends(u), kv: ends(v), points: Float64Array.from(net.flat(), x => x / 1000) });
+  const points = new Float64Array(net.length * net[0].length);
+  let k = 0;
+  for (const row of net) for (let i = 0; i < row.length; i++) points[k++] = row[i] / 1000;
+  const surface = new BicubicSurface({ ku: ends(u), kv: ends(v), points });
   const open = face => face.map(loop => loop.map(([name, ...uv]) => edgeCurve(surface, name, uv)));
   return { surface, faces: faces.map(open), doorFaces: doorFaces.map(open) };
 }

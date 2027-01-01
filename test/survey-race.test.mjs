@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { getTrack, SURF } from '../src/world/track/track.js';
 import { buildTrackData } from '../src/world/track/roadmesh.js';
+import { CAR_CATALOG } from '../src/world/carassets.js';
 import { Race } from '../src/sim/race.js';
 import { course } from './helpers.mjs';
 
@@ -195,5 +196,79 @@ test('in a storm a Legend driver of either class keeps off the rails all the way
     }
     assert.equal(car.lapsDone, 1, cls);
     assert.deepEqual(hits, [], cls);
+  }
+});
+
+test('the flying lap hands a loaded car to the driver with room to react', async () => {
+  const model = CAR_CATALOG.find(m => m.id === 'ferrari_sf26');
+  for (const id of ['arvenne', ...Object.keys(gates)]) {
+    const track = await course(id), distance = track.def.flyingDistance;
+    const race = field(track, 'rolling', 1, 'f1', { models: [model], hotlap: true, playerSlot: 0, flyingStart: { distance } });
+    const c = race.player;
+    assert.ok(c.aero.downforce > 0 && c.wheels.every(w => w.pComp === w.comp && w.load > 0));
+    assert.ok(c.wheels.some(w => w.comp > 0.001));
+    for (let i = 0; i < 90; i++) {
+      race.step(1 / 60, { throttle: 1, steer: 0, brake: 0, keyboardSteer: true });
+      const f = track.frame(c.s);
+      assert.ok(Math.abs(c.d - f.edgeShift) < f.hw && c.offTrack < 2, id);
+      if (i < 60) assert.ok(Math.abs(c.d - c.line.offsetAt(c.s)) < 1.2, id);
+    }
+  }
+});
+
+test('a flying start on the Karussell allows for the bank falling away', async () => {
+  const track = await course('nurburgring24h'), distance = 9029.4;
+  const race = field(track, 'rolling', 1, 'f1', { hotlap: true, difficulty: 1, seed: 11, flyingStart: { distance } });
+  const c = race.cars[0];
+  assert.ok(Math.abs(c.raceDist + distance) < 1e-4);
+  assert.ok(Math.abs(c.angVel[1]) > 0.1 && Math.abs(c.steerAngle) > 0.01);
+  const [l, r] = c.wheels;
+  assert.ok(l.omega < r.omega && l.pSteer === l.steer);
+  advance(race, () => {
+    assert.ok(Math.abs(c.d - c.line.offsetAt(c.s)) < 2);
+    return race.time >= 2.5;
+  }, 3);
+});
+
+test('formation spacing and individual wheel travel through La Source', async () => {
+  const track = await course('spa'), models = Array.from({ length: 20 }, (_, i) => CAR_CATALOG[i % CAR_CATALOG.length]);
+  const race = field(track, 'formation', 20, 'f1', { models }), cars = race.cars;
+  const grid = cars.map(c => c.pos.slice());
+  let turn = false;
+  advance(race, () => {
+    const c = cars[0];
+    for (let i = 1; i < cars.length; i++) {
+      const a = cars[i - 1].pos, b = cars[i].pos;
+      assert.ok(Math.hypot(a[0] - b[0], a[2] - b[2]) > 6);
+    }
+    if (Math.abs(c.angVel[1]) > 0.3) {
+      turn = true;
+      const [fl, fr, rl, rr] = c.wheels;
+      // Positive yaw turns left. The right wheels roll farther and the
+      // inside front wheel points more sharply into the bend.
+      assert.ok((rr.omega - rl.omega) * c.angVel[1] > 0);
+      assert.ok(fl.steer < fr.steer && fl.steer * c.angVel[1] < 0);
+      assert.ok(Math.abs(rr.vl - rl.vl - c.p.trackR * c.angVelB[1]) < 1e-5);
+      for (const w of c.wheels) assert.ok(Math.abs(w.cy - track.ground(w.cx, w.cz, c.trackHint, {}).y) < 0.025);
+    }
+    return c.raceDist > 620;
+  }, 80);
+  assert.ok(turn);
+  race.skipFormation();
+  assert.equal(race.phase, 'grid');
+  for (const c of cars) assert.deepEqual(c.pos, grid[c.index]);
+});
+
+test('starting partway through a braking zone leaves time to build brake pressure', async () => {
+  const track = await course('spa'), model = CAR_CATALOG.find(c => c.id === 'redbull_rb17');
+  for (const [weather, distance] of [['clear', 339], ['rain', 4047]]) {
+    const race = field(track, 'rolling', 1, 'track', { models: [model], seed: 11, hotlap: true, difficulty: 1,
+      weather, flyingStart: { distance } });
+    const c = race.cars[0];
+    advance(race, () => {
+      assert.ok(Math.abs(c.d - c.line.offsetAt(c.s)) < 2);
+      assert.ok(Math.abs(Math.atan2(c.lateralSpeed, c.forwardSpeed)) < 0.16);
+      return race.time >= 6;
+    }, 7);
   }
 });

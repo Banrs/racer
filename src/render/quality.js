@@ -4,7 +4,7 @@ import { clamp } from '../core/math.js';
 // Fixed qualities render to a pixel budget (never below 0.6 of the canvas except on Low), times the user's scale;
 // Auto starts at full resolution where it fits and lets measured GPU time move the scale between 0.5 and 1. Below 1
 // FSR (fsr3.js) reconstructs display resolution from the jittered frames.
-const BUDGET = { low: 1.15e6, medium: 2.1e6, high: 3.7e6, ultra: 8.3e6 };
+const BUDGET = { low: 1440 * 810, medium: 1920 * 1080, high: 2560 * 1440, ultra: 3840 * 2160 };
 const LOD_BIAS = { low: 0.75, medium: 0.9, high: 1, ultra: 1.6 };
 const SCALE_MIN = 0.5;
 const FIXED_MIN = 0.35;                                // (the upscaler takes at most 3x)
@@ -15,10 +15,10 @@ const roundStep = s => Math.round(s * 20) / 20;
 function applyTier(app, tier) {
   if (app.renderer) {
     app.renderer.lodBias = LOD_BIAS[tier] || 1;
-    app.renderer.setVolumetricQuality(tier);           // Low: cloud panorama only, no froxel light
-    app.renderer.setLightQuality(tier);                // reflections, occlusion, bounce light, shadow detail
+    app.renderer.setQuality(tier);
     const post = app.renderer.post;
     post.motionBlur = !!app.ui.settings.motionBlur && tier !== 'low';
+    if (app.studio?.kept) app.studio.kept.blur = post.motionBlur;  // restored after the drive out
     app.renderer.boardLights = app.ui.settings.boardLights !== false;
     post.lens = tier !== 'low';                        // flare ghosts and chromatic aberration
   }
@@ -50,7 +50,8 @@ function sceneScale(app, w, h) {
   } else scale = clamp(fit, app.quality === 'low' ? FIXED_MIN : 0.6, 1);
   // (the budget's own floor comes before the user's scale, which would otherwise do nothing on a 4K canvas)
   const floor = app.autoScale ? Math.min(SCALE_MIN, app.userScale) : FIXED_MIN;
-  return roundStep(clamp(scale * app.userScale, floor, 1));
+  const requested = clamp(scale * app.userScale, floor, 1);
+  return app.autoScale ? roundStep(requested) : requested;
 }
 
 // The display-sized reconstruction, motion blur, bloom and presentation
@@ -59,6 +60,45 @@ function sceneScale(app, w, h) {
 function outputRatio(dpr, cssW, cssH, auto) {
   const ratio = Math.min(dpr || 1, 2);
   return auto ? Math.min(ratio, Math.max(1, Math.sqrt(3.15e6 / Math.max(1, cssW * cssH)))) : ratio;
+}
+
+// Submission pacing in milliseconds. WebGPU reports completion, not
+// presentation. Estimate service from consecutive queue completions,
+// excluding time the GPU spent waiting for a submission.
+class FramePacer {
+  constructor() {
+    this.inflight = this.began = this.submitted = this.finished = 0;
+    this.service = this.deviation = this.lateness = 0;
+  }
+
+  submit(start, time) {
+    this.inflight++;
+    this.began = start;
+    this.submitted = time;
+  }
+
+  complete(submission, now) {
+    this.inflight--;
+    const busy = now - Math.max(submission, this.finished);
+    this.finished = now;
+    if (this.service > 0) {
+      this.deviation += 0.2 * (Math.min(12, Math.abs(busy - this.service)) - this.deviation);
+      this.service += 0.12 * (Math.min(busy, 100) - this.service);
+    } else this.service = Math.min(busy, 50);
+    return busy;
+  }
+
+  // Target a short overlap to cover completion reporting and GPU jitter.
+  // Correct gradually to keep alternating loads (e.g. cached sun layers)
+  // out of the movement step. Recover immediately if the queue ran dry.
+  due() {
+    const overlap = Math.max(0, this.finished - this.submitted);
+    const error = overlap - 3.5 - Math.min(8, this.deviation * 1.35);
+    const correction = error * (error > 0 ? 0.22 : 0.33) - Math.max(0, 2.7 - overlap);
+    return this.began + this.service + correction - this.lateness;
+  }
+
+  woke(due, now) { this.lateness += 0.2 * (clamp(now - due, 0, 4) - this.lateness); }
 }
 
 // common display rates (Hz)
@@ -174,4 +214,4 @@ class AutoQuality {
   }
 }
 
-export { applyTier, configureScale, sceneScale, outputRatio, AutoQuality };
+export { applyTier, configureScale, sceneScale, outputRatio, FramePacer, AutoQuality };

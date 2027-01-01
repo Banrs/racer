@@ -30,7 +30,7 @@ function createGarage({ settings, setSetting, call }) {
     },
     layout(f) { free = f; if (camera) camera.frame = f; },
     look: {
-      drag: (dx, dy, dt) => camera?.drag(dx, dy, dt), release: () => camera?.release(), zoom: (k) => camera?.zoomBy(k),
+      hold: () => camera?.hold?.(), drag: (...args) => camera?.drag(...args), release: (dt) => camera?.release(dt), zoom: (k) => camera?.zoomBy(k),
     },
     choose: (id) => setSetting('car', id),
     close() { if (open) { open = false; camera = null; call('onStudio', null); } },

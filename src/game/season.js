@@ -1,18 +1,8 @@
-// The Long Day: a season raced through one day's light. Six rounds over the five circuits, each later in the day
-// than the last: the morning sun over the home valley, midday showers at Spa, the Nordschleife in the afternoon, golden
-// hour on the Sarthe, a timed race into the dusk back at home (Last Light: when the time is up, the leader's lap is
-// the last) and the 24-hour circuit under the moon.
-//
-// The same twenty drivers race every round. Each has a pace for the season (drawn from its seed); a round's order
-// of the rivals is that pace with a little of the day's form mixed in, quickest first. Qualifying turns it into the
-// grid: one flying lap each, the player's driven and the rivals' worked out from that order (game/qualifying.js),
-// and the grid is the laps, quickest first. A race ranks its rivals by the grid (the nearer the front, the quicker
-// the driver: sim/race.js). A player who sets no lap starts last. Points go to the first ten, and one more to
-// whoever of them set the fastest lap; a driver disqualified, or not classified (still running when the session
-// closed), scores nothing. Drivers' and teams' tables are worked out from the rounds' finishing orders: a saved season
-// holds those, and the grid qualified for the round to come.
-//
-// Plain data and pure functions; only loadSeason / saveSeason / clearSeason touch storage, which holds what they wrote.
+// The Long Day runs six rounds in time order. One seed fixes driver pace
+// across rounds. Daily form and qualifying set the grid. A missing player
+// lap starts last. Only classified finishers score, with a fastest-lap point
+// for a top-ten finisher. Store results and the next grid, derive both
+// standings tables from results. Last Light ends on the leader's final lap.
 import { clamp, mulberry32 } from '../core/math.js';
 import { loadJSON, saveJSON } from '../core/store.js';
 import { TEAMS, DRIVERS } from './teams.js';

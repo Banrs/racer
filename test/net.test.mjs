@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Race } from '../src/sim/race.js';
-import { FIELDS, POS, Q0, VEL, ANG, makeRecord, readCar, writeCar } from '../src/net/carstate.js';
+import { FIELDS, POS, Q0, VEL, ANG, RESPAWNS, makeRecord, readCar, writeCar } from '../src/net/carstate.js';
 import { encodeCarMsg, encodeSnapshot, encodeJSON, decode, timingOf, applyTiming, KIND } from '../src/net/protocol.js';
 import { NetClient, Clock, StateBuffer } from '../src/net/client.js';
 import { course } from './helpers.mjs';
@@ -76,6 +76,31 @@ test('timing reaches a client race', () => {
   live.cars.forEach((c, i) => { assert.equal(client.cars[i].place, c.place); assert.equal(client.cars[i].raceDist, c.raceDist); });
 });
 
+test('a close remote follower only makes contact when it closes the gap, at any display rate', () => {
+  const run = (hz, speed, ghostHumans = false) => {
+    const client = race({ role: 'client', playerSlot: 0, carCount: 2, ghostHumans });
+    const [mine, tail] = client.cars, net = new NetClient('ws://x', {}, {}, () => ({}));
+    client.phase = 'racing'; client.giveControl(mine);
+    mine.reset(25, 0, 70);
+    tail.reset(25 - 2 * mine.p.halfExtents[2] - 0.45, 0, speed);
+    net.follow(client);
+    net.buffers[1].push(1000, readCar(tail, makeRecord()));
+    client.step(0.001);   // carry a fraction of a physics tick into the first frame
+    for (let t = 0; t < 0.1 - 1e-9;) {
+      const dt = Math.min(1 / hz, 0.1 - t);
+      t += dt;
+      net._place(1001 + 1000 * t, dt);
+      client.step(dt);
+    }
+    return client;
+  };
+  const free = run(60, 70, true);
+  for (const hz of [10, 20, 30, 60, 144]) {
+    assert.deepEqual(run(hz, 70).player.pos, free.player.pos, `45 cm clear at ${hz} Hz`);
+    assert.equal(run(hz, 80).events.filter(e => e.type === 'collision').length, 1, `closing at ${hz} Hz`);
+  }
+});
+
 test('the state buffer coasts from the newest state for a quarter of a second at most, whatever comes late', () => {
   const buf = new StateBuffer(), r = makeRecord(), out = makeRecord();
   assert.equal(buf.sample(1000, out), false, 'nothing known yet');
@@ -97,6 +122,46 @@ test('a car is predicted on with its acceleration and its rotation rate', () => 
   assert.ok(Math.abs(out[VEL] - (46 + a * dt)) < 1e-9);
   const yaw = 2 * Math.atan2(out[Q0 + 1], out[Q0 + 3]);
   assert.ok(Math.abs(yaw - dt) < 1e-4, `turned ${yaw} rad`);
+});
+
+test('a delayed rotation correction follows the short arc and respawns discard it and prior acceleration', () => {
+  const net = new NetClient('ws://x', {}, {}, () => ({})), client = race({ role: 'client', playerSlot: 0 });
+  net.follow(client);
+  const c = client.cars[1], r = readCar(c, makeRecord()), buf = net.buffers[1];
+  c.remote = true;
+  r.set([0, 0, 0, 1], Q0); r.fill(0, VEL, ANG + 3);
+  buf.push(1000, r);
+  net._place(1060, 0.01);
+  // Same hemisphere after sign correction, with a small turn of 0.2 rad.
+  r.set([0, -Math.sin(0.1), 0, -Math.cos(0.1)], Q0);
+  buf.push(1010, r);
+  net._place(1070, 0.01);
+  assert.ok(Math.abs(c.quat[1]) > 0.01 && Math.abs(c.quat[1]) < 0.06);
+  for (let t = 1080; t <= 1240; t += 10) net._place(t, 0.01);
+  assert.ok(Math.abs(Math.abs(c.quat[1]) - Math.sin(0.1)) < 0.001);
+  r[POS] += 12; r[VEL] = 55; r[RESPAWNS]++; r.set([0, 0, 0, 1], Q0);
+  buf.push(1100, r);
+  net._place(1250, 0.01);
+  assert.equal(c.pos[0], r[POS] + 55 * 0.15);
+  assert.equal(c.quat[1], 0);
+  assert.ok(client.events.some(e => e.type === 'respawn' && e.car === c.index));
+  buf.clear();
+  assert.equal(buf.sample(1500, makeRecord()), false);
+});
+
+test('prediction integrates steady turning at the midpoint but rejects a sudden angular impulse', () => {
+  const buf = new StateBuffer(), r = makeRecord(), out = makeRecord();
+  r[Q0 + 3] = 1;
+  for (let i = 0; i <= 32; i++) {
+    r[ANG + 1] = i * 0.02;
+    buf.push(1000 + i * 20, r);
+  }
+  buf.sample(1740, out);
+  assert.ok(Math.abs(2 * Math.atan2(out[Q0 + 1], out[Q0 + 3]) - 0.069) < 1e-6);
+  r[ANG + 1] = -2;
+  buf.push(1660, r);
+  buf.sample(1760, out);
+  assert.equal(out[ANG + 1], -2);
 });
 
 test('the clock finds the server time through jitter', () => {

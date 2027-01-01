@@ -3,7 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readMesh, readLevel } from '../src/core/mesh.js';
 import { packCarBlas } from '../src/render/bvh.js';
-import { PACK_LOD } from '../src/render/carlod.js';
+import { PACK_LOD, shadowIndices } from '../src/render/carlod.js';
+import { FIELD_VIEWS, FIELD_MODELS, fieldViews } from '../src/render/bodyShadows.js';
+import { lensMesh } from '../src/render/cars.js';
 import { FIELD } from '../src/render/carshade.js';
 import { AERO_CHANNELS, RIG_CHANNELS, ZONE } from '../src/world/carslot.js';
 import { CAR_CATALOG, decodeCarGeometry } from '../src/world/carassets.js';
@@ -89,21 +91,99 @@ for (const [meta, generate] of [[RB17_META, buildRB17Car], [ARETE_META, buildAre
   }
 });
 
+// Every reduced face must belong to one moving part. Count by first corner, as the shader does.
+function materials({ zones: z, parts: p }, list) {
+  const groups = new Map();
+  for (let t = 0; t < list.length; t += 3) {
+    const a = list[t], b = list[t+1], c = list[t+2];
+    if (a === b || a === c || b === c) assert.fail('collapsed triangle');
+    if (p && (p[a] !== p[b] || p[b] !== p[c])) assert.fail('triangle bridges independent parts');
+    const id = (p?.[a] || 0) * 256 + z[a];
+    groups.set(id, (groups.get(id) || 0) + 1);
+  }
+  return groups;
+}
+
+// Check the rotating tyre, including the phase between quarter turns.
+function outline({ positions: p, zones }, list) {
+  return Array.from({ length: 48 }, (_, phase) => {
+    const a = phase * Math.PI / 24, y = Math.cos(a), z = Math.sin(a);
+    let r = 0;
+    for (const i of list) if (zones[i] === ZONE.TYRE) r = Math.max(r, y * p[3*i+1] + z * p[3*i+2]);
+    return r;
+  });
+}
+
 test('every car has its levels, a plan for its hierarchy and its shade', async () => {
+  // All directional projections share the last headlamp layer. An
+  // oversized model would write into another light direction's tile.
+  const frames = fieldViews();
+  assert.ok(CAR_CATALOG.length <= FIELD_MODELS && FIELD_MODELS * FIELD_VIEWS <= 12 * 16);
+  assert.equal(frames.length, FIELD_VIEWS * 12);
   for (const meta of CAR_CATALOG) {
-    const { body, wheel, wheelRear, tree, shade } = await decodeCarGeometry(meta);
-    for (const [mesh, budgets] of [[body, [45000, 12000]], [wheel, [6500, 2400]], [wheelRear, [6500, 2400]]]) {
+    const car = await decodeCarGeometry(meta);
+    const { body, wheel, wheelRear, interiorCut, tree, shade, glazing, lampCovers } = car;
+    const lenses = lensMesh(car);
+    if (glazing || lampCovers) {
+      const { mesh, canopy, screens } = lenses;
+      assert.equal(canopy, glazing?.indices.length || 0);
+      if (canopy) {
+        assert.deepEqual(mesh.indexData.slice(0, canopy), Uint32Array.from(glazing.indices));
+        for (let v = 0; v < glazing.zones.length; v++) {
+          assert.equal(mesh.f32[8 * v], glazing.positions[3 * v]);
+          assert.equal(mesh.u8[32 * v + 30], glazing.parts?.[v] || 0);
+        }
+      }
+      const end = canopy + (lampCovers?.indices.length || 0);
+      assert.equal(mesh.icount, end + (screens ? 839 * 3 : 0));
+      assert.ok(mesh.indexData.every((v, i) => v < mesh.vcount &&
+        mesh.u8[v * 32 + 29] === (i < canopy ? ZONE.GLASS : i < end ? ZONE.LENS : ZONE.GRILLE)));
+    } else assert.equal(lenses, null);
+    for (const [mesh, budgets] of [[body, [34000, 9600, 198000]], [wheel, [4700, 1775]], [wheelRear, [4700, 1775]]]) {
       if (!mesh) continue;
-      let before = mesh.indices;
+      const isWheel = mesh !== body, radius = isWheel && outline(mesh, mesh.indices);
+      const full = materials(mesh, mesh.indices);
+      if (!isWheel && meta.id === 'ferrari_296gt3') {
+        assert.equal(body.zones.filter(z => z === ZONE.GRILLE).length, 685);
+        assert.equal(full.get(ZONE.GRILLE), 839, 'ten rigid cooling screens');
+      }
+      assert.equal(mesh.levels.length, budgets.length);
       budgets.forEach((most, l) => {
-        const level = mesh.levels[l] ?? before;
-        assert.ok(level.length <= before.length && level.length <= most * 3 * 1.33 && level.every((v) => v < mesh.zones.length), meta.id);
-        before = level;
+        const level = mesh.levels[l], pack = l === PACK_LOD - 1;
+        assert.ok(level && level.length <= most * 3 && level.every(v => v < mesh.zones.length), meta.id);
+        const reduced = materials(mesh, level);
+        assert.deepEqual(new Set(reduced.keys()), new Set(full.keys()), meta.id);
+        for (const [key, count] of full) {
+          if ((pack || count <= 256) && [ZONE.DISPLAY, ZONE.REARVIEW, ZONE.SHIFTLED, ZONE.STATUSLED, ZONE.RAINLIGHT,
+            ZONE.MIRRORLIGHT, ZONE.HEADLIGHT, ZONE.DRL, ZONE.TAILLIGHT, ZONE.MIRROR].includes(key % 256)) {
+            assert.equal(reduced.get(key), count, meta.id + ' lamp or instrument lost');
+          }
+        }
+        if (pack) {
+          assert.ok(level.length < mesh.indices.length * 0.45 && level.length > mesh.levels[0].length);
+          return;
+        }
+        assert.ok(level.length < (l ? mesh.levels[0] : mesh.indices).length);
+        if (isWheel) outline(mesh, level).forEach((r, i) => assert.ok(Math.abs(radius[i] - r) < [0.003, 0.01][l], meta.id + ' tyre outline'));
+        const open = !isWheel && interiorCut;
+        const shadow = shadowIndices(mesh, (isWheel ? [0.032, 0.066] : [0.026, 0.10])[l], isWheel, open);
+        assert.ok(shadow.length > 0 && shadow.length < level.length, meta.id + ' depth budget');
+        assert.ok(shadow.every(v => v < mesh.zones.length && !(open && mesh.zones[v] === ZONE.GLASS)), meta.id);
       });
     }
-    const pack = body.levels[PACK_LOD - 1];
-    assert.equal(!!pack, body.indices.length > 1500000);
-    if (pack) assert.ok(pack.length < body.indices.length * 0.7 && pack.length > body.levels[0].length);
+    const bounds = [0, 0, 0], p = body.positions;
+    for (const v of body.levels[0] || body.indices) {
+      bounds[0] = Math.max(bounds[0], Math.abs(p[3*v]));
+      bounds[1] = Math.max(bounds[1], Math.abs(p[3*v+1] - 0.75));
+      bounds[2] = Math.max(bounds[2], Math.abs(p[3*v+2] + 0.17));
+    }
+    for (let v = 0; v < frames.length; v += 12) {
+      for (const k of [v, v+4, v+8]) {
+        const half = bounds.reduce((s, a, j) => s + a * Math.abs(frames[k+j]), 0);
+        assert.ok(half < (k === v+8 ? 4 : 0.49), meta.id + ' light projection ' + v/12);
+      }
+      assert.ok(Math.abs(Math.hypot(...frames.subarray(v+8, v+11)) - 1) < 1e-6);
+    }
     // followed, the plan gives the tree that a search gives
     const medium = { ...body, indices: body.levels[0] ?? body.indices }, a = packCarBlas({ body: medium, tree }), b = packCarBlas({ body: medium });
     assert.ok(Buffer.from(a.nodes.buffer, 0, a.nodes.byteLength).equals(Buffer.from(b.nodes.buffer, 0, b.nodes.byteLength)), meta.id);

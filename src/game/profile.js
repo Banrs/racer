@@ -43,14 +43,9 @@ function consistency(lapTimes) {
   return Math.sqrt(laps.reduce((a, t) => a + (t - mean) * (t - mean), 0) / laps.length);
 }
 
-// One finished session, summed up. r: { mode ('race' | 'season' | 'trial'), circuit, car, place, cars, grid (the
-// place started from), laps (completed), lapTimes, bestLap, fastest (the race's fastest lap was this driver's),
-// putBacks (resets to the track, the track limits' included), penalty (s), dsq, distance (m),
-// time (s), difficulty 0..1, medal (a time trial's: index into MEDALS, or -1), medals (its medal times), pole (the
-// race was started from a pole the driver qualified for) }.
-// A race pays for the place (more against a full grid and a harder field), the distance, a clean drive (no put-back,
-// no penalty), the fastest lap and a pole qualified for; a time trial pays for its distance (its medals are paid in
-// applyReport, once each).
+// Race rewards include grid strength, distance in metres, clean driving
+// (no resets or penalties), fastest lap and earned pole. Time trials pay
+// for distance here. applyReport handles each medal exactly once.
 function raceReport(r) {
   const { mode, circuit, car, place, cars, grid, laps, bestLap, dsq, distance, time, counted } = r, trial = mode === 'trial', race = !trial && !dsq && cars > 1;
   const clean = !dsq && !r.putBacks && !r.penalty && laps > 0, pole = race && !!r.pole;

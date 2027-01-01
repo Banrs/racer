@@ -12,8 +12,9 @@ import { distantFigure } from '../tools/bake/driver.mjs';
 import { readDriverBody } from '../tools/bake/driverbody.mjs';
 import { CAR_FERRARI_499P } from '../src/world/cars/ferrari_499p.js';
 import { CAR_FERRARI_SF26 } from '../src/world/cars/ferrari_sf26.js';
-import { decodeCarGeometry } from '../src/world/carassets.js';
-import { CarCamera } from '../src/game/camera.js';
+import { CAR_CATALOG, decodeCarGeometry } from '../src/world/carassets.js';
+import { SightLines } from '../src/world/trackside/sightlines.js';
+import { CarCamera, DriverHead } from '../src/game/camera.js';
 import { Race } from '../src/sim/race.js';
 import { circuitById, DEFAULT_CIRCUIT } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
@@ -182,6 +183,46 @@ test('Le Mans start choreography produces finite matrices and grounded soles acr
   }
 });
 
+test('the gloved thumb enters the handle opening and fingers curl behind each rim in either direction', async () => {
+  // Centres of the thumb openings in each model, in mm along the wheel's right, up and aft axes.
+  // The RB17 has a moulded thumb pocket with a back wall.
+  const slots = { ferrari_sf26: [94, 0, -10], ferrari_499p: [101, 31, 27], ferrari_296gt3: [113, 46, 5],
+    redbull_rb17: [103, 38, 22], alpenglow_arete_gt3: [112, 20, 6] };
+  const pads = Array.from({ length: BONE_COUNT }, () => []), pose = makeDriverPose();
+  for (let i = 0; i < figure.count; i++) if (figure.zones[i] === PZONE.GLOVE) {
+    let best = i * 4;
+    for (let k = best + 1; k < i * 4 + 4; k++) if (figure.weights[k] > figure.weights[best]) best = k;
+    pads[figure.joints[best]].push(i);
+  }
+  for (const meta of CAR_CATALOG) {
+    const model = await decodeCarGeometry(meta), w = steerWheelInfo(model), [x, y, z] = slots[model.id];
+    const car = { model, pos: [0, 0, 0], quat: [0, 0, 0, 1] };
+    for (const profile of PROFILES) for (const a of [-1.54, 0, 1.54]) {
+      car.wheelSteer = a / w.range[1];
+      rig.pose(pose, { mode: 'drive', profile, car });
+      const c = Math.cos(a), s = Math.sin(a);
+      for (const side of ['L', 'R']) {
+        const pad = (joint) => {
+          const p = [0, 0, 0], vertices = pads[BONE[joint + '3' + side]];
+          for (const i of vertices) {
+            const v = posedVertex(figure, pose, i, profile.build);
+            for (let k = 0; k < 3; k++) p[k] += v[k] / vertices.length;
+          }
+          return p.map((v, k) => 1000 * (v - w.pivot[k]));
+        };
+        const r = side === 'L' ? -x : x;
+        const target = w.right.map((v, k) => v * (c * r + s * y) + w.up[k] * (c * y - s * r) - w.axis[k] * z);
+        const msg = [model.id, profile.id, a, side].join(' ');
+        assert.ok(Math.hypot(...pad('thumb').map((v, k) => v - target[k])) < 7, msg + ' thumb out of slot');
+        for (const finger of ['index', 'middle', 'ring', 'pinky']) {
+          const depth = pad(finger).reduce((d, v, k) => d - v * w.axis[k], 0);
+          assert.ok(depth < 1000 * w.grip.z - 8, msg + ' ' + finger + ' in front of rim');
+        }
+      }
+    }
+  }
+});
+
 test('Seated driving locks both gloved palms onto rotating 499P and SF-26 steering wheel grips', async () => {
   const pose = makeDriverPose();
   const pr = driverProfile(0);
@@ -262,6 +303,30 @@ test('Live WASD Le Mans start: jump-start triggers DSQ, sprint to door requires 
   assert.ok(r2.player.speed > 4, `car launches after live Le Mans boarding (speed=${r2.player.speed.toFixed(2)} m/s)`);
 });
 
+test('helmet impulse scales with closing speed, saturates, then settles. Seat rotation contributes at the eyes', () => {
+  const kick = (dv, yaw = 0, eye = [0, 0, -0.5]) => {
+    const c = { model: { anchors: { driverEye: eye } }, p: { cgLocal: [0, 0, 0] },
+      vel: [0, 0, 0], angVelB: [0, 0, 0], quat: [0, 0, 0, 1], speed: 20, steer: 0,
+      right: [1, 0, 0], up: [0, 1, 0], fwd: [0, 0, -1] };
+    const h = new DriverHead(c);
+    c.vel[0] = dv; c.angVelB[1] = yaw;
+    let peak = 0, frame = 0, last = 0;
+    for (let i = 0; i < 500; ++i) {
+      h.update(1 / 360, c);
+      const roll = h.sample(1)[2] * 180 / Math.PI;
+      if (Math.abs(roll) > Math.abs(peak)) { peak = roll; frame = i; }
+      assert.ok(Math.abs(roll - last) < 0.3);
+      last = roll;
+    }
+    assert.ok(Math.abs(last) < 0.001 && frame >= 34 && frame <= 38);
+    return peak;
+  };
+  const small = kick(1);
+  assert.ok(small > 0.2 && Math.abs(kick(8) - 8 * small) < 1e-9);
+  assert.ok(Math.abs(kick(0, 2) + small) < 1e-9);
+  assert.ok(kick(45) > 3.4 && kick(45) <= 3.5);
+});
+
 // a car at rest at the origin on level ground, as cameraSubject() tells of it
 const standing = () => ({ pos: [0, 0, 0], quat: [0, 0, 0, 1], wheels: Array.from({ length: 4 }, () => ({ pos: [0, 0, 0] })), headPose: [0, 0, 0, 0], speed: 0, forwardSpeed: 0, yawRate: 0, slip: 0, vy: 0 });
 
@@ -279,6 +344,62 @@ test('the chase camera keeps the car in the middle of the picture and turns with
     const settled = i > 140 && i < 350 || i > 390;
     assert.ok(Math.abs(behind) < (settled ? 0.002 : 0.04), `frame ${i}: the camera is ${(behind * 57.3).toFixed(2)} degrees behind the car`);
   }
+});
+
+test('the chase arm anticipates a fence end without losing its aim or clipping through', () => {
+  const walls = new SightLines();
+  walls.add({ x: 0, y: 0, z: -100 }, { x: 0, y: 0, z: 0 }, 4, 1.075);
+  for (const hz of [30, 60, 120]) {
+    const cams = [walls, null].map(sightLines => {
+      const c = new CarCamera({ chase: [0,.9,6] }, { wheelbase: 3.25, length: 5 }, 'lmh');
+      c.mode = 0; c.sightLines = sightLines;
+      return c;
+    });
+    const [cam, reference] = cams;
+    const car = { ...standing(), speed: 50, forwardSpeed: 50, vel: [0,0,-50],
+      quat: [0, Math.sin(-.39), 0, Math.cos(-.39)] };
+    const a = [], b = [];
+    let pitch = null, peak = 0;
+    for (let frame = 0; frame < hz*2; frame++) {
+      car.pos = [3, .38, 31 - 50*frame/hz];
+      for (const c of cams) c.update(1/hz, car);
+      if (cam.eye[2] <= 0) assert.ok(cam.eye[0] > .4, 'camera stays on the track side');
+      const theta = Math.asin(cam.world[9]);
+      if (pitch !== null) peak = Math.max(peak, Math.abs(theta-pitch)*hz);
+      pitch = theta;
+      cam.project(3, 1.23, car.pos[2], a);
+      reference.project(3, 1.23, car.pos[2], b);
+      assert.ok(Math.abs(a[1]-b[1]) < 1e-5);
+    }
+    assert.ok(reference.eye[0] < 0 && peak > 0 && peak < 3.5, `peak pitch rate ${peak} at ${hz} Hz`);
+    for (let i = 0; i < 2*hz; i++) {
+      car.pos[0] += 10/hz;
+      for (const c of cams) c.update(1/hz, car);
+    }
+    assert.ok(Math.abs(cam.eye[0]-reference.eye[0]) < 1e-3);
+  }
+});
+
+test('the camera clears an intervening crest, damps the descent and reports each change of mount once', () => {
+  const cam = new CarCamera(CAR_FERRARI_499P.anchors, CAR_FERRARI_499P.dims, 'lmh');
+  const car = standing(), tick = () => cam.update(1 / 60, car);
+  tick(); assert.ok(cam.cut);
+  const level = cam.eye[1];
+  cam.ground = (_, z) => z > 3.5 && z < 4.5 ? 2.1 : 0;
+  tick();
+  assert.equal(cam.cut, false);
+  assert.ok(cam.eye[1] * 2/3 + 0.85/3 > 2.64);
+  const high = cam.eye[1];
+  cam.ground = () => 0;
+  tick(); assert.ok(cam.eye[1] > level && cam.eye[1] < high);
+  for (let i = 0; i < 100; i++) tick();
+  assert.ok(Math.abs(cam.eye[1] - level) < 0.001);
+  for (const mount of [1, 2, 4, 0]) {
+    cam.mode = mount;
+    tick(); assert.equal(cam.cut, true);
+    tick(); assert.equal(cam.cut, false);
+  }
+  cam.lookBack = true; tick(); assert.equal(cam.cut, true);
 });
 
 test('CarCamera raises driving cockpit cam, reflects active rear-view, limits sprint to chase & eye cam, and hands over cleanly', () => {
@@ -382,6 +503,9 @@ test('CarCamera raises driving cockpit cam, reflects active rear-view, limits sp
   for (const p of ho.path) assert.ok(Math.hypot(p.e[0] - seated[0], p.e[1] - seated[1], p.e[2] - seated[2]) < 0.15, 'eye hand-over stays in the driver\'s head');
   assert.equal(cam.view, 'cockpit', 'Eye view hands over to the cockpit camera');
   assert.ok(ho.jump < 0.02 && ho.turn < 0.01, 'eye hand-over ends on the cockpit camera');
+  assert.equal(cam.cut, false);
+  cam.update(1 / 60, car);
+  assert.equal(cam.cut, false, 'the completed glide keeps its history on the following frame');
   car.lemans = board('fire', 0.5); cam.update(1 / 60, car); minW = Math.min(minW, cam.lmEyeWeight);
   assert.ok(minW > 0.9, 'the head is hidden while the camera is in it');
 
@@ -415,10 +539,35 @@ test('a driver returning to view starts motion history at the visible pose', () 
   assert.equal(people.dirty, false);
   pose.bones.fill(3);
   people.setPose(0, pose, true, false);
-  assert.deepEqual(people.prevBones, pose.bones);
-  assert.deepEqual(people.prevBones.subarray(HELMET_SLOT * 12, FLEX_AT), pose.helmet);
+  assert.deepEqual(people.prevBones, people.curBones);
+  assert.deepEqual(people.prevBones.subarray(0, FLEX_AT + 8), Float32Array.from(pose.bones.subarray(0, FLEX_AT + 8)));
+  assert.deepEqual(people.prevBones.subarray(HELMET_SLOT * 12, FLEX_AT), Float32Array.from(pose.helmet));
   pose.bones.fill(5);
   people.setPose(0, pose, true, false);
   assert.equal(people.prevBones[0], 3);
   assert.equal(people.curBones[0], 5);
+});
+
+test('far from the map origin, skinning keeps the same finger and helmet offsets across a frame', () => {
+  const people = new People(figure, 1), pose = makeDriverPose();
+  for (const x of [5341, 5342]) {
+    pose.root.set([x, 92, -3999]);
+    for (let j = 3; j < FLEX_AT; j += 12) {
+      pose.bones[j] = x + .000065;
+      pose.bones[j + 4] = 92 - .021;
+      pose.bones[j + 8] = -3999.00013;
+    }
+    pose.flex.fill(.5);
+    people.setPose(0, pose, true, false);
+  }
+  const n = FLEX_AT + pose.flex.length;
+  assert.equal(people.prevBones[n], 5341);
+  assert.equal(people.curBones[n], 5342);
+  assert.deepEqual(people.prevBones.subarray(0, n), people.curBones.subarray(0, n));
+  for (let j = 3; j < FLEX_AT; j += 12) {
+    assert.ok(Math.abs(people.curBones[j] - .000065) < 1e-9);
+    assert.ok(Math.abs(people.curBones[j + 4] + .021) < 1e-9);
+    assert.ok(Math.abs(people.curBones[j + 8] + .00013) < 1e-9);
+  }
+  assert.ok(people.curBones.subarray(FLEX_AT, n).every(v => v === .5));
 });

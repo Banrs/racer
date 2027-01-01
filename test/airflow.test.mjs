@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gpu } from '../src/gpu/device.js';
-import { AirFlow, GROUND_CELLS } from '../src/render/airflow.js';
+import { AirFlow, GROUND_CELLS, GUST_STEP } from '../src/render/airflow.js';
 
 // The ground map (airflow.js _ground) is a torus of 2 m cells around the camera (GROUND_CELLS a side). A mock device copies its
 // writeTexture calls into a CPU texture; a synthetic track encodes its own id and each cell's coordinates.
@@ -57,6 +57,27 @@ test('a circuit switch rewrites the whole ground map', (t) => {
   assert.equal(stale(tex, air, B), 0);
   air._ground(B, 30, 0);
   assert.equal(stale(tex, air, B), 0);
+});
+
+test('gust grid includes both ends of a swept wake at any heading, bank, speed or camera offset', () => {
+  const air = new AirFlow(), cam = [4121.51, 78, -2182.47];
+  const cars = Array.from({ length: 20 }, (_, i) => {
+    const a = Math.PI * i / 10, c = Math.cos(a), s = Math.sin(a);
+    return { a: [cam[0] + c * 103, cam[1] + 0.5, cam[2] - s * 90], v: [c * 108, 4, s * 89],
+      f: [0.96 * c, 0.28, 0.96 * s], r: [-s, 0, c], u: [-0.28 * c, 0.96, -0.28 * s],
+      width: 2, height: 1, front: 3.7, rear: 1, span: 1.7, cd: 1, df: 900, wingH: 1 };
+  });
+  const dt = 0.1, size = GROUND_CELLS;
+  air.setCars(cars);
+  const grid = air._gusts(cam, dt);
+  assert.ok(grid.some(v => !v));
+  for (const [i, { a, v, f, r, front }] of cars.entries()) {
+    for (const at of [0, dt]) for (const side of [-9, 0, 9]) for (const y of [-4, 0, 4]) for (let k = 0; k <= 40; k++) {
+      const d = (front - (-0.05 + 1.65 * k / 40) * Math.hypot(...v) - y * f[1]) / 0.96 ** 2;
+      const cell = j => Math.floor((a[j] - v[j] * at + d * f[j] + side * r[j] - cam[j]) / GUST_STEP) + size / 2;
+      assert.ok(grid[cell(2) * size + cell(0)] & (1 << i));
+    }
+  }
 });
 
 test('wake bits use the uploaded speed threshold, while all cars retain a full rain collision sphere', (t) => {

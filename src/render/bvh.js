@@ -99,11 +99,11 @@ function* buildBvh(n, bmin, bmax, plan) {
 }
 
 // Triangle records (f: floats, u: the same memory as u32) -> records in leaf order + node records + the plan of the tree.
-function* pack(f, u, n, plan) {
-  if (n === 0) { n = 1; f = new Float32Array(16); u = new Uint32Array(f.buffer); }      // one empty triangle: never hit
+function* pack(f, u, n, plan, stride = 16) {
+  if (n === 0) { n = 1; f = new Float32Array(stride); u = new Uint32Array(f.buffer); }      // one empty triangle: never hit
   const bmin = new Float32Array(n * 3), bmax = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) {
-    const o = i * 16;
+    const o = i * stride;
     for (let k = 0; k < 3; k++) {
       const a = f[o + k], b = a + f[o + 4 + k], c = a + f[o + 8 + k];
       bmin[i * 3 + k] = Math.min(a, b, c); bmax[i * 3 + k] = Math.max(a, b, c);
@@ -111,10 +111,10 @@ function* pack(f, u, n, plan) {
   }
   yield;
   const { nodes, nodeCount, order, plan: tree } = yield* buildBvh(n, bmin, bmax, plan);
-  const tris = new Float32Array(n * 16), tu = new Uint32Array(tris.buffer);
+  const tris = new Float32Array(n * stride), tu = new Uint32Array(tris.buffer);
   for (let i = 0; i < n; i++) {
-    const o = order[i] * 16;
-    for (let k = 0; k < 16; k++) tu[i * 16 + k] = u[o + k];                  // as bits: the packed word is not a float
+    const o = order[i] * stride;
+    for (let k = 0; k < stride; k++) tu[i * stride + k] = u[o + k];                  // as bits: the packed word is not a float
     if (i % PIECE === PIECE - 1) yield;
   }
   return { tris, nodes, nodeCount, triCount: n, tree };
@@ -122,19 +122,28 @@ function* pack(f, u, n, plan) {
 
 const CAR_BLAS_LIMIT = 60000;
 
-// A unit normal as one word: 16-bit octahedral (WGSL: octDecode(unpack2x16snorm(w))).
+// Match common.js octEncode/octDecode. Y is the pole, XZ span the square.
 function octWord(n, i) {
-  let x = n[i], y = n[i + 1];
-  const z = n[i + 2], l = Math.abs(x) + Math.abs(y) + Math.abs(z) || 1;
-  x /= l; y /= l;
-  if (z < 0) [x, y] = [(1 - Math.abs(y)) * (x >= 0 ? 1 : -1), (1 - Math.abs(x)) * (y >= 0 ? 1 : -1)];
-  return ((Math.round(x * 32767) & 0xffff) | (Math.round(y * 32767) << 16)) >>> 0;
+  let x = n[i], z = n[i + 2];
+  const y = n[i + 1], l = Math.abs(x) + Math.abs(y) + Math.abs(z) || 1;
+  x /= l; z /= l;
+  if (y < 0) [x, z] = [(1 - Math.abs(z)) * Math.sign(x || 1), (1 - Math.abs(x)) * Math.sign(z || 1)];
+  return (Math.round(x * 32767) & 0xffff) | (Math.round(z * 32767) << 16);
 }
 // The texel (RGBA8, one word) an image { w, h, data } shows at the middle of the triangle of vertices a, b, c.
 function texelAt({ w, h, data }, uv, a, b, c) {
   const at = (k, n) => Math.min(n - 1, Math.max(0, Math.floor((uv[a * 2 + k] + uv[b * 2 + k] + uv[c * 2 + k]) / 3 * n)));
   const o = (at(1, h) * w + at(0, w)) * 4;
   return (data[o] | (data[o + 1] << 8) | (data[o + 2] << 16) | (data[o + 3] << 24)) >>> 0;
+}
+// Interior grid for the four visibility probes per patch in ssr.js. A 6x6 triangular grid
+// fits the patch number and both orientation flags in the low byte of the cache key.
+function edge(p, i, j) {
+  const x = p[j] - p[i], y = p[j + 1] - p[i + 1], z = p[j + 2] - p[i + 2];
+  return x * x + y * y + z * z;
+}
+function panelGrid(p, a, b, c) {
+  return Math.min(6, Math.max(1, Math.ceil(Math.sqrt(Math.max(edge(p, a, b), edge(p, b, c), edge(p, c, a))) / 0.06)));
 }
 // Model-space body geometry. Cars passes the mid LOD so build and trace costs stay bounded, and small copies of the
 // car's images: livery (the weights of the four team colours; none: the paint is the first colour) and detail; ink: which of
@@ -148,6 +157,7 @@ function packCarBlas({ body, livery, detail, ink, tree }) {
     f[o] = p[a]; f[o + 1] = p[a + 1]; f[o + 2] = p[a + 2]; u[o + 3] = body.zones[ix[t * 3]];
     f[o + 4] = p[b] - p[a]; f[o + 5] = p[b + 1] - p[a + 1]; f[o + 6] = p[b + 2] - p[a + 2];
     f[o + 8] = p[c] - p[a]; f[o + 9] = p[c + 1] - p[a + 1]; f[o + 10] = p[c + 2] - p[a + 2];
+    f[o + 15] = panelGrid(p, a, b, c);
     const zone = u[o + 3] & 0xff;
     if (N) { u[o + 7] = octWord(N, a); u[o + 11] = octWord(N, b); u[o + 12] = octWord(N, c); }
     if (ink && zone === ZONE.PAINT) u[o + 13] = (255 << (8 * ink(...[0, 1, 2].map((k) => (p[a + k] + p[b + k] + p[c + k]) / 3)))) >>> 0;

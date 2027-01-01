@@ -1,8 +1,10 @@
 // The surveyed circuits' contact mesh and what is drawn over it: one closed triangulation whose seams, kerbs, run-offs and
 // barrier foundations are where the survey put them, in full and in reduced detail.
+import { crc32 } from 'node:zlib';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { SURVEY_FADE } from '../src/world/terrain/terraingen.js';
 import { circuitById } from '../src/world/circuits/index.js';
 import { getTrack, SURF } from '../src/world/track/track.js';
 import { Road, buildMeshes, surveyLodRows } from '../src/world/track/roadmesh.js';
@@ -15,6 +17,52 @@ import { course } from './helpers.mjs';
 
 const tracks = {};
 for (const id of ['spa', 'sarthe', 'nordschleife', 'nurburgring24h']) tracks[id] = await course(id);
+
+test('survey repacking preserves the decoded measurements of 9b9c279', () => {
+  // Update only when the underlying survey changes. Ignore the container,
+  // compression, property order and the worker used to open it.
+  const reference = { spa: 0xca9c8226, sarthe: 0x12d4fbd3, nordschleife: 0x9510edda, nurburgring24h: 0x1f7a8787 };
+  for (const [id, expected] of Object.entries(reference)) {
+    const def = circuitById(id), fields = { ...def.course, ...def.env.heightfield };
+    let sum = 0;
+    for (const key of Object.keys(fields).sort()) {
+      const a = fields[key];
+      if (ArrayBuffer.isView(a)) sum = crc32(new Uint8Array(a.buffer, a.byteOffset, a.byteLength), sum);
+    }
+    assert.equal(sum, expected, id);
+  }
+  const shared = id => circuitById(id).env.heightfield.dataBytes;
+  assert.equal(shared('nordschleife'), shared('nurburgring24h'));
+});
+
+test('planting visits each occupied 64 m page once, clipped to the terrain', () => {
+  for (const track of Object.values(tracks)) {
+    const road = track.surveyRoad, t = track.def.env.terrain, n = t.nearRes, step = t.nearSize / n;
+    const origin = t.center.map(x => x - t.nearSize / 2), seen = new Uint8Array(n * n);
+    for (const [l, r, a, b] of road.surfaceTiles(origin, step, n)) {
+      assert.ok(l >= 0 && l < r && r <= n && a >= 0 && a < b && b <= n);
+      for (let y = a; y < b; y++) for (let x = l; x < r; x++) assert.equal(++seen[y*n+x], 1);
+    }
+    for (let y = 0; y < n; y += 5) for (let x = 0; x < n; x += 5) {
+      const i = (Math.floor((origin[0] + (x+.5)*step) / 2) - road.binX) >> 5;
+      const j = (Math.floor((origin[1] + (y+.5)*step) / 2) - road.binZ) >> 5;
+      assert.equal(!!seen[y*n+x], i >= 0 && i < road.pagesX && j >= 0 && j < road.pagesZ && road.page[j*road.pagesX+i] >= 0);
+    }
+  }
+});
+
+test('the landscape transition stays well outside every surveyed road and runoff mesh', () => {
+  for (const [id, track] of Object.entries(tracks)) {
+    const { x0, y0, nx, ny, spacing, offset: [x, y] } = track.def.env.heightfield;
+    const v = track.surveyRoad.xyz;
+    let margin = Infinity;
+    for (let i = 0; i < v.length; i += 3) {
+      const u = v[i] + x - x0, w = y - v[i + 2] - y0;
+      margin = Math.min(margin, u, w, (nx - 1) * spacing - u, (ny - 1) * spacing - w);
+    }
+    assert.ok(margin > SURVEY_FADE + 100, id + ' margin ' + margin);
+  }
+});
 
 test('circuits that share a survey asset decode it once', () => {
   const [nord, n24] = ['nordschleife', 'nurburgring24h'].map((id) => circuitById(id).env.heightfield);

@@ -9,7 +9,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { inflateRawSync, deflateRawSync } from 'node:zlib';
 import { circuitById } from '../../src/world/circuits/index.js';
-import { prepareCircuit } from '../../src/world/track/surveyedroad.js';
+import { prepareCircuit, coverGroup } from '../../src/world/track/surveyedroad.js';
 import { getTrack } from '../../src/world/track/track.js';
 
 const CELL = 0.5, PAGE = 32, NONE = 255;
@@ -238,7 +238,26 @@ for (const name of process.argv.slice(2)) {
   const cover = [], have = new Set(), id = (a, b) => a + ',' + b;
   for (let p = 0; p < pages; p++) have.add(id(tiles[2 * p], tiles[2 * p + 1]));
   const rows = (test, r0, r1, c0, c1) => { for (let p = 0; p < pages; p++) if (test(tiles[2 * p], tiles[2 * p + 1])) for (let r = r0; r < r1; r++) cover.push(out.subarray(corner(p) + r * W + c0, corner(p) + r * W + c1)); };
-  rows(() => true, 0, 32, 0, 32);
+  // As in pack.py's encode_cores. Only the page cores are predicted.
+  const core = Buffer.alloc(512 + pages*1024), cursor = new Uint32Array(128);
+  const visit = append => {
+    for (let p = 0; p < pages; p++) for (let r = 0; r < 32; r++) {
+      const start = corner(p) + r*W;
+      for (let j = 0; j < 32; j++) {
+        const at = start+j, l = j ? out[at-1] : 240, u = r ? out[at-W] : 240;
+        const k = coverGroup(l, u, j && r ? out[at-W-1] : 240, j < 31 && r ? out[at-W+1] : 240);
+        if (append) core[cursor[k]++] = out[at] ^ (240 | (k & 2 ? u : l));
+        else cursor[k]++;
+      }
+    }
+  };
+  visit(false);
+  for (let i = 0, at = 512; i < 128; i++) {
+    const n = cursor[i];
+    core.writeUInt32LE(n, i*4); cursor[i] = at; at += n;
+  }
+  visit(true);
+  cover.push(core);
   rows((a, b) => !have.has(id(a, b + 1)), 32, 34, 0, 32);
   rows((a, b) => !have.has(id(a + 1, b)), 0, 34, 32, 34);
   const file = new URL(`../../src/assets/${name}_circuit.bin`, import.meta.url), raw = inflateRawSync(readFileSync(file)), tail = Buffer.concat(cover);

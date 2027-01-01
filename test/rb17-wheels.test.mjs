@@ -158,7 +158,7 @@ test('wheel instances keep the fitted compound and the wear and dirt of their ow
   const data = (car, k) => cars.wheels[((k >> 1) * 4 + car * 2 + (k & 1)) * 48 + 28];
   for (const [id, expected] of [['wet', 3], ['inter', 2], ['medium', 1]]) {
     ty.compound.id = id;
-    cars.set(1, state, 0, 0, null, ty, 'rain');
+    cars.set(1, state, 0, 0, null, ty);
     for (let k = 0; k < 4; k++) {
       const bits = Math.abs(data(1, k));
       assert.equal(Math.sign(data(1, k)), k % 2 ? 1 : -1);
@@ -167,8 +167,11 @@ test('wheel instances keep the fitted compound and the wear and dirt of their ow
       close((bits & 255) / 255, ty.dirt[k], 0.002);
     }
   }
-  cars.set(0, state, 0, 0, null, null, 'storm');
-  assert.equal(data(0, 3), 2 * 65536);
+  // The same grooves apply to wear-free sets. Both condition bytes stay clear.
+  for (const [id, expected] of [['wet', 3], ['inter', 2], ['soft', 1]]) {
+    cars.set(0, state, 0, 0, null, { compound: { id } });
+    assert.equal(data(0, 3), expected * 65536);
+  }
   cars.set(0, state, 0, 0, null);
   assert.equal(data(0, 3), 65536);
 });

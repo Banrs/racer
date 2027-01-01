@@ -167,6 +167,49 @@ test('a flick carries on and dies away, a car left alone turns slowly, unless mo
   assert.ok(Math.abs(m4.create()[0] - 1) < 1e-9);
 });
 
+test('the same hand motion and release produce the same camera at different display rates', () => {
+  const flick = (rate, delay = 0) => {
+    const c = new StudioCamera(10);
+    c.hold();
+    for (let i = 0; i < rate / 4; i++) c.drag(0.6 / rate, 0, 1 / rate);
+    c.release(delay);
+    for (let i = 0; i < rate; i++) c.update(1 / rate, {}, 1.6);
+    return c;
+  };
+  const fast = flick(240);
+  for (const fps of [12, 24, 60, 120]) {
+    const c = flick(fps);
+    assert.ok(Math.abs(fast.turn - c.turn) < 1e-10);
+    assert.ok(Math.abs(fast.wantTurn - c.wantTurn) < 1e-10);
+  }
+  const held = flick(60, 0.2), rest = held.wantTurn;
+  assert.ok(rest > fast.wantTurn + 0.5);
+  held.hold();
+  held.update(8, {}, 1.6);
+  assert.equal(held.wantTurn, rest);
+  held.drag(0.1, 0); held.release(Infinity);
+  assert.equal(Math.abs(held.spin), 0);
+});
+
+test('a quick reversal retraces the garage slide and a newer choice replaces any queued car', () => {
+  const s = new Studio({ carModels: [{ dims: {} }], renderer: { width: 1280, height: 720 }, ui: { wipe() {} } });
+  const swaps = [];
+  s.model = 0; s._place = (i) => { swaps.push(i); s.model = i; }; s._draw = () => {};
+  const step = (dt) => s.frame(dt, new Set(), { turn: 0, tilt: 0, zoom: 0 }, true);
+  const finish = () => { for (let i = 0; i < 48; i++) step(0.05); };
+  s._go(1, 1); for (let i = 0; i < 7; i++) step(0.05);
+  const before = s.world.slice();
+  s._go(0, -1); step(0);
+  assert.deepEqual(s.world, before);
+  finish();
+  assert.deepEqual(swaps, []);
+  s._go(1, 1); for (let i = 0; i < 12; i++) step(0.05);
+  s._go(2, 1); s._go(1, -1); finish();
+  assert.deepEqual(swaps, [1]);
+  s._go(2, 1); s._go(2, 0);
+  assert.equal(s.model, 2); assert.equal(s.slide, null);
+});
+
 function start() {
   storage.clear();
   const root = new El('div'), calls = [], camera = { frame: null, turned: 0, drag() { this.turned++; }, release() {}, zoomBy() {} };

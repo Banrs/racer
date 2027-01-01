@@ -17,15 +17,27 @@ A WebGPU racing game in one offline file, [Alpenglow.html](Alpenglow.html). Open
 - **Tyres:** one set for the race, chosen before the start: Soft, Medium or Hard, Intermediates for a damp track, Wets for standing water. Each tyre has its own temperature, tread and dirt; the rivals choose theirs by the race's length, their pace and the forecast, and slow as their set goes off. The engineer picks yours unless you do (`src/sim/compound.js`).
 - **Driving model:** realistic starting aids, torque-based traction control, automatic hybrid deploy (F1: 100 kW continuous from 5.5 MJ plus push-to-pass), and one AI model across all classes. The Ferrari 499P runs without Balance of Performance: the race car's own body, tyres and class minimum weight, its V6 without the power cap (900 cv, as in the F80) and its electric front axle at any speed; what is not published is rounded up a little (`src/sim/params.js` `LMH`). The GT3 car runs at its homologated power and weight, with no balance of performance, no hybrid and fixed wings; `src/sim/params.js` says which of its figures are published, which come from a study and which are estimates.
 
+### Cockpit instruments
+
+Cycle cameras with **C**. In the cockpit, press **M** or **D-pad up** to switch between the race and brake pages. The four temperature readings follow the corners of the car, front pair above rear pair.
+
+- In the **296 GT3**, **EST L** shows estimated litres used this stint. The qualifying page hides speed and fuel. The separate timer shows distance to the line, then compares elapsed time and speed with a reference lap at the same point. The rear display shows closing speeds and warns of a predicted pass with a red arrow.
+- In the **499P**, the small panel beside the rear video lights up for race control messages. **SOC** is battery charge. **REF MJ LEFT** counts positive work at the driveshafts against the 896 MJ Le Mans 2025 reference. Braking can charge the battery. **MJ OVER REF** shows any excess without cutting power.
+
+The [instrument notes](docs/ARCHITECTURE.md#cockpit-instruments) cover the controls, sensor models and reference materials. Fuel, pressure and energy readouts are estimates. They leave the car setup and race rules unchanged.
+
 ### Graphics
 
 Open **Settings → Graphics**. Auto aims for 60 fps by default. Set **Auto target** to 90, 120 or Display for a faster screen. The target guides detail and resolution while the game runs uncapped. Fixed presets ignore it. Enable **FPS counter** for the in-race frame rate and scene resolution below the lap timer. **FSR** works at native resolution and reconstructs detail when Auto lowers the render scale. The [performance notes](docs/PERFORMANCE.md) explain what changes and how to compare two builds with the same race and camera.
 
 ## Working on it
 
-Plain ES modules in `src/` bundled by `tools/build.mjs` into committed `Alpenglow.html` (Node.js 22+, zero runtime dependencies, Playwright for browser checks). Binary assets (car and driver meshes, LiDAR terrain, survey data, RB17 control nets) live in `src/assets/` and are read with `assetBytes(name)` (`src/core/assets.js`); the build embeds each one once as printable base-85 text and deflates only the code. The cars and the driver are baked: `tools/bake.mjs` runs the generators of the cars drawn in code, reads the scans in `tools/cars/`, and writes an asset per model with its LODs and all that would be the same at every start. The build runs it when a source has changed.
+The source uses plain ES modules and Node.js 22 or later. The committed `Alpenglow.html` runs offline with no runtime dependencies. `tools/build.mjs` compresses the code and embeds each required runtime asset from `src/assets/` once.
+
+`tools/bake.mjs` generates the procedural models and reads the scans from `tools/cars/`. It packages each model with the detail levels built by meshoptimizer. The RB17 control nets live with the generator and stay out of the game bundle. Only models with changed inputs need rebuilding. Playwright supports the browser checks.
 
 ```sh
+npm ci           # development tools for rebuilding and testing
 npm run build    # stale models -> src/assets/, src/ -> Alpenglow.html
 npm run check    # fails if a baked model or Alpenglow.html is out of date
 npm test         # node --test suite in test/

@@ -20,10 +20,10 @@ from PIL import Image
 from import_car import ZONE, car_frame, corner_of, encode, load_scene, pieces
 
 ZONE = {**ZONE, "LENS": 22, "TOWSTRAP": 23, "MACHINED": 24, "SUEDE": 26, "WEBBING": 27, "SWITCH_BLUE": 28, "SWITCH_YELLOW": 29, "SWITCH_GREEN": 30,
-        "SWITCH_CYAN": 31, "SWITCH_RED": 32, "DRL": 33, "FLOCK": 34, "MIRROR": 11}
+        "SWITCH_CYAN": 31, "SWITCH_RED": 32, "DRL": 33, "FLOCK": 34, "GRILLE": 35, "MIRROR": 11}
 WHEELBASE = 2.66
 MATS = {
-    "EXT_Carpaint_Inst": "PAINT", "EXT_Windows": "GLASS", "EXT_Banner": "TRIM", "EXT_Grid": "TRIM", "AUX_LIGHT": "TRIM", "BORRACHA_CHASSIS": "TRIM",
+    "EXT_Carpaint_Inst": "PAINT", "EXT_Windows": "GLASS", "EXT_Banner": "TRIM", "EXT_Grid": "GRILLE", "AUX_LIGHT": "TRIM", "BORRACHA_CHASSIS": "TRIM",
     "METAL_CHASSIS": "METAL", "Steel": "MACHINED", "RADIATOR": "METAL", "Lamp": "HEADLIGHT", "EXT_Glass_Emissive_Front": "LENS", "EXT_Glass_Emissive_Rear": "LENS",
     "MI_Tyre_Flex_Dry_L": "TYRE", "EXT_RIM": "METAL", "EXT_Disc": "DISC", "AR3DMat_Procedural_Realistic_Mirror": "CHROME",
     "INT_Carbon": "CARBON", "INT_CARBON_BAGE": "CARBON", "INT_CARBON_SEAT": "CARBON", "Realistic_Carbon_Fiber": "CARBON", "INT_Steer_Carbon": "CARBON", "INT_Steer_Carbon_Forged": "CARBON",

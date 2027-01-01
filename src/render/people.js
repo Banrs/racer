@@ -1,101 +1,128 @@
 // The drivers: up to 20 skinned figures (world/people/figure.js) on the grid, sprinting to their cars at a Le Mans start,
 // climbing in and driving. Each wears its team's overall, gloves and boots, and a helmet painted for the driver.
-import { gpu, shader, renderPipeline, buffer, computePassPipeline, bindGroup } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, shadowPrimitive, MODEL } from './common.js';
+import { bindings, uniform, read, readWrite } from './bindings.js';
+import { layoutGroup, gpu, shader, renderPipeline, buffer, computePassPipeline, bindGroup, bindLayout, pipelineLayout } from '../gpu/device.js';
+import { V, WGSL_VIEW, frameBindGroupLayout, gbufferPipeline, depthShadow, shadowPrimitive, MODEL, WGSL_GEOMETRY } from './common.js';
 import { PZONE, STRIDE, BUILD_RANGE, SEAT_RANGE, PATTERN_RANGE } from '../world/people/assets.js';
 import { BADGES, createBadges } from '../world/people/badges.js';
 import { FLEX_AT, PALETTE_FLOATS } from '../world/people/skeleton.js';
 import { sphereInFrustum, clamp } from '../core/math.js';
-import { WGSL_COVER } from './coverage.js';
+import { WGSL_COVER, WGSL_EMIT } from './coverage.js';
 
 // Per driver: c0 suit (w: its cut), c1 accent (w: the helmet's design), c2 helmet (w: build), flags (x: how far the belts are on, y: drawn, z: team, w: driver)
 const META_FLOATS = 16, META_ROWS = META_FLOATS / 4;
 const BONE_FLOATS = PALETTE_FLOATS, PALETTE_ROWS = BONE_FLOATS / 4, FLEX_ROW = FLEX_AT / 4;
+// The final row after the two flex vectors holds the world origin of the palette.
+const ROOT_ROW = FLEX_ROW + 2;
 const MAX_DIST = 165;
-const NONE = [];
-const COVER_SLOTS = 20, COVER_GROUP = 64;
+
+// One 128-lane group per cluster. Each lane can hold one input vertex
+// and one triangle. The two lists are padded independently with zero.
+const GROUP = 128, WORDS = 7, MAX_INDICES = 6 * 1024 * 1024; // at most 24 MiB of indices across all views
+function driverClusters({ indices, count, near, far, distant, belts, farBelts, distantBelts }) {
+  const levels = [], local = new Int32Array(count).fill(-1);
+  // Even with every seam split a full cluster consumes at least GROUP - 2 indices.
+  const out = new Uint32Array(2 * GROUP * (Math.ceil(indices.length / (GROUP - 2)) + 3));
+  let base = 0, vertices;
+  function index(i) {
+    if (local[i] < base) {
+      local[i] = base + vertices++;
+      out[local[i] * 2] = i + 1;
+    }
+    return local[i] - base;
+  }
+  for (const [first, n, straps] of [[near + far, distant, distantBelts], [near, far, farBelts], [0, near, belts]]) {
+    const start = base / GROUP;
+    vertices = 0;
+    let triangles = 0;
+    for (let i = first; i < first + n; i += 3) {
+      const a = indices[i], b = indices[i + 1], c = indices[i + 2];
+      const add = (local[a] < base) + (local[b] < base) + (local[c] < base);
+      if (triangles === GROUP || vertices + add > GROUP) {
+        base += GROUP;
+        triangles = vertices = 0;
+      }
+      out[2 * (base + triangles++) + 1] = index(a) | index(b) << 8 | index(c) << 16 | (i < first + straps) << 24;
+    }
+    base += GROUP;
+    levels.push({ start, end: base / GROUP, n });
+  }
+  return { levels, data: out.subarray(0, 2 * base) };
+}
+
 const NEAR_PIXELS = 300;               // a figure taller than this on the screen is drawn whole, with its near mesh
 const DISTANT_PIXELS = 84;            // and one shorter than this (most of a field) with the distant one
 
 // How a vertex is unpacked and posed: the build's morph, then the overall's shape between standing and seated by how far
 // the joints it creases with are bent, then the skinning.
-const WGSL_FIGURE = /* wgsl */`
-fn bent(base: u32, flex: vec4f, side: f32) -> f32 {
+const figureSkin = (source, suffix) => /* wgsl */`
+fn bent${suffix}(base: u32, flex: vec4f, side: f32) -> f32 {
   let t = side * 0.5 + 0.5;
-  return dot(flex, mix(bones[base + ${FLEX_ROW}u], bones[base + ${FLEX_ROW + 1}u], t));
-}`;
-
-// Single-sample pixel-centre coverage filter for the smaller figures (coverage.js covers, with wider margins than the car
-// shells'): only triangles whose projected bounds can touch a pixel centre go into the per-driver indirect list.
-const COVER_WGSL = /* wgsl */`
-${WGSL_VIEW}
-struct CoverU { drivers: array<u32, ${COVER_SLOTS}>, maxIdx: u32, count: u32, first: u32, belts: u32 }
-@group(0) @binding(0) var<uniform> view: View;
-@group(0) @binding(1) var<storage, read> vb: array<u32>;
-@group(0) @binding(2) var<storage, read> source: array<u32>;
-@group(0) @binding(3) var<storage, read> drivers: array<vec4f>;
-@group(0) @binding(4) var<storage, read> bones: array<vec4f>;
-@group(0) @binding(5) var<storage, read_write> dest: array<u32>;
-@group(0) @binding(6) var<storage, read_write> args: array<atomic<u32>>;
-@group(0) @binding(7) var<storage, read> cu: CoverU;
-${WGSL_COVER}
-${WGSL_FIGURE}
-fn posed(boneBase: u32, v: u32, build: f32) -> vec3f {
-  let o = v * ${STRIDE / 4}u;
-  let b = unpack2x16snorm(vb[o + 4u]);
-  let morph = vec3f(unpack2x16snorm(vb[o + 3u]), b.x) * ${BUILD_RANGE};
-  let seat = vec3f(unpack2x16snorm(vb[o + 5u]), unpack2x16snorm(vb[o + 6u]).x) * ${SEAT_RANGE};
-  let p = bitcast<vec3f>(vec3u(vb[o], vb[o + 1u], vb[o + 2u])) + morph * build + seat * bent(boneBase, unpack4x8unorm(vb[o + 14u]), b.y);
-  let joints = vb[o + 11u];
-  let w = unpack4x8unorm(vb[o + 12u]);
-  var r = vec3f(0.0);
+  return dot(flex, mix(${source}[base + ${FLEX_ROW}u], ${source}[base + ${FLEX_ROW + 1}u], t));
+}
+// The blended matrix's three rows.
+fn skin${suffix}(base: u32, j: vec4u, w: vec4f) -> mat3x4f {
+  var m = mat3x4f();
   for (var k = 0u; k < 4u; k++) {
     if (w[k] <= 0.0) { continue; }
-    let j = boneBase + ((joints >> (8u * k)) & 255u) * 3u;
-    r += w[k] * vec3f(dot(bones[j].xyz, p) + bones[j].w, dot(bones[j + 1u].xyz, p) + bones[j + 1u].w, dot(bones[j + 2u].xyz, p) + bones[j + 2u].w);
+    let o = base + j[k] * 3u;
+    m += mat3x4f(${source}[o] * w[k], ${source}[o + 1u] * w[k], ${source}[o + 2u] * w[k]);
   }
-  return r;
+  return m;
 }
-var<workgroup> wgCount: atomic<u32>;
-var<workgroup> wgBase: u32;
-@compute @workgroup_size(${COVER_GROUP}) fn coverVerts(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_index) lid: u32) {
-  let slot = gid.y;
-  let j = cu.first + gid.x * 3u;
-  if (lid == 0u) { atomicStore(&wgCount, 0u); }
-  workgroupBarrier();
-  var keep = false;
-  var off = 0u;
-  var ia = 0u; var ib = 0u; var ic = 0u;
-  if (slot < cu.count && gid.x * 3u + 2u < cu.maxIdx && (gid.x * 3u >= cu.belts || drivers[cu.drivers[slot] * ${META_ROWS}u + 3u].x > 0.0)) {
-    ia = source[j]; ib = source[j + 1u]; ic = source[j + 2u];
-    if (!(ia == ib || ib == ic || ia == ic)) {
-      let driver = cu.drivers[slot];
-      let build = drivers[driver * ${META_ROWS}u + 2u].w;
-      let boneBase = driver * ${PALETTE_ROWS}u;
-      let pa = view.viewProj * vec4f(posed(boneBase, ia, build), 1.0);
-      let pb = view.viewProj * vec4f(posed(boneBase, ib, build), 1.0);
-      let pc = view.viewProj * vec4f(posed(boneBase, ic, build), 1.0);
-      keep = covers(pa, pb, pc, 0.54, 0.46, 0.03);
-      if (keep) { off = atomicAdd(&wgCount, 3u); }
-    }
+`;
+const WGSL_FIGURE = figureSkin('bones', '');
+
+// Pose each shared vertex once per cluster. A side mirror and the main
+// camera use eye-relative coordinates. The sun's projection is affine,
+// with w = 1, and expects the same world point as vs_shadow.
+const COVER_WGSL = /* wgsl */`
+${WGSL_VIEW}
+struct Draw { indices: atomic<u32>, instances: u32, start: u32, base: i32, first: u32, origin: u32, end: u32 }
+${bindings({
+  view: uniform('View'), vb: read('array<u32>'), clusters: read('array<vec2u>'),
+  drivers: read('array<vec4f>'), bones: read('array<vec4f>'), dest: readWrite('array<u32>'),
+  draws: readWrite('array<Draw>'),
+})}
+${WGSL_COVER}
+${WGSL_FIGURE}
+${WGSL_EMIT}
+fn posed(base: u32, v: u32, build: f32) -> vec4f {
+  let o = v * ${STRIDE / 4}u;
+  let b = unpack2x16snorm(vb[o + 4u]);
+  let morph = vec3f(unpack2x16snorm(vb[o + 3u]), b.x);
+  let seat = vec3f(unpack2x16snorm(vb[o + 5u]), unpack2x16snorm(vb[o + 6u]).x);
+  let flex = bent(base, unpack4x8unorm(vb[o + 14u]), b.y);
+  let p = bitcast<vec3f>(vec3u(vb[o], vb[o + 1u], vb[o + 2u])) + morph * (${BUILD_RANGE} * build) + seat * (${SEAT_RANGE} * flex);
+  let joints = (vec4u(vb[o + 11u]) >> vec4u(0, 8, 16, 24)) & vec4u(255u);
+  let local = vec4f(p, 1.0) * skin(base, joints, unpack4x8unorm(vb[o + 12u]));
+  let root = bones[base + ${ROOT_ROW}u].xyz;
+  if (view.viewProj[3].w == 1.0) { return view.viewProj * vec4f(root + local, 1.0); }
+  return projectLocal(view.viewProj, (root - view.camPos.xyz) - view.eyeLo.xyz + local);
+}
+var<workgroup> coords: array<vec4f, ${GROUP}>;
+var<workgroup> labels: array<u32, ${GROUP}>;
+@compute @workgroup_size(${GROUP}) fn coverVerts(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lid: u32) {
+  var slot = 0u;
+  while (group.x >= draws[slot].end) { slot++; }
+  let driver = draws[slot].first;
+  let k = group.x + draws[slot].origin;
+  let pair = clusters[k * ${GROUP}u + lid];
+  if (pair.x != 0u) {
+    labels[lid] = pair.x - 1u;
+    coords[lid] = posed(driver * ${PALETTE_ROWS}u, pair.x - 1u, drivers[driver * ${META_ROWS}u + 2u].w);
   }
   workgroupBarrier();
-  if (lid == 0u) {
-    let n = atomicLoad(&wgCount);
-    if (n != 0u) { wgBase = atomicAdd(&args[slot * 5u], n); }
-  }
-  workgroupBarrier();
-  if (keep) {
-    let o = slot * cu.maxIdx + wgBase + off;
-    dest[o] = ia; dest[o + 1u] = ib; dest[o + 2u] = ic;
-  }
+  let a = pair.y & 255u;
+  let b = (pair.y >> 8u) & 255u;
+  let c = (pair.y >> 16u) & 255u;
+  let keep = pair.y != 0u && (pair.y < 16777216u || drivers[driver * ${META_ROWS}u + 3u].x > 0.0)
+    && covers(coords[a], coords[b], coords[c], 0.54, 0.46, 0.03, 0u);
+  emit(keep, vec3u(labels[a], labels[b], labels[c]), lid, slot);
 }`;
 
 const DRIVER_WGSL = /* wgsl */`
-${WGSL_VIEW}
-${WGSL_COMMON}
-${WGSL_GBUFFER}
-${WGSL_FRAME_BINDINGS}
+${WGSL_GEOMETRY}
 
 struct DriverMeta { c0: vec4f, c1: vec4f, c2: vec4f, flags: vec4f }
 @group(1) @binding(0) var<storage, read> drivers: array<DriverMeta>;
@@ -128,31 +155,7 @@ struct VOut {
   @location(6) @interpolate(flat) drv: u32,
 }
 
-fn unoct(e: vec2f) -> vec3f {
-  var n = vec3f(e, 1.0 - abs(e.x) - abs(e.y));
-  let t = max(-n.z, 0.0);
-  n.x += select(t, -t, n.x >= 0.0); n.y += select(t, -t, n.y >= 0.0);
-  return normalize(n);
-}
-// The blended matrix's three rows.
-fn skin(base: u32, j: vec4u, w: vec4f) -> mat3x4f {
-  var m = mat3x4f();
-  for (var k = 0u; k < 4u; k++) {
-    if (w[k] <= 0.0) { continue; }
-    let o = base + j[k] * 3u;
-    m += mat3x4f(bones[o] * w[k], bones[o + 1u] * w[k], bones[o + 2u] * w[k]);
-  }
-  return m;
-}
-fn skinBefore(base: u32, j: vec4u, w: vec4f) -> mat3x4f {
-  var m = mat3x4f();
-  for (var k = 0u; k < 4u; k++) {
-    if (w[k] <= 0.0) { continue; }
-    let o = base + j[k] * 3u;
-    m += mat3x4f(prevBones[o] * w[k], prevBones[o + 1u] * w[k], prevBones[o + 2u] * w[k]);
-  }
-  return m;
-}
+${figureSkin('prevBones', 'Before')}
 const NOWHERE = vec4f(2.0, 2.0, 0.0, 1.0);
 
 @vertex fn vs(v: VIn) -> VOut {
@@ -162,19 +165,21 @@ const NOWHERE = vec4f(2.0, 2.0, 0.0, 1.0);
   if (d.flags.y < 0.5) { o.pos = NOWHERE; o.cur = NOWHERE; o.prev = NOWHERE; o.normal = vec3f(0.0, 1.0, 0.0); return o; }
   let base = v.inst * ${PALETTE_ROWS}u;
   let f = bent(base, v.flex, v.build.w);
-  let t = v.build.w * 0.5 + 0.5;
-  let before = dot(v.flex, mix(prevBones[base + ${FLEX_ROW}u], prevBones[base + ${FLEX_ROW + 1}u], t));
+  let before = bentBefore(base, v.flex, v.build.w);
   let p = v.pos + v.build.xyz * (${BUILD_RANGE} * d.c2.w);
   let m = skin(base, v.joints, v.weights);
-  let world = vec4f(p + v.seat.xyz * (${SEAT_RANGE} * f), 1.0) * m;
+  let local = vec4f(p + v.seat.xyz * (${SEAT_RANGE} * f), 1.0) * m;
   let last = vec4f(p + v.seat.xyz * (${SEAT_RANGE} * before), 1.0) * skinBefore(base, v.joints, v.weights);
-  o.normal = vec4f(mix(unoct(v.normal), unoct(v.seatNormal), sat(f)), 0.0) * m;
+  o.normal = vec4f(mix(octDecode(v.normal), octDecode(v.seatNormal), sat(f)).xzy, 0.0) * m;
   o.pattern = v.pattern.xyz * ${PATTERN_RANGE}.0;
   o.zone = u32(v.kind.x * 255.0 + 0.5);
   o.hollow = mix(v.kind.y, v.kind.z, sat(f));
-  o.pos = view.viewProj * vec4f(world, 1.0);
-  o.cur = view.viewProjNJ * vec4f(world, 1.0);
-  o.prev = view.prevViewProjNJ * vec4f(last, 1.0);
+  let origin = base + ${ROOT_ROW}u;
+  let rp = (bones[origin].xyz - view.camPos.xyz) - view.eyeLo.xyz + local;
+  let pp = (prevBones[origin].xyz - view.prevEye.xyz) - view.prevEyeLo.xyz + last;
+  o.pos = projectLocal(view.viewProj, rp);
+  o.cur = projectLocal(view.viewProjNJ, rp);
+  o.prev = projectLocal(view.prevViewProjNJ, pp);
   return o;
 }
 
@@ -183,7 +188,7 @@ const NOWHERE = vec4f(2.0, 2.0, 0.0, 1.0);
   if (d.flags.y < 0.5) { return NOWHERE; }
   let base = v.inst * ${PALETTE_ROWS}u;
   let p = v.pos + v.build.xyz * (${BUILD_RANGE} * d.c2.w) + v.seat.xyz * (${SEAT_RANGE} * bent(base, v.flex, v.build.w));
-  return view.viewProj * vec4f(vec4f(p, 1.0) * skin(base, v.joints, v.weights), 1.0);
+  return view.viewProj * vec4f(bones[base + ${ROOT_ROW}u].xyz + vec4f(p, 1.0) * skin(base, v.joints, v.weights), 1.0);
 }
 
 // ---- drawing on the cloth. Distances in metres of the pattern; w is a pixel there, so every edge is one pixel soft.
@@ -396,7 +401,7 @@ fn paint(q: vec2f, d: DriverMeta, w: f32) -> vec3f {
     s.albedo *= (1.0 + 0.05 * wv) * (1.0 - 0.20 * valley);
     s.N = relief(s.N, eye, c.height + 0.00006 * wv);
     s.roughness = clamp(c.rough - 0.16 * c.ink - 0.03 * wv, 0.55, 0.95);
-    s.ao = 1.0 - 0.55 * valley;
+    s.fine = 1.0 - 0.55 * valley;
   } else if (zone == ${PZONE.GLOVE}) {
     // The driver sees the thumb edge and the palm-facing return of
     // each cuff. Wrap the back panel over that edge in the rest frame.
@@ -444,7 +449,7 @@ fn paint(q: vec2f, d: DriverMeta, w: f32) -> vec3f {
     s.albedo = fabric * (1.0 + 0.10 * wv + 0.29 * grain - 0.29 * rib) * (1.0 - 0.52 * fold);
     s.roughness = clamp(0.86 - 0.18 * panel - 0.13 * piping - 0.085 * wv, 0.48, 0.98);
     s.metallic = 0.0;
-    s.ao = (1.0 - 0.45 * fold) * (1.0 - 0.14 * rib);
+    s.fine = (1.0 - 0.45 * fold) * (1.0 - 0.14 * rib);
   } else if (zone == ${PZONE.BOOT}) {
     // u round the foot from the instep, v from the toe to the ankle, z the height
     let u = min(lp.x, 1.0 - lp.x); let v = lp.y; let w = min(0.03, 0.7 * max(fwidth(lp.y), 0.5 * fwidth(u)));
@@ -464,9 +469,9 @@ fn paint(q: vec2f, d: DriverMeta, w: f32) -> vec3f {
     var h = 0.0011 * smoothstep(0.0, 0.010, strap) + 0.0008 * smoothstep(0.0, 0.010, max(toe, heel)) - 0.0008 * smoothstep(0.0, 0.008, laces) + 0.0012 * smoothstep(0.05, -0.12, lace) * within(laces - 0.018, w) * near;
     h -= 0.0004 * (line(swoosh, 0.004, w) + line(toe, 0.004, w));
     s.albedo = col; s.roughness = 0.58; s.N = relief(s.N, eye, h);
-    s.ao = smoothstep(0.0, 0.03, lp.z) * 0.4 + 0.6;
+    s.fine = smoothstep(0.0, 0.03, lp.z) * 0.4 + 0.6;
   } else if (zone == ${PZONE.SOLE}) {
-    s.albedo = mix(vec3f(0.022, 0.023, 0.026), d.c1.rgb * 0.5, step(0.3, lp.y) * step(lp.y, 1.1) * 0.35); s.roughness = 0.80; s.ao = 0.9;
+    s.albedo = mix(vec3f(0.022, 0.023, 0.026), d.c1.rgb * 0.5, step(0.3, lp.y) * step(lp.y, 1.1) * 0.35); s.roughness = 0.80; s.fine = 0.9;
   } else if (zone == ${PZONE.SHELL}) {
     s.albedo = paint(lp.xy, d, min(0.02, 0.75 * max(fwidth(lp.y), 0.13 * fwidth(lp.x))));
     s.roughness = 0.30; s.model = ${MODEL.CLEARCOAT}.0; s.param = 1.0;
@@ -505,12 +510,13 @@ fn paint(q: vec2f, d: DriverMeta, w: f32) -> vec3f {
   } else if (zone == ${PZONE.RUBBER}) {
     s.albedo = vec3f(0.018, 0.019, 0.021); s.roughness = 0.55;
   } else if (zone == ${PZONE.VENT}) {
-    s.albedo = vec3f(0.006); s.roughness = 0.85; s.ao = 0.4;
+    s.albedo = vec3f(0.006); s.roughness = 0.85; s.fine = 0.4;
   } else {
     // the hood and the helmet's lining: knitted, nearly black
-    s.albedo = vec3f(0.024, 0.025, 0.028) * (1.0 + 0.06 * wv); s.roughness = 0.92; s.ao = select(0.85, 0.5, zone == ${PZONE.PAD});
+    s.albedo = vec3f(0.024, 0.025, 0.028) * (1.0 + 0.06 * wv); s.roughness = 0.92; s.fine = select(0.85, 0.5, zone == ${PZONE.PAD});
   }
-  return packG(s, velocityFrom(in.cur, in.prev));
+  // The belted driver moves with this car. Runners still belong to the world.
+  return packSurface(s, velocityFrom(in.cur, in.prev), select(-1, i32(in.drv), d.flags.x > 0.0));
 }
 `;
 
@@ -542,29 +548,29 @@ class People {
     this.fresh = new Uint8Array(count).fill(1);
     this.dist = new Float32Array(count);
     this.level = new Uint8Array(count);
-    this.mirrored = [];                         // per mirror view: a driver's index, their level of detail, and so on
     this.own = new Uint8Array(count);           // seen through this driver's own eyes
     this.dirty = true;
     this.metaDirty = true;
     this.dynamicShadow = true;
-    this._views = [];
-    this._cover = [];
-    this.coverOk = false;
-    this._cuScratch = new Uint32Array(24);
-    this._argScratch = new Uint32Array(COVER_SLOTS * 5);
+    this.batches = [];
     for (let i = 0; i < count; i++) {
       this.setStyle(i, [0.65, 0.10, 0.08], [0.90, 0.72, 0.14], [0.92, 0.92, 0.94], 0, 0, 0, 0, i);
     }
   }
 
   async init() {
-    const d = gpu.device;
     const { vertices, indices, ...ranges } = this.figure;
     this.mesh = {
       ...ranges,
       vb: buffer('driver-vb', vertices, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE),
-      ib: buffer('driver-ib', indices, GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE),
+      ib: buffer('driver-ib', indices, GPUBufferUsage.INDEX),
     };
+    const coverOk = gpu.features.has('indirect-first-instance');
+    if (coverOk) {
+      const { levels, data } = driverClusters(this.figure);
+      this.clusters = levels;
+      this.cib = buffer('people-clusters', data, GPUBufferUsage.STORAGE);
+    }
     this.figure = null;
     this.badges = await createBadges();
     const S = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
@@ -573,7 +579,7 @@ class People {
     this.prevBoneBuf = buffer('people-bones-prev', this.prevBones.byteLength, S);
 
     const VF = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT;
-    const bgl = d.createBindGroupLayout({
+    const bgl = bindLayout({
       label: 'people-data',
       entries: [
         { binding: 0, visibility: VF, buffer: { type: 'read-only-storage' } },
@@ -582,35 +588,18 @@ class People {
         { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: {} },
       ],
     });
-    this.bindGroup = d.createBindGroup({
-      label: 'people-data',
-      layout: bgl,
-      entries: [
-        { binding: 0, resource: { buffer: this.metaBuf } },
-        { binding: 1, resource: { buffer: this.curBoneBuf } },
-        { binding: 2, resource: { buffer: this.prevBoneBuf } },
-        { binding: 3, resource: this.badges.createView() },
-      ],
-    });
-
-    const layout = d.createPipelineLayout({ bindGroupLayouts: [frameBindGroupLayout(), bgl] });
+    this.bindGroup = layoutGroup(bgl, [this.metaBuf, this.curBoneBuf, this.prevBoneBuf, this.badges], 'people-data');
+    const layout = pipelineLayout(frameBindGroupLayout(), bgl);
     const module = shader('people', DRIVER_WGSL);
-    this.coverOk = gpu.features.has('indirect-first-instance');
     [this.pipeG, this.pipeS, this.coverPipe] = await Promise.all([
-      renderPipeline({
-        label: 'people-gbuffer', layout,
-        vertex: { module, entryPoint: 'vs', buffers: DRIVER_LAYOUT },
-        fragment: { module, entryPoint: 'fs_gbuffer', targets: gbufferTargets() },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: DEPTH_MAIN,
-      }),
+      gbufferPipeline('people-gbuffer', layout, module, { buffers: DRIVER_LAYOUT }),
       renderPipeline({
         label: 'people-shadow', layout,
         vertex: { module, entryPoint: 'vs_shadow', buffers: DRIVER_LAYOUT },
         primitive: shadowPrimitive(),
         depthStencil: depthShadow(),
       }),
-      this.coverOk ? computePassPipeline('people-cover', COVER_WGSL, 'coverVerts') : null,
+      coverOk ? computePassPipeline('people-cover', COVER_WGSL, 'coverVerts') : null,
     ]);
   }
 
@@ -639,10 +628,18 @@ class People {
       this.fresh[i] = 1;
       return;
     }
-    // On the first visible frame, the previous pose is the new pose. A hidden
-    // driver can have travelled a long way since it last contributed a pixel.
-    this.prevBones.set(this.fresh[i] ? pose.bones : this.curBones.subarray(bo, bo + BONE_FLOATS), bo);
-    this.curBones.set(pose.bones, bo);
+    // Blend bones around the driver's root. Narrow the translations to f32
+    // only after removing the kilometre-scale world coordinates.
+    const current = this.curBones.subarray(bo, bo + BONE_FLOATS);
+    if (!this.fresh[i]) this.prevBones.set(current, bo);
+    current.set(pose.bones);
+    for (let j = 3; j < FLEX_AT; j += 12) {
+      current[j] = pose.bones[j] - pose.root[0];
+      current[j + 4] = pose.bones[j + 4] - pose.root[1];
+      current[j + 8] = pose.bones[j + 8] - pose.root[2];
+    }
+    current.set(pose.root, ROOT_ROW * 4);
+    if (this.fresh[i]) this.prevBones.set(current, bo);
     this.roots.set(pose.root, i * 3);
     this.fresh[i] = 0;
     this.dirty = true;
@@ -656,37 +653,53 @@ class People {
     }
   }
 
-  _coverState(v, views) {
-    if (this._cover[v]) return this._cover[v];
-    const mesh = this.mesh;
-    const dest = buffer(`people-cover-${v}-ib`, this.count * mesh.far * 4, GPUBufferUsage.INDEX | GPUBufferUsage.STORAGE);
-    const args = buffer(`people-cover-${v}-args`, this.count * 20, GPUBufferUsage.INDIRECT | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
-    const cu = buffer(`people-cover-${v}-u`, 96, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
-    const group = bindGroup(this.coverPipe, 0, [views[v].ubo, mesh.vb, mesh.ib, this.metaBuf, this.curBoneBuf, dest, args, cu], 'people-cover-' + v);
-    return (this._cover[v] = { dest, args, cu, group });
+  // The main view and the two nearest sun cascades share an index buffer.
+  // Each mirror runs after them and can reuse the full buffer on its own.
+  _select(view, v, first, limit, mirrorPx) {
+    const b = this.batches[v] ??= { direct: [], data: new Uint32Array(this.count * WORDS) };
+    b.direct.length = b.groups = b.count = 0;
+    const { planes, planeCount, pos } = view;
+    const arg = b.data;
+    for (let i = 0; i < this.visible; i++) {
+      if (this.meta[i * META_FLOATS + 13] < 0.5 || (mirrorPx && this.own[i])) continue;
+      const x = this.roots[i * 3], y = this.roots[i * 3 + 1] + 0.85, z = this.roots[i * 3 + 2];
+      if (!sphereInFrustum(planes, planeCount, x, y, z, 1.45)) continue;
+      const d = mirrorPx ? Math.hypot(x - pos[0], y - pos[1], z - pos[2]) : this.dist[i];
+      if (d > MAX_DIST) continue;
+      const level = mirrorPx ? +(mirrorPx * 1.8 > DISTANT_PIXELS * d) : this.level[i];
+      const span = this.clusters?.[level];
+      if (!span || first + span.n > limit || (!v && this.own[i])) {
+        b.direct.push(i, level);
+        continue;
+      }
+      // One contiguous dispatch. The last two fields convert the workgroup
+      // index to the cluster's number and mark where the next driver starts.
+      const o = b.count++ * WORDS;
+      arg[o + 1] = 1;
+      arg[o + 2] = first;
+      arg[o + 4] = i;
+      arg[o + 5] = span.start - b.groups;
+      arg[o + 6] = b.groups += span.end - span.start;
+      first += span.n;
+    }
+    return first;
   }
 
-  _encodeCoverage(enc, views) {
-    const arg = this._argScratch, cuD = this._cuScratch, maxIdx = this.mesh.far;
-    let pass = null;
-    for (let v = 0; v < 3 && v < views.length; v++) {
-      const active = this.covered[v];
-      if (!active.length) continue;
-      const st = this._coverState(v, views);
-      cuD.fill(0);
-      for (let k = 0; k < active.length; k++) {
-        const o = k * 5;
-        arg[o] = 0; arg[o + 1] = 1; arg[o + 2] = k * maxIdx; arg[o + 3] = 0; arg[o + 4] = active[k];
-        cuD[k] = active[k];
-      }
-      cuD[20] = maxIdx; cuD[21] = active.length; cuD[22] = this.mesh.near; cuD[23] = this.mesh.farBelts;
-      gpu.device.queue.writeBuffer(st.args, 0, arg, 0, active.length * 5);
-      gpu.device.queue.writeBuffer(st.cu, 0, cuD);
-      if (!pass) { pass = enc.beginComputePass({ label: 'people-cover' }); pass.setPipeline(this.coverPipe); }
-      pass.setBindGroup(0, st.group);
-      pass.dispatchWorkgroups(Math.ceil(maxIdx / (3 * COVER_GROUP)), active.length);
+  cover(enc, view, v) {
+    const b = this.batches[v];
+    if (!b?.count || !this.visible) return;
+    b.args ??= buffer('people-draw', b.data.byteLength, GPUBufferUsage.INDIRECT | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
+    if (b.ib !== this.ib || b.ubo !== view.ubo) {
+      b.ib = this.ib;
+      b.ubo = view.ubo;
+      b.group = bindGroup(this.coverPipe, 0, [view.ubo, this.mesh.vb, this.cib, this.metaBuf, this.curBoneBuf, b.ib, b.args], 'people-cover');
     }
-    pass?.end();
+    gpu.device.queue.writeBuffer(b.args, 0, b.data, 0, b.count * WORDS);
+    const pass = enc.beginComputePass({ label: 'people-cover' });
+    pass.setPipeline(this.coverPipe);
+    pass.setBindGroup(0, b.group);
+    pass.dispatchWorkgroups(b.groups);
+    pass.end();
   }
 
   prepare(renderer, view, enc) {
@@ -699,73 +712,49 @@ class People {
       q.writeBuffer(this.prevBoneBuf, 0, this.prevBones, 0, n * BONE_FLOATS);
       this.dirty = false;
     }
-    // Frustum + distance culling per view (main + shadow cascades)
-    const svs = renderer.shadows.views, views = this._views;
-    views.length = 1 + svs.length;
-    views[0] = view;
-    for (let k = 0; k < svs.length; k++) views[1 + k] = svs[k];
-    if (!this.whole) {
-      this.whole = views.map(() => []);           // drivers drawn with a whole index list
-      this.covered = views.map(() => []);         // and with the coverage pass's
-    }
-    const cx = view.pos[0], cy = view.pos[1], cz = view.pos[2], focal = view.height * 0.5 * Math.abs(view.proj[5]);
-    // one level of detail (2 near, 1 far, 0 distant) for a driver in every view, so that one mesh never stands in
-    // another's shadow
+    // Keep the same silhouette in the main view and its shadows.
+    const [cx, cy, cz] = view.pos, focal = view.height * 0.5 * Math.abs(view.proj[5]);
     for (let i = 0; i < n; i++) {
-      const rx = this.roots[i * 3], ry = this.roots[i * 3 + 1] + 0.85, rz = this.roots[i * 3 + 2];
-      this.dist[i] = Math.hypot(rx - cx, ry - cy, rz - cz);
+      this.dist[i] = Math.hypot(this.roots[i * 3] - cx, this.roots[i * 3 + 1] + 0.85 - cy, this.roots[i * 3 + 2] - cz);
       const tall = focal * 1.8 / Math.max(this.dist[i], 0.01);
       this.level[i] = this.own[i] || tall > NEAR_PIXELS ? 2 : tall > DISTANT_PIXELS ? 1 : 0;
     }
-    for (let v = 0; v < views.length; v++) {
-      const V = views[v], pl = V.planes, pc = V.planeCount;
-      const whole = this.whole[v], covered = this.covered[v];
-      whole.length = 0; covered.length = 0;
-      // Skip distant shadow cascades (> cascade 1) to save shadow pass bandwidth
-      if (v > 2) continue;
-      for (let i = 0; i < n; i++) {
-        if (this.meta[i * META_FLOATS + 13] < 0.5 || this.dist[i] > MAX_DIST) continue;
-        if (!sphereInFrustum(pl, pc, this.roots[i * 3], this.roots[i * 3 + 1] + 0.85, this.roots[i * 3 + 2], 1.45)) continue;
-        (this.coverOk && this.level[i] === 1 ? covered : whole).push(i);
-      }
+    const sun = renderer.shadows.views, cascades = view.data[V.sunDir + 3] ? Math.min(2, sun.length) : 0;
+    const limit = enc ? MAX_INDICES : 0;
+    let end = this._select(view, 0, 0, limit);
+    for (let k = 0; k < cascades; k++) end = this._select(sun[k], k + 1, end, limit);
+    if (!end) return;
+    if (!this.ib || this.ib.size < end * 4) {
+      this.ib?.destroy();
+      const bytes = Math.min(MAX_INDICES * 4, 2 ** Math.ceil(Math.log2(end * 4)));
+      this.ib = buffer('people-visible', bytes, GPUBufferUsage.INDEX | GPUBufferUsage.STORAGE);
     }
-    if (enc && this.coverOk) this._encodeCoverage(enc, views);
+    this.cover(enc, view, 0);
+    for (let k = 0; k < cascades; k++) this.cover(enc, sun[k], k + 1);
   }
 
-  // A mirror's own list (render/mirrors.js: v counts the views, px its pixels per radian): the drivers it holds, but the
-  // one who looks into it, by their size there. They take no coverage pass.
   cullView(view, v, px) {
-    const list = this.mirrored[v] ||= [];
-    list.length = 0;
-    for (let i = 0; i < this.visible; i++) {
-      const x = this.roots[i * 3], y = this.roots[i * 3 + 1] + 0.85, z = this.roots[i * 3 + 2], d = Math.hypot(x - view.pos[0], y - view.pos[1], z - view.pos[2]);
-      if (this.own[i] || this.meta[i * META_FLOATS + 13] < 0.5 || d > MAX_DIST || !sphereInFrustum(view.planes, view.planeCount, x, y, z, 1.45)) continue;
-      list.push(i, px * 1.8 / Math.max(d, 0.01) > DISTANT_PIXELS ? 1 : 0);
-    }
+    this._select(view, v, 0, this.ib ? this.ib.size / 4 : 0, px);
   }
 
-  // Figure i whole, at level l, without the belts (first in each list) unless they are worn.
-  _drawWhole(pass, i, l) {
-    const mesh = this.mesh, bare = this.meta[i * META_FLOATS + 12] > 0 ? 0 : l === 2 ? mesh.belts : l ? mesh.farBelts : mesh.distantBelts;
-    const first = l === 2 ? 0 : l ? mesh.near : mesh.near + mesh.far, count = l === 2 ? (this.own[i] ? mesh.own : mesh.near) : l ? mesh.far : mesh.distant;
-    pass.drawIndexed(count - bare, 1, first + bare, 0, i);
-  }
-
-  draw(pass, kind, viewIndex = 0) {
-    if (!this.visible || !this.whole) return;
-    const mirror = this.mirrored[viewIndex], whole = mirror || this.whole[viewIndex], covered = mirror ? NONE : this.covered[viewIndex], mesh = this.mesh;
-    if (!whole.length && !covered.length) return;
+  draw(pass, kind, v = 0) {
+    const b = this.batches[v], mesh = this.mesh;
+    if (!this.visible || !b || (!b.direct.length && !b.count)) return;
     pass.setPipeline(kind === 'shadow' ? this.pipeS : this.pipeG);
     pass.setBindGroup(1, this.bindGroup);
     pass.setVertexBuffer(0, mesh.vb);
-    if (whole.length) pass.setIndexBuffer(mesh.ib, 'uint32');
-    if (mirror) for (let k = 0; k < mirror.length; k += 2) this._drawWhole(pass, mirror[k], mirror[k + 1]);
-    else for (const i of whole) this._drawWhole(pass, i, this.level[i]);
-    if (!covered.length) return;
-    const st = this._cover[viewIndex];
-    pass.setIndexBuffer(st.dest, 'uint32');
-    for (let k = 0; k < covered.length; k++) pass.drawIndexedIndirect(st.args, k * 20);
+    if (b.direct.length) pass.setIndexBuffer(mesh.ib, 'uint32');
+    for (let k = 0; k < b.direct.length; k += 2) {
+      const i = b.direct[k], l = b.direct[k + 1];
+      const bare = this.meta[i * META_FLOATS + 12] > 0 ? 0 : l === 2 ? mesh.belts : l ? mesh.farBelts : mesh.distantBelts;
+      const first = l === 2 ? 0 : l ? mesh.near : mesh.near + mesh.far;
+      const count = l === 2 ? (!v && this.own[i] ? mesh.own : mesh.near) : l ? mesh.far : mesh.distant;
+      pass.drawIndexed(count - bare, 1, first + bare, 0, i);
+    }
+    if (!b.count) return;
+    pass.setIndexBuffer(this.ib, 'uint32');
+    for (let k = 0; k < b.count; k++) pass.drawIndexedIndirect(b.args, k * WORDS * 4);
   }
 }
 
-export { People };
+export { People, driverClusters };

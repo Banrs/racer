@@ -1,13 +1,7 @@
-// Cameras: the chase, the views bolted to the car (T-cam, bonnet, nose, front wing), the driver's eyes, and the flight
-// into a Le Mans start.
-//  - Every view reads the interpolated pose the car is drawn with (Car.sampleRender), so the car never shivers against it.
-//  - What follows does so on critically damped springs solved exactly over the frame: the same path at any frame rate.
-//  - The chase camera turns with the car (_chase): it follows the heading at the car's own yaw rate, so it does not lag in
-//    a corner, and only quick changes are smoothed.
-//  - A bolted camera is bolted, with a fixed lens: the car stands still in the picture, as on television, and the
-//    horizon moves exactly as the chassis does. There is no shake to add: the road and the kerbs are in the pose.
-//  - The driver's eyes ride a head the loads push about (DriverHead) and hold the horizon against the car's quick pitch
-//    and roll, as eyes do.
+// All views use the interpolated chassis pose, including bumps and kerbs.
+// Chase follows yaw velocity with an exact damped spring on quick changes.
+// Fixed mounts inherit the chassis horizon. DriverHead responds to loads
+// and stabilises rapid pitch and roll for the driver's view.
 import { m4, v3, quat, clamp, lerp, damp, wrapAngle, smoothstep, spring, track, DEG } from '../core/math.js';
 import { ARRIVAL } from '../world/people/rigmath.js';
 
@@ -20,33 +14,68 @@ const F1_CYCLE = [CHASE, TCAM, COCKPIT, WING];
 const FWD = [0, 0, -1], UP = [0, 1, 0], RIGHT = [1, 0, 0];
 const G = 9.81;
 
-// A driver's head under the loads of driving: the helmet as it is drawn, and what the driver's camera rides on.
-// pose: yaw (+ left), pitch (+ up), roll (+ left; rad) and heave (m).
+// Driver and camera share one interpolated pose. Yaw, pitch and roll (rad), heave (m),
+// then the two horizon angles stabilized by the driver's gaze.
+const seatVelocity = [0, 0, 0];
 class DriverHead {
-  constructor() { this.axes = [spring(), spring(), spring(), spring()]; this.pose = [0, 0, 0, 0]; this.vel = null; }
-
-  update(dt, car) {
-    if (!(dt > 0)) return this.pose;
-    // The seat's push (g): the change of velocity over the whole frame, so the road and the kerbs are in it at any frame
-    // rate, less gravity.
-    const v = car.vel, was = this.vel ??= [...v];
-    const gx = (v[0] - was[0]) / dt / G, gy = (v[1] - was[1]) / dt / G + 1, gz = (v[2] - was[2]) / dt / G;
-    was[0] = v[0]; was[1] = v[1]; was[2] = v[2];
-    const along = (a) => gx * a[0] + gy * a[1] + gz * a[2], load = along(car.up) - 1;
-    // The head turns as the car will be turning 0.9 s from now (Land and Tatler 2001: the two correlate at 0.94), which
-    // the line ahead tells, and a little with the car and its steering, for what the line does not know; van Leeuwen et al.
-    // 2017: racing drivers turn it 11 degrees in corners on average. Braking and a compression nod it forward, a corner
-    // leans it out.
-    const { line, speed } = car, there = line ? car.s + 0.9 * speed : 0, coming = line ? line.curvatureAt(there) * line.speedAt(there) : car.angVelB[1];
-    this._to(0, clamp(0.24 * coming + 0.06 * car.angVelB[1] - 4 * DEG * car.steer, -16 * DEG, 16 * DEG) * smoothstep(2, 18, speed), dt);
-    this._to(1, clamp((0.95 * along(car.fwd) - 0.6 * load) * DEG, -4 * DEG, 2.5 * DEG), dt);
-    this._to(2, clamp(0.65 * along(car.right) * DEG, -3.5 * DEG, 3.5 * DEG), dt);
-    this._to(3, clamp(-0.006 * load, -0.016, 0.010), dt);
-    return this.pose;
+  constructor(car) {
+    const cg = car.p.cgLocal;
+    this.arm = (car.model?.anchors?.driverEye ?? cg).map((x, i) => x - cg[i]);
+    this.vel = [0, 0, 0];
+    this.axes = Array.from({ length: 6 }, spring);
+    this.last = []; this.pose = [];
+    this.reset(car);
   }
 
-  // (a neck gives way at 1.6 Hz: seated heads resonate near 2, Paddan and Griffin 1988)
-  _to(axis, target, dt) { track(this.axes[axis], target, 0, 10, dt); this.pose[axis] = this.axes[axis].x; }
+  reset(car) {
+    this.respawns = car.respawns;
+    v3.copy(this.vel, this._velocity(car));
+    this.axes.forEach((a, i) => {
+      a.v = 0;
+      this.pose[i] = this.last[i] = a.x = a.T = i === 4 ? climbOf(car.fwd) : i === 5 ? Math.atan2(car.right[1], car.up[1]) : 0;
+    });
+  }
+
+  // World velocity at the neutral eye, v + ω × r. Differencing here includes
+  // both the angular acceleration and centripetal pull of an off-centre seat.
+  _velocity(car) {
+    return quat.point(seatVelocity, car.vel, car.quat, v3.cross(seatVelocity, car.angVelB, this.arm));
+  }
+
+  update(dt, car) {
+    if (car.respawns !== this.respawns) this.reset(car);
+    if (!(dt > 0)) return;
+    const v = this._velocity(car), was = this.vel;
+    const gx = (v[0] - was[0]) / dt / G, gy = (v[1] - was[1]) / dt / G + 1, gz = (v[2] - was[2]) / dt / G;
+    v3.copy(was, v);
+    const along = (a) => gx * a[0] + gy * a[1] + gz * a[2], load = along(car.up) - 1;
+    // Anticipate rotation about a second ahead (Land & Tatler 2001, van Leeuwen et al. 2017).
+    const { line, speed, angVelB } = car, there = car.s + 0.9 * speed;
+    const coming = line ? line.curvatureAt(there) * line.speedAt(there) : angVelB[1];
+    this._to(0, clamp(0.24 * coming + 0.06 * angVelB[1] - 4 * DEG * car.steer, -16 * DEG, 16 * DEG) * smoothstep(2, 18, speed), dt);
+    // Paddan & Griffin (1988), seated lateral response near 2 Hz. A faster
+    // vertical mode follows short compressions. Critical damping for comfort.
+    this._to(1, (0.95 * along(car.fwd) - 0.6 * load) * DEG, dt, 10, -4 * DEG, 2.5 * DEG);
+    this._to(2, 0.65 * along(car.right) * DEG, dt, 10, -3.5 * DEG, 3.5 * DEG);
+    this._to(3, -0.006 * load, dt, 22, -0.016, 0.010);
+    this._to(4, climbOf(car.fwd), dt, 12);
+    const bank = this.axes[5].T;
+    this._to(5, bank + wrapAngle(Math.atan2(car.right[1], car.up[1]) - bank), dt, 12);
+  }
+
+  // Bound travel and the kick a single impulse can give. An impulse Δv in a
+  // critically damped spring peaks at Δv / (e ω) after 1 / ω seconds.
+  _to(axis, target, dt, w = 10, lo = -Infinity, hi = Infinity) {
+    const a = this.axes[axis], k = Math.max(1, Math.E / (w * dt));
+    this.last[axis] = a.x;
+    track(a, clamp(target, lo * k, hi * k), 0, w, dt);
+    if (a.x < lo || a.x > hi) { a.x = clamp(a.x, lo, hi); a.v = 0; }
+  }
+
+  sample(alpha) {
+    for (let i = 0; i < this.axes.length; i++) this.pose[i] = lerp(this.last[i], this.axes[i].x, alpha);
+    return this.pose;
+  }
 }
 // The eyes swing with the trunk in its belts as well as with the neck: as if the lean came from this far below them (m).
 const LEAN = 0.6;
@@ -58,7 +87,7 @@ const LOOK_IN = 0.75, LOOK = 0.5;
 // Everything positional comes from rs, so the camera and the drawn car always agree on where the car is.
 function cameraSubject(car, rs, headPose, out) {
   out.pos = rs.pos; out.quat = rs.quat; out.wheels = rs.wheels; out.headPose = headPose;
-  out.speed = car.speed; out.forwardSpeed = car.forwardSpeed;
+  out.speed = car.speed; out.forwardSpeed = car.forwardSpeed; out.vel = car.vel;
   out.slip = Math.atan2(car.lateralSpeed, Math.max(1, Math.abs(car.forwardSpeed)));   // body slip (rad, + = sliding right)
   out.vy = car.vel[1]; out.yawRate = car.angVel[1];                                // (m/s; rad/s, + = left)
   return out;
@@ -96,14 +125,15 @@ const climbOf = (f) => Math.asin(clamp(f[1], -1, 1));
 class CarCamera {
   // anchors, dims: the CarModel's (see src/world/carslot.js)
   constructor(anchors, dims, carClass) {
-    this.world = m4.create(); this.eye = v3.create(); this.fovY = 58 * DEG;
+    this.world = new Float64Array(m4.create()); this.eye = new Float64Array(3); this.fovY = 58 * DEG;
     this.lemansView = 'chase';      // on foot at a Le Mans start: 'chase' or 'eye'
     this.panYaw = 0; this.panPitch = 0;      // the mouse's look there (rad, + = left, up)
     this.aspect = 16 / 9;           // viewport width / height, set by the host each frame
     this.lookBack = false;          // held: the view behind
     this.ground = () => -Infinity;  // (x, z) => terrain height, keeps the camera above the land
     this.yaw = spring(); this.pitch = spring(); this.height = spring(); this.pace = spring(); this.slip = spring();      // the chase
-    this.lookPitch = spring(); this.lookRoll = spring();                                           // the driver's horizon
+    this.arm = spring();
+    this.clearance = 0;            // extra height to see over a crest
     this.turn = spring(); this.gazeYaw = spring(); this.gazePitch = spring(); this.glide = 0;      // the Le Mans start
     this.fresh = true;              // the next picture starts where its springs would settle
     this._f = v3.create(); this._u = v3.create(); this._r = v3.create();
@@ -135,10 +165,16 @@ class CarCamera {
   // car: a cameraSubject() record; at a Le Mans start also lemans (game.js)
   update(dt, car) {
     const f = quat.rotate(this._f, car.quat, FWD), u = quat.rotate(this._u, car.quat, UP), r = quat.rotate(this._r, car.quat, RIGHT);
-    if (this.lookBack !== this._rear) { this._rear = this.lookBack; this.fresh = true; }
+    // Two parallel mounts can be metres apart without ever tripping a
+    // rotation or teleport threshold. Keep gliding views continuous.
+    const mode = this.mode;
+    this.cut = this.fresh = this.fresh || this.lookBack !== this._rear || mode !== this._mount;
+    this._rear = this.lookBack; this._mount = mode;
     if (car.lemans && !this.lookBack) this._lemans(dt, car, f, u, r);
     else {
-      if (this._boarding && this.lemansView === 'eye') this._want = COCKPIT;      // (from the visor to the driver's eyes)
+      // Finish the glide on the same lens. Changing the stored mount a
+      // frame late would clear the temporal history on the next frame.
+      if (this._boarding && !car.lemans && this.lemansView === 'eye') this._mount = this._want = COCKPIT;
       this.lmEyeWeight = 0; this.lmInCabin = false;
       this._drive(dt, this.mode, car, f, u, r, this.lookBack);
     }
@@ -149,7 +185,7 @@ class CarCamera {
   _drive(dt, mode, car, f, u, r, back) {
     const { mounts, pod, tail } = this.rig;
     if (mode === CHASE) this._chase(dt, car, f, back ? -1 : 1);
-    else if (mode === COCKPIT && !back) this._cockpit(dt, car, f, u, r);
+    else if (mode === COCKPIT && !back) this._cockpit(car, f, u, r);
     else this._bolted(car.pos, !back ? mounts[mode] : mode === NOSE || mode === WING ? tail : pod, f, u, r, back ? -1 : 1);
   }
 
@@ -185,6 +221,27 @@ class CarCamera {
     this.fovY = this._lens(deg);
   }
 
+  // Sample the swept camera arm up to a quarter-second ahead. Smooth
+  // anticipation avoids a discontinuity as the arm crosses a fence end.
+  _blocked(dt, car, y, ax, ay, az) {
+    const walls = this.sightLines;
+    if (!walls) return 0;
+    const { pos, vel, yawRate } = car;
+    const span = 0.25, steps = vel ? Math.min(40, Math.ceil(0.36*(car.speed+7*Math.abs(yawRate)))) : 0;
+    const near = walls.trace(pos[0],y,pos[2],ax,ay,az);
+    let block = near;
+    for (let i = 1; i < steps; i++) {
+      const t = span*i/steps, weight = smoothstep(span,0.10,t);
+      if (weight <= block) break;
+      const c = Math.cos(yawRate*t), s = Math.sin(yawRate*t);
+      block = Math.max(block, weight*walls.trace(pos[0]+vel[0]*t, y+vel[1]*t, pos[2]+vel[2]*t, ax*c+az*s, ay, az*c-ax*s));
+    }
+    const arm = this.arm;
+    this._follow(arm, Math.min(0.9, block*1.07), 0, block < arm.x ? 11 : 32, dt);
+    if (arm.x < near) { arm.x = near; arm.v = 0; }
+    return clamp(arm.x, 0, 0.9);
+  }
+
   // On the car's own axis, so that the car is always in the middle of the picture. It turns at the car's own yaw rate: no
   // lag through a corner. It looks a little into a slide.
   // way: -1 looks back at the car from ahead of it.
@@ -193,7 +250,7 @@ class CarCamera {
     // Farther back and wider as speed grows, clear of the diffuser's spray; it falls behind a little under power and
     // closes up under braking (12 mm per m/s^2).
     const dist = 5.95 + 0.76 * fast + 0.022 * (car.forwardSpeed - this._follow(this.pace, car.forwardSpeed, 0, 3.6, dt));
-    const slide = v > 6 ? clamp(-car.slip, -0.5, 0.5) * 0.6 : 0;
+    const slide = clamp(-car.slip, -0.5, 0.5) * 0.6 * smoothstep(3, 10, v);
     const yaw = this._follow(this.yaw, headingOf(f), car.yawRate, 12, dt, true) + this._follow(this.slip, slide, 0, 4, dt);
     // The road's slope and the car's height, not the body's attitude: dive, squat and kerb hops show on the car.
     const rise = (W[0].pos[1] + W[1].pos[1] - W[2].pos[1] - W[3].pos[1]) / 2;
@@ -201,30 +258,45 @@ class CarCamera {
     const y = this._follow(this.height, p[1] + this.rig.chaseY, car.vy, 9, dt);
     const dx = -Math.sin(yaw) * Math.cos(pitch) * way, dy = Math.sin(pitch) * way, dz = -Math.cos(yaw) * Math.cos(pitch) * way;
     eye[0] = p[0] - dx * dist; eye[2] = p[2] - dz * dist;
-    eye[1] = Math.max(y - dy * dist + 0.89, this.ground(eye[0], eye[2]) + 0.55);
-    // It looks 12 m past the car, with a level horizon: the road's crossfall shows.
-    this._look(p[0] + dx * 12 - eye[0], y + dy * 12 + 0.45 - eye[1], p[2] + dz * 12 - eye[2], 0);
+    // A clear camera position alone can still hide the subject behind a bank.
+    // Keep the whole sight line above the ground, release the lift gently,
+    // and pitch with it so the car stays framed while the camera settles.
+    const base = y - dy * dist + 0.89, target = p[1] + 0.85;
+    let lift = 0;
+    for (let i = 1; i <= 3; i++) {
+      const t = i / 3, floor = this.ground(p[0] - dx * dist * t, p[2] - dz * dist * t);
+      lift = Math.max(lift, (floor + 0.55 - lerp(target, base, t)) / t);
+    }
+    this.clearance = this.fresh ? lift : Math.max(lift, damp(this.clearance, 0, 7, dt));
+    eye[1] = base + this.clearance;
+    // Pull the boom inside the barrier and lift as it shortens. Restore
+    // the original framing smoothly after the car clears the obstruction.
+    const k = this._blocked(dt, car, target, -dx*dist, eye[1]-target, -dz*dist);
+    let aim = dy*(dist+12) - 0.44 - this.clearance*(1+12/dist);
+    if (k > 1e-5) {
+      const reach = dist*Math.cos(pitch), h = eye[1]-target;
+      eye[0] += dx*dist*k; eye[2] += dz*dist*k;
+      eye[1] += k*dist*0.39;
+      const forward = Math.cos(pitch)*(dist+12);
+      const tilt = Math.atan2(eye[1]-target, reach*(1-k))-Math.atan2(h, reach);
+      aim = forward*Math.tan(Math.atan2(aim, forward)-tilt);
+    }
+    this._look(dx*(dist+12), aim, dz*(dist+12), 0);
     this.fovY = this._lens(57 + 10 * fast);
   }
 
-  _cockpit(dt, car, f, u, r) {
-    const { cockpit: at, cockpitPitch, cockpitFov } = this.rig, [yaw, pitch, roll, heave] = car.headPose;
+  _cockpit(car, f, u, r) {
+    const { cockpit: at, cockpitPitch, cockpitFov } = this.rig;
+    const [yaw, pitch, roll, heave, level = climbOf(f), bank = Math.atan2(r[1], u[1])] = car.headPose;
     const x = at[0] - LEAN * roll, y = at[1] + heave, z = at[2] + LEAN * pitch;
     for (let k = 0; k < 3; k++) this.eye[k] = car.pos[k] + r[k] * x + u[k] * y - f[k] * z;
-    const level = this._follow(this.lookPitch, climbOf(f), 0, 12, dt), bank = this._follow(this.lookRoll, Math.atan2(r[1], u[1]), 0, 12, dt);
     this._aim(headingOf(f) + LOOK_IN * yaw, level + cockpitPitch + LOOK * pitch, bank + LOOK * roll);
     this.fovY = this._lens(cockpitFov);
   }
 
-  // Le Mans start camera, no cuts from the overview to the driving camera:
-  //  - before the lights go out, the whole circuit from high above, descending (quickly at first, slowing as it nears)
-  //    into the player's view of the driver, there 0.3 s before the green (lemans.map: the circuit's centre and radius);
-  //  - Chase (an orbit about the driver, then the car's flank) or Eye (the driver's visor); C glides between them; the
-  //    mouse turns either directly;
-  //  - the hand-over into the driving camera: Eye goes to the driver's eyes (never out to the chase), Chase to the player's
-  //    own view, over the car rather than through it, or to the driver's eyes by the open door while the driver climbs in
-  //    and through the doorway before it shuts early in 'fire'. Each ends on the driving camera's first frame exactly.
-  // Also sets lmEyeWeight (1: the camera is in the driver's head, hide it) and lmInCabin (the eye is inside the car).
+  // Reach the driver 0.3 s before green. Eye passes through the open door,
+  // Chase arcs over the car. End exactly on the first driving frame even
+  // after switching views. lmEyeWeight hides the head, lmInCabin gates rain.
   _lemans(dt, car, f, u, r) {
     const { stage, t, driverPos, eyePos, headFwd: hf, headUp: hu, yaw, toGreen, map } = car.lemans, p = car.pos, R = this.rig;
     const at = (x, y, z) => p.map((v, k) => v + r[k] * x + u[k] * y - f[k] * z);           // MODEL frame to world ...

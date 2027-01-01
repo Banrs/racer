@@ -10,7 +10,7 @@ const SPA = {
     'Search guide © OpenStreetMap contributors, ODbL 1.0 · openstreetmap.org/copyright'],
   kerbScheme: 'redYellow',
   // FIA distances of 2,254 and 5,074 m along the 3D centreline, converted to horizontal game stations.
-  sectors: [2250.50,5067.16], formationDistance: 410,
+  sectors: [2250.50,5067.16], formationDistance: 410, flyingDistance: 1330,
   // FIA Belgian GP 2026, document 7 v4. Markings projected onto the game's horizontal centreline.
   straightModeZones: [
     { start: 4, lowGripStart: 58, end: 308 }, // A1, pit straight

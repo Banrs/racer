@@ -9,6 +9,7 @@ import path from 'node:path';
 import { startServer } from '../server/server.mjs';
 import { startBot } from './bots.mjs';
 import { openGame } from './gamepage.mjs';
+import { checkMaterials } from './checkmaterials.mjs';
 
 const outIdx = process.argv.indexOf('--out');
 if (outIdx >= 0 && outIdx + 1 >= process.argv.length) throw new Error('missing value for --out');
@@ -29,9 +30,19 @@ const shot = (name) => page.screenshot({ path: path.join(out, name + '.png'), ti
 const until = (what, fn, ms, arg) => page.waitForFunction(fn, arg, { timeout: ms, polling: 500 }).catch((e) => { throw new Error(`${what}: ${e.message.split('\n')[0]}`); });
 
 try {
+  await checkMaterials(page);
   await shot('1-title');
 
-  await page.evaluate(() => localStorage.setItem('alpenglow.name', 'Smoke'));
+  // A cold circuit can take longer than the server's loading deadline on SwiftShader.
+  // Prepare it before connecting, and drain the GPU before the room starts its clock.
+  await page.evaluate(async () => {
+    const a = window.__ag;
+    a.paused = true;
+    await a.switchCircuit(a.ui.settings.circuit);
+    await a.gpu.device.queue.onSubmittedWorkDone();
+    localStorage.setItem('alpenglow.name', 'Smoke');
+  });
+  log('circuit ready');
   await page.getByText('Multiplayer', { exact: true }).click();
   await page.getByText('Connect', { exact: true }).click();
   await until('the lobby', () => document.querySelector('.ag-lobby .pl.me'), MIN);
@@ -43,18 +54,42 @@ try {
   await page.getByText('Start race', { exact: true }).click();
   await until('the race to start', () => ['intro', 'race'].includes(window.__ag.flow) && window.__ag.ui.online, 10 * MIN);
   log('race built');
-  await until('the green and the handover', () => { const pl = window.__ag.game.race.player; return pl && !pl.remote; }, 5 * MIN);
+  // One software frame can exceed the two-second AI takeover timer. Coalesce the
+  // drawings during launch, keeping real keyboard, physics, HUD and network updates.
+  const slot = await page.evaluate(() => {
+    const a = window.__ag, r = a.renderer, draw = r.render;
+    let latest;
+    r.render = (...args) => { latest = args; };
+    window.presentLaunch = async () => {
+      a.paused = true;
+      r.render = draw;
+      if (!latest) throw new Error('no driving frame to present');
+      r.render(latest[0], latest[1], true);
+      await a.gpu.device.queue.onSubmittedWorkDone();
+    };
+    a.paused = false;
+    return a.game.race.playerIndex;
+  });
+  await until('the green and the handover', () => {
+    const pl = window.__ag.game?.race?.player;
+    return pl && !pl.remote && !pl.aiActive;
+  }, 5 * MIN);
   log('driving');
   await page.keyboard.press('Enter');                // past the intro card
   await page.keyboard.press('F8');                   // connection read-out
   await page.keyboard.down('ArrowUp');
-  await until('the car to move', () => window.__ag.game.race.player.speed > 15, 3 * MIN);
+  await until('the player to drive', () => {
+    const a = window.__ag, pl = a.game?.race?.player;
+    return pl && !pl.remote && !pl.aiActive && a.input.state.throttle > 0 && pl.speed > 15;
+  }, MIN);
   const st = await page.evaluate(() => ({ ...window.__ag.online.net.stats, speed: window.__ag.game.race.player.speed }));
   log('moving', JSON.stringify(st));
-  await shot('3-race');
+  // raw is cleared at each handover and populated only by an accepted client record.
+  const car = server.room.race?.cars[slot];
+  if (!car?.remote || !server.room.raw[slot] || car.speed < 5) throw new Error(`the server did not see the player drive (${car?.speed} m/s)`);
   if (!(await page.textContent('.hud-net'))?.includes('round trip')) throw new Error('no connection read-out');
-  const car = server.room.race.cars[await page.evaluate(() => window.__ag.game.race.playerIndex)];
-  if (!car.remote || car.speed < 5) throw new Error(`the server does not see the page's car driving (remote ${car.remote}, ${car.speed} m/s)`);
+  await page.evaluate(() => window.presentLaunch());
+  await shot('3-race');
   if (errors.length) throw new Error('page errors:\n' + errors.join('\n'));
   log('ok');
 } catch (e) {

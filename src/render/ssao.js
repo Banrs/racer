@@ -2,54 +2,30 @@
 // Indirect Occlusion"), at half resolution, with a 4-mip linear view-Z pyramid for cache-coherent far taps, blue-noise
 // slice rotation, bent normals, and a depth+normal-aware temporal denoiser.
 // Trace output (rgba16float): r = visibility 0..1, g = view depth (m), ba = octahedral bent normal (world).
+import { bindings, tex2d, out16, uniform } from './bindings.js';
 import { gpu, texture, fullscreenPipeline, uniformBuffer, bindGroup, computePassPipeline, dispatch2D, drawFullscreen } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_TEMPORAL, WGSL_BLUE_NOISE, blueNoiseView } from './common.js';
+import { WGSL_VIEW, WGSL_VIEW_RAY, WGSL_TEMPORAL, WGSL_BLUE_NOISE, lightTableView, WGSL_SHARED } from './common.js';
 
-const Z_MIPS = 4;
+import { depthLevels } from './fardepth.js';
 
-// Half-res linear view-Z mip 0 from full-res reversed-Z gDepth (6e4 for sky).
-const ZPYR_COPY_CS = /* wgsl */`
+// Linear view depth at the half-res sample centre, 60 km for sky.
+// The second nearest depth rejects isolated foreground specks.
+const AO_DEPTH = /* wgsl */`
 ${WGSL_VIEW}
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var gDepth: texture_depth_2d;
-@group(0) @binding(2) var dst: texture_storage_2d<r32float, write>;
-@compute @workgroup_size(8, 8) fn copy(@builtin(global_invocation_id) id: vec3u) {
-  let od = textureDimensions(dst);
-  if (id.x >= od.x || id.y >= od.y) { return; }
-  let full = vec2i(view.size.xy) - 1;
-  let d = textureLoad(gDepth, min(vec2i(id.xy) * 2, full), 0);
-  var z = 6.0e4;
-  if (d > 0.0) { z = view.camRight.w / d; }
-  textureStore(dst, vec2i(id.xy), vec4f(z, 0.0, 0.0, 0.0));
+fn depthAt(p: vec2u) -> f32 {
+  let d = textureLoad(gDepth, p * 2u, 0);
+  if (d > 0.0) { return view.camRight.w / d; }
+  return 6.0e4;
 }`;
-
-// Robust 2x2 downsample: 2nd-smallest of the 4 view depths (rejects isolated sky/background outliers without pure-min bias).
-const ZPYR_DOWN_CS = /* wgsl */`
-@group(0) @binding(0) var src: texture_2d<f32>;
-@group(0) @binding(1) var dst: texture_storage_2d<r32float, write>;
-@compute @workgroup_size(8, 8) fn down(@builtin(global_invocation_id) id: vec3u) {
-  let od = textureDimensions(dst);
-  if (id.x >= od.x || id.y >= od.y) { return; }
-  let sd = vec2i(textureDimensions(src)) - 1;
-  let p = vec2i(id.xy) * 2;
-  let a = textureLoad(src, min(p, sd), 0).r;
-  let b = textureLoad(src, min(p + vec2i(1, 0), sd), 0).r;
-  let c = textureLoad(src, min(p + vec2i(0, 1), sd), 0).r;
-  let d = textureLoad(src, min(p + vec2i(1, 1), sd), 0).r;
-  let lo0 = min(a, b); let hi0 = max(a, b);
-  let lo1 = min(c, d); let hi1 = max(c, d);
-  let z2 = min(max(lo0, lo1), min(hi0, hi1));
-  textureStore(dst, vec2i(id.xy), vec4f(z2, 0.0, 0.0, 0.0));
-}`;
+const SECOND = 'min(max(min(a,b),min(c,d)), min(max(a,b),max(c,d)))';
 
 const AO_FS = /* wgsl */`
-${WGSL_VIEW}
-${WGSL_COMMON}
+${WGSL_SHARED}
 @group(0) @binding(0) var<uniform> view: View;
-@group(0) @binding(1) var zPyr: texture_2d<f32>;
-@group(0) @binding(2) var gNormal: texture_2d<f32>;
-@group(0) @binding(3) var<uniform> aoU: vec4f;        // x = slices, y = steps, z = max z-mip, w = the denoiser's temporal blend
-@group(0) @binding(4) var blueNoiseTex: texture_2d<f32>;
+${bindings({ zPyr: tex2d, gNormal: tex2d, aoU: uniform('vec4f'), lightTable: tex2d }, 1)}
+// aoU.x = slices, y = steps, z = max z-mip, w = the denoiser's temporal blend
 ${WGSL_BLUE_NOISE}
 // One horizon tap. Returns -1 when the tap is outside the target, sky or beyond the occlusion reach: the max in the
 // caller starts at -1, so those taps leave it unchanged (the same as skipping).
@@ -87,7 +63,7 @@ fn aoTap(spf: vec2f, mip: i32, mScale: f32, invMScale: f32, mdim: vec2i,
                      2.0 * view.misc.x / full.x, 2.0 * view.misc.y / full.y);
   let pixf = vec2f(pix);
   let Pxy = vec2f((pixf.x + 0.5 - center.x) * center.z * z0, (center.y - (pixf.y + 0.5)) * center.w * z0);
-  let Nw = octDecode(textureLoad(gNormal, pix, 0).xy);
+  let Nw = surfaceNormal(textureLoad(gNormal, pix, 0));
   let N = vec3f(dot(Nw, view.camRight.xyz), dot(Nw, view.camUp.xyz), -dot(Nw, view.camFwd.xyz));
   let invPlen = inverseSqrt(max(Pxy.x * Pxy.x + Pxy.y * Pxy.y + z0 * z0, 1e-30));
   let V = vec3f(-Pxy.x * invPlen, -Pxy.y * invPlen, z0 * invPlen);
@@ -152,15 +128,13 @@ fn aoTap(spf: vec2f, mip: i32, mScale: f32, invMScale: f32, mdim: vec2i,
 // The 3x3 window is staged per 8x8 workgroup through a 10x10 shared tile (cur, decoded normal and bent normal), so
 // each neighbour is fetched/decoded once instead of nine times per pixel.
 const DENOISE_CS = /* wgsl */`
-${WGSL_VIEW}
-${WGSL_COMMON}
-@group(0) @binding(0) var<uniform> view: View;
-@group(0) @binding(1) var cur: texture_2d<f32>;
-@group(0) @binding(2) var hist: texture_2d<f32>;
-@group(0) @binding(3) var velTex: texture_2d<f32>;
-@group(0) @binding(4) var outTex: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(5) var<uniform> aoU: vec4f;         // w = temporal blend (1 = none)
-@group(0) @binding(6) var gNormal: texture_2d<f32>;
+${WGSL_SHARED}
+${bindings({
+  view: uniform('View'), cur: tex2d, hist: tex2d, velTex: tex2d, outTex: out16,
+  aoU: uniform('vec4f'),  // w = temporal blend (1 = none)
+  gNormal: tex2d,
+})}
+${WGSL_VIEW_RAY}
 ${WGSL_TEMPORAL}
 var<workgroup> aoR: array<f32, 100>;
 var<workgroup> aoZ: array<f32, 100>;
@@ -178,7 +152,7 @@ var<workgroup> aoB: array<vec3f, 100>;
     let c = textureLoad(cur, g, 0);
     aoR[k] = c.r; aoZ[k] = c.g;
     if (c.g < 5.5e4) {
-      aoN[k] = octDecode(textureLoad(gNormal, min(g * 2, full), 0).xy);
+      aoN[k] = surfaceNormal(textureLoad(gNormal, min(g * 2, full), 0));
       aoB[k] = octDecode(c.ba);
     } else {
       aoN[k] = vec3f(0.0); aoB[k] = vec3f(0.0);
@@ -250,9 +224,9 @@ class SSAO {
     this._aoData = new Float32Array(4);
   }
   async init() {
-    [this.pZCopy, this.pZDown, this.pipeline, this.pDenoise] = await Promise.all([
-      computePassPipeline('ssao-zcopy', ZPYR_COPY_CS, 'copy'),
-      computePassPipeline('ssao-zdown', ZPYR_DOWN_CS, 'down'),
+    [this.pZ, this.pZSmall, this.pipeline, this.pDenoise] = await Promise.all([
+      depthLevels('ssao-zpyr', AO_DEPTH, SECOND, 4, 2),
+      depthLevels('ssao-zpyr-small', AO_DEPTH, SECOND, 3, 2),
       fullscreenPipeline('ssao', AO_FS, [{ format: 'rgba16float' }]),
       computePassPipeline('ssao-denoise', DENOISE_CS, 'denoise'),
     ]);
@@ -262,7 +236,7 @@ class SSAO {
   resize(w, h, viewUbo, depthView, normalView, velView) {
     for (const t of [this.zPyr, this.raw, ...(this.buffers || [])]) if (t) t.destroy();
     const hw = Math.max(1, w >> 1), hh = Math.max(1, h >> 1), U = GPUTextureUsage;
-    const mips = Math.min(Z_MIPS, 1 + Math.floor(Math.log2(Math.max(hw, hh))));
+    const mips = Math.max(hw, hh) < 8 ? 3 : 4;
     this.zMips = mips;
     this.zPyr = texture('ssao-zpyr', 'r32float', hw, hh, { mips, usage: U.TEXTURE_BINDING | U.STORAGE_BINDING });
     this.raw = texture('ssao-raw', 'rgba16float', hw, hh);
@@ -270,29 +244,25 @@ class SSAO {
     // one directly, leaving it in place for reprojection on the next frame.
     this.buffers = [0, 1].map((i) => texture('ssao-' + i, 'rgba16float', hw, hh, { usage: U.TEXTURE_BINDING | U.STORAGE_BINDING }));
     this.views = this.buffers.map((t) => t.createView());
-    this.current = 1;
     this.hw = hw; this.hh = hh;
     this.rawView = this.raw.createView();
-    const zMip = (m) => this.zPyr.createView({ baseMipLevel: m, mipLevelCount: 1 });
-    this.gZCopy = bindGroup(this.pZCopy, 0, [viewUbo, depthView, zMip(0)]);
-    this.gZDown = [];
-    for (let m = 1; m < mips; m++) this.gZDown.push(bindGroup(this.pZDown, 0, [zMip(m - 1), zMip(m)]));
-    this.group = bindGroup(this.pipeline, 0, [viewUbo, this.zPyr.createView(), normalView, this.ubo, blueNoiseView()]);
+    this.zPipe = mips === 4 ? this.pZ : this.pZSmall;
+    this.gZ = bindGroup(this.zPipe, 0, [viewUbo, depthView,
+      ...Array.from({ length: mips }, (_, m) => this.zPyr.createView({ baseMipLevel: m, mipLevelCount: 1 }))]);
+    this.group = bindGroup(this.pipeline, 0, [viewUbo, this.zPyr.createView(), normalView, this.ubo, lightTableView()]);
     this.gDenoise = this.views.map((dst, i) => bindGroup(this.pDenoise, 0,
       [viewUbo, this.rawView, this.views[1 - i], velView, dst, this.ubo, normalView]));
   }
-  run(enc, reset) {
+  run(enc, reset, current) {
     const a = this._aoData;
     a[0] = this.slices; a[1] = this.steps; a[2] = this.zMips - 1; a[3] = reset ? 1 : 0.12;
     gpu.device.queue.writeBuffer(this.ubo, 0, a);
     let c = enc.beginComputePass({ label: 'ssao-zpyr' });
-    dispatch2D(c, this.pZCopy, this.gZCopy, this.hw, this.hh);
-    for (let m = 1; m < this.zMips; m++) dispatch2D(c, this.pZDown, this.gZDown[m - 1], Math.max(1, this.hw >> m), Math.max(1, this.hh >> m));
+    dispatch2D(c, this.zPipe, this.gZ, this.hw, this.hh, 16, 16);
     c.end();
     drawFullscreen(enc, this.pipeline, [this.rawView], [this.group], 'ssao', [1, 6e4, 0, 0]);
     c = enc.beginComputePass({ label: 'ssao-denoise' });
-    this.current = 1 - this.current;
-    dispatch2D(c, this.pDenoise, this.gDenoise[this.current], this.hw, this.hh);
+    dispatch2D(c, this.pDenoise, this.gDenoise[current], this.hw, this.hh);
     c.end();
   }
 }

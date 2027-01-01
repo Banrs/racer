@@ -6,7 +6,7 @@
 // orthophotos (tools/reconstruction/landcover.py); at the first circuit from its own plan (venue.paving).
 import { clamp } from '../../core/math.js';
 import { gsWorld } from '../trackside/grandstands.js';
-import { planLodge, venueStands, frameAt, shift } from '../trackside/placing.js';
+import { planLodge, pitPlan, venueStands, frameAt } from '../trackside/placing.js';
 import { pt } from '../geom.js';
 
 const PROMENADE = 13;                     // paved behind a stand (m)
@@ -14,8 +14,8 @@ const REACH = 50;                         // how far beyond a pad's edge the lan
 const ASPHALT = 0, SLABS = 1;             // paving
 
 // A pad: quads of four [x, y, z] corners around, paved with `kind` (null: grass).
-function pads(track) {
-  const out = [], V = track.def.venue;
+function pads(track, pits) {
+  const out = [];
   for (const { B } of venueStands(track)) {
     const quads = [], back = B.K.depth + (B.K.roof ? PROMENADE : 3), at = (k, l) => { const p = gsWorld(B, k, l), i = clamp(Math.round(k), 0, B.nb); return [p[0], B.st[i].g - 0.04, p[2]]; };
     // (a bay's length past either end: the stairs come down there)
@@ -29,9 +29,8 @@ function pads(track) {
   }
   const lodge = planLodge(track);
   if (lodge) out.push({ quads: lodge.quads, kind: SLABS });
-  const garage = track.surveyRoad?.garage;
-  if (V.pits) {
-    const F = garage ? shift(garage, 0, -27) : frameAt(track, 0, true), a0 = garage ? 0 : V.pits.a0, a1 = garage ? garage.length : V.pits.a1, deep = V.pits.paddock || 78;
+  if (pits) {
+    const { F, a0, a1, deep } = pits;
     const quads = [];
     for (let a = a0 - 14; a < a1 + 34; a += 12) quads.push([pt(F, a, 44, 0), pt(F, a + 12, 44, 0), pt(F, a + 12, deep, 0), pt(F, a, deep, 0)].map((p) => [p[0], p[1] - 0.04, p[2]]));
     out.push({ quads, kind: ASPHALT });
@@ -73,21 +72,31 @@ function texels(Q, T, res, reach, fn) {
   for (let j = z0; j <= z1; j++) for (let i = x0; i <= x1; i++) fn(j * res + i, T.nearOrigin[0] + (i + 0.5) * step, T.nearOrigin[1] + (j + 0.5) * step);
 }
 
-// The photographs' paving, 0 .. 1, at a world point: { at(x, z) }. Two cells to a byte, each row's difference from the one
-// before it, in fifteenths.
-function photographed(h) {
-  if (!h?.pavedBytes) return null;
-  const { nx, ny, x0, y0, spacing } = h.paved, row = (nx + 1) >> 1, a = new Uint8Array(nx * ny), [ox, oy] = h.offset;
-  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
-    const b = h.pavedBytes[j * row + (i >> 1)], q = j * nx + i;
-    a[q] = ((i & 1 ? b >> 4 : b & 15) + (j ? a[q - nx] : 0)) & 15;
+// Decode two rows at a time in survey order (opposite world Z). Each nibble
+// is the difference from the row above, in fifteenths of paved coverage.
+function* photographed(h, T, res, paving) {
+  const { nx, ny, x0, y0, spacing } = h.paved, stride = (nx + 1) >> 1, [ox, oy] = h.offset;
+  const step = T.nearSize / res, rows = [new Uint8Array(nx), new Uint8Array(nx)];
+  const cols = Float64Array.from({ length: res }, (_, i) => (T.nearOrigin[0] + (i + 0.5) * step + ox - x0) / spacing - 0.5);
+  let row = 0;
+  for (let j = res - 1; j >= 0; j--, yield) {
+    const z = T.nearOrigin[1] + (j + 0.5) * step, v = (oy - z - y0) / spacing - 0.5, y = Math.floor(v);
+    if (y < 0 || y >= ny - 1) continue;
+    for (; row <= y + 1; row++) {
+      const dst = rows[row & 1], prev = rows[1 - (row & 1)];
+      for (let i = 0; i < nx; i++) {
+        const b = h.pavedBytes[row * stride + (i >> 1)];
+        dst[i] = (prev[i] + (i & 1 ? b >> 4 : b)) & 15;
+      }
+    }
+    const a = rows[y & 1], b = rows[1 - (y & 1)], g = v - y;
+    for (let i = 0; i < res; i++) {
+      const x = Math.floor(cols[i]), f = cols[i] - x;
+      if (x < 0 || x >= nx - 1) continue;
+      const cover = (a[x] * (1 - f) + a[x + 1] * f) * (1 - g) + (b[x] * (1 - f) + b[x + 1] * f) * g;
+      paving[(j * res + i) * 2] = Math.round(cover / 15 * 255);
+    }
   }
-  return (x, z) => {
-    const u = (x + ox - x0) / spacing - 0.5, v = (oy - z - y0) / spacing - 0.5, i = Math.floor(u), j = Math.floor(v);
-    if (i < 0 || j < 0 || i >= nx - 1 || j >= ny - 1) return 0;
-    const f = u - i, g = v - j, q = j * nx + i;
-    return ((a[q] * (1 - f) + a[q + 1] * f) * (1 - g) + (a[q + nx] * (1 - f) + a[q + nx + 1] * f) * g) / 15;
-  };
 }
 
 // { pads: Float32Array of [height, metres outside the pad] over the near map's texels, paving: Uint8Array of [share paved,
@@ -95,14 +104,13 @@ function photographed(h) {
 // (a job: core/pieces.js)
 function* layGrounds(track, T) {
   const res = T.nearRes, pavingRes = Math.min(4096, Math.max(res, Math.round(T.nearSize / 2.5)));
-  const level = new Float32Array(res * res * 2), weight = new Float64Array(res * res), paving = new Uint8Array(pavingRes * pavingRes * 2), o = {};
+  const level = new Float32Array(res * res * 2), paving = new Uint8Array(pavingRes * pavingRes * 2), o = {};
+  // Only the promenade and pits need weights. Allocate strips on first contact.
+  const weights = new Array(Math.ceil(res * res / 64));
   for (let i = 1; i < level.length; i += 2) level[i] = 1e3;
-  const step = T.nearSize / pavingRes, photo = photographed(track.def.env.heightfield);
+  const step = T.nearSize / pavingRes, photo = track.def.env.heightfield;
   yield;
-  if (photo) for (let j = 0; j < pavingRes; j++, yield) for (let i = 0; i < pavingRes; i++) {
-    const v = photo(T.nearOrigin[0] + (i + 0.5) * step, T.nearOrigin[1] + (j + 0.5) * step);
-    if (v > 0) paving[(j * pavingRes + i) * 2] = Math.round(v * 255);
-  }
+  if (photo?.pavedBytes) yield* photographed(photo, T, pavingRes, paving);
   // (one half lies on the edge itself, whatever the texel)
   const lay = (Q, kind) => texels(Q, T, pavingRes, 2 * step, (q, x, z) => {
     quadAt(Q, x, z, o);
@@ -110,15 +118,25 @@ function* layGrounds(track, T) {
     paving[q * 2] = Math.max(paving[q * 2], v);
     if (v > 100) paving[q * 2 + 1] = kind * 255;
   });
-  for (const pad of pads(track)) for (const p of pad.quads) {
+  // Modelled hard surfaces hide the terrain, but grass roots sample this map.
+  // Keep their footprint paved without grading the surveyed road again.
+  const pits = pitPlan(track);
+  if (pits) {
+    const { F, a0, a1, lane: [start, end] } = pits;
+    const pave = (a, b, l, r) => lay(plane([pt(F, a, l, 0), pt(F, b, l, 0), pt(F, b, r, 0), pt(F, a, r, 0)]), ASPHALT);
+    if (!track.surveyRoad) pave(start, end, 9.8, 82);
+    else pave(a0 - 1, a1 + 1, 25.5, 46);
+  }
+  for (const pad of pads(track, pits)) for (const p of pad.quads) {
     const Q = plane(p);
     // Where pads meet, or stand near one another, each counts by its nearness.
     texels(Q, T, res, REACH, (q, x, z) => {
       quadAt(Q, x, z, o);
-      const d = Math.max(0, o.d), near = 0.4 + d, w = 1 / (near * near * near * near), had = weight[q];
+      const strip = weights[q >> 6] ??= new Float64Array(64);
+      const d = Math.max(0, o.d), near = 0.4 + d, w = 1 / (near * near * near * near), had = strip[q & 63];
       level[q * 2] = (level[q * 2] * had + o.y * w) / (had + w);
       level[q * 2 + 1] = Math.min(level[q * 2 + 1], d);
-      weight[q] = had + w;
+      strip[q & 63] = had + w;
     });
     lay(Q, pad.kind);
     yield;

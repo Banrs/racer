@@ -97,7 +97,9 @@ function walk(indices, vertices, zones, { images = () => [], number, runs = [ind
     piece.end = order.length;
     pieces.push(piece);
   }
-  return { ops: Uint8Array.from(ops), known: varints(known), turns: varints([...turns, 0]), order, from, id };
+  // A new island resets the frontier. Three gates for the seed and at most two per added face.
+  const room = pieces.reduce((max, piece) => Math.max(max, 2 * piece.corners.length + 1), 0);
+  return { room, ops: Uint8Array.from(ops), known: varints(known), turns: varints([...turns, 0]), order, from, id };
 }
 
 const planesOf = (values) => {
@@ -115,13 +117,34 @@ const octahedral = (x, y, z, steps) => {
 // The walk of a mesh whose vertices have the given channels, lists of integers: what readWalk needs of its description, its
 // streams, its vertices in the order of the walk, and the number each has now (-1: no triangle uses it).
 function writeWalk(indices, zones, channels, options) {
-  const { ops, known, turns, order, from, id } = walk(indices, zones.length, zones, options);
-  const planes = channels.map((channel) => planesOf(order.map((v, i) => {
-    const [u, w, x] = from[i].map((g) => channel[g ?? order[Math.max(0, i - 1)]]);
-    return zig(channel[v] - (i || from[i][0] !== undefined ? u + w - x : 0));
-  })));
-  const head = { vertices: order.length, triangles: indices.length / 3, walk: [ops, known, turns].map((s) => s.length), planes: planes.map((p) => p.count) };
-  return { head, streams: [ops, known, turns, ...planes.map((p) => p.bytes)], order, id };
+  const { room, ops, known, turns, order, from, id } = walk(indices, zones.length, zones, options);
+  // A UV or normal seam can introduce many copies of the same grid point. Share just XYZ.
+  // Successive copies often repeat a row of an earlier patch, so code changes in the distance.
+  const n = order.length, seen = new Map(), copy = new Uint32Array(n), [x, y, z] = channels;
+  let distance = 0;
+  for (let i = 0; i < n; i++) {
+    const v = order[i], key = `${x[v]},${y[v]},${z[v]}`, old = seen.get(key);
+    if (old !== undefined) {
+      copy[i] = 1 + zig(i - old - distance);
+      distance = i - old;
+    }
+    seen.set(key, i);
+  }
+  const streams = [ops, known, turns, varints(copy)];
+  const head = { room, vertices: n, triangles: indices.length / 3, walk: streams.map(s => s.length), planes: [] };
+  const residual = new Uint32Array(n);
+  channels.forEach((channel, k) => {
+    let m = 0;
+    for (let i = 0; i < n; i++) {
+      if (k < 3 && copy[i]) continue;
+      const [a, b, c] = from[i], last = order[i - 1];
+      const prediction = i || a !== undefined ? channel[a ?? last] + channel[b ?? last] - channel[c ?? last] : 0;
+      residual[m++] = zig(channel[order[i]] - prediction);
+    }
+    const { count, bytes } = planesOf(residual.subarray(0, m));
+    head.planes.push(count); streams.push(bytes);
+  });
+  return { head, streams, order, id };
 }
 
 // One mesh on its grid: { base, step } of the positions, `octants` steps of the normals, `fold` for a car drawn symmetrical about x = 0.
@@ -151,16 +174,8 @@ function writeMesh(mesh, { base, step, octants, fold = false }) {
 
 // A coarser level: indices over the mesh's own vertices, whose numbers now are `id`.
 function writeLevel(indices, zones, id, runs) {
-  const { ops, known, turns, order } = walk(indices, zones.length, zones, { number: id, runs }), streams = [ops, known, turns, varints(order.map((v, i) => zig(id[v] - (i ? id[order[i - 1]] : -1) - 1)))];
-  return { head: { triangles: indices.length / 3, walk: streams.map((s) => s.length) }, streams };
+  const { room, ops, known, turns, order } = walk(indices, zones.length, zones, { number: id, runs }), streams = [ops, known, turns, varints(order.map((v, i) => zig(id[v] - (i ? id[order[i - 1]] : -1) - 1)))];
+  return { head: { room, triangles: indices.length / 3, walk: streams.map((s) => s.length) }, streams };
 }
 
-// A level made by sliding vertices onto others: to[v] is where vertex v went.
-function writeSlid(indices, id, to) {
-  const at = new Int32Array(id.reduce((a, b) => Math.max(a, b)) + 1);
-  id.forEach((i, v) => { if (i >= 0) at[i] = zig(id[to[v]] - i); });
-  const slides = varints(at);
-  return { head: { triangles: indices.length / 3, slides: slides.length }, streams: [slides] };
-}
-
-export { octahedral, writeWalk, writeMesh, writeLevel, writeSlid };
+export { octahedral, writeWalk, writeMesh, writeLevel };

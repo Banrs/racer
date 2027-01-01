@@ -2,6 +2,40 @@
 // model's shader. The frame of `n` and `h` is the mesh's own (the car's, or the turning wheel's).
 import { MODEL } from './common.js';
 
+// Bound the panel output in cd/m². The camera meters the road. Its smoothed
+// adaptation (8 × pre-exposure) also drives night dimming and light spill.
+const WGSL_INSTRUMENTS = /* wgsl */`
+fn screenNits() -> f32 { return min(1800.0, 0.56 / (8.0 * view.preExp.x)); }
+fn shiftNits() -> f32 { return min(18000.0, 3.0 / (8.0 * view.preExp.x)); }
+const LED_GREEN = vec3f(0.12, 1.0, 0.3);
+const LED_RED = vec3f(1.0, 0.08, 0.05);
+const LED_YELLOW = vec3f(1.0, 0.67, 0.012);
+const LED_BLUE = vec3f(0.02, 0.13, 1.0);
+fn shiftBar(fill: f32, time: f32) -> f32 {
+  return select(fill, 1.0 - step(0.5, fract(time * 7.0)), fill < 0.0);
+}`;
+
+// Expanded metal on the 296 GT3. Estimate the diamond pitch by scaling
+// the rear three-quarter detail on Ferrari's 296 GT3 page to the 86 mm
+// exhaust. Assume 0.64 mm painted strands. Integrate each family of strips
+// over the pixel in mesh space and use open area below the Nyquist limit.
+const WGSL_GRILLE = /* wgsl */`
+fn grilleLines(p: vec3f, deck: bool) -> vec2f {
+  let u = p.x / 0.0086;
+  let v = select(p.y, p.z, deck) / 0.0049;
+  return vec2f(u + v, u - v);
+}
+fn grille(p: vec3f, dx: vec3f, dy: vec3f, cosine: f32) -> f32 {
+  let deck = p.y > 0.8;
+  let span = max(vec2f(1e-4), abs(grilleLines(dx, deck)) + abs(grilleLines(dy, deck)));
+  // A shallow edge shows on the far side of each opening at grazing angles.
+  let duty = min(0.55, 0.00064 * length(1.0 / vec2f(0.0086, 0.0049)) + 0.06 * (1.0 / max(0.1, cosine) - 1.0));
+  let d = abs(fract(grilleLines(p, deck) + 0.5) - 0.5);
+  let width = clamp(0.5 * (span + duty) - d, vec2f(0.0), min(vec2f(duty), span));
+  let a = mix(width / span, vec2f(duty), smoothstep(vec2f(0.38), vec2f(0.82), span));
+  return a.x + a.y - a.x * a.y;
+}`;
+
 const WGSL_CAR_SURFACE = /* wgsl */`
 // Laminate under a thin clear skin. Its filaments are rolled sheets of graphite, which mirrors: the 7 to 12 % of daylight that a face
 // of carbon in epoxy sends back (solar absorptance 0.88 to 0.93, Kang et al., ICES-2023-123) comes nearly all as from a grey metal.
@@ -51,4 +85,4 @@ fn pictured(s0: Surface, c: vec3f, metal: bool) -> Surface {
 }
 `;
 
-export { WGSL_CAR_SURFACE };
+export { WGSL_CAR_SURFACE, WGSL_INSTRUMENTS, WGSL_GRILLE };

@@ -4,6 +4,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CIRCUITS } from '../src/world/circuits/index.js';
 import { SurveyRoad } from '../src/world/track/surveyedroad.js';
+import { Grass } from '../src/world/vegetation/grass.js';
+import { configureTerrain } from '../src/world/terrain/terraingen.js';
 import { SURF } from '../src/world/track/track.js';
 import { MAX_TEXTURE_2D } from '../src/gpu/device.js';
 import { roadTextureSizes } from '../src/world/track/roadmesh.js';
@@ -12,6 +14,32 @@ import { course } from './helpers.mjs';
 
 const roads = {};
 for (const id of ['spa', 'sarthe', 'nordschleife', 'nurburgring24h']) roads[id] = (await course(id)).surveyRoad;
+
+test('the meadow behind the barrier respects the old Spa pit lane and run-off', async () => {
+  const track = await course('spa');
+  configureTerrain(track.def.env);
+  // Leave all candidate sites clear on the coarse terrain. Only the
+  // survey can reject the paving where the lane crosses the meadow band.
+  const grass = new Grass(track, {
+    info: () => ({ beyond: 12, hard: 0 }), paved: () => 0, forest: () => 0,
+    height: () => -100, normal(x, z, n) { n[1] = 1; }
+  });
+  let roots = 0, clear = 0;
+  for (const s of [610, 782, 798, 814, 850, 1200, 3820, 5858]) {
+    const c = Math.floor(s / (grass.per * track.ds)) * 2;
+    for (const side of [c, c + 1]) {
+      grass._generate(side);
+      if (!grass.count[side]) { clear++; continue; }
+      const v = new Float32Array(grass.roots[side].buffer);
+      for (let k = 0; k < 4 * grass.count[side]; k += 4) {
+        const g = track.surveyedGround(v[k], v[k + 2]);
+        if (g.material >= 0 && g.gravelFraction < 0) assert.equal(g.material, SURF.GRASS);
+        roots++;
+      }
+    }
+  }
+  assert.ok(roots > 1000 && clear > 0);
+});
 
 // Compare both sides of every 16 m boundary, including corner samples
 // and the one-texel halo. The two bilinear footprints must use the

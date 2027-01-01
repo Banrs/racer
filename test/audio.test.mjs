@@ -1,3 +1,4 @@
+import { SightLines } from '../src/world/trackside/sightlines.js';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -146,6 +147,108 @@ test('what echoes round a circuit is where its plan puts it', async () => {
   assert.ok(at(bridge).over > 0.9 && at(bridge + 40).over === 0);
   assert.ok(at(0).faceGR > 0.5 && at(0).faceR < 40 && at(0).crowd > 0.9, 'the pit building and the stands at the line');
   assert.ok(Math.abs(around.at(0, 3).faceR - at(0).faceR - 3) < 1e-6, 'three metres to the left, three further from the right');
+});
+
+test('rival distance solves the moving-source emission time and includes listener velocity', () => {
+  const st = createAudioState(), L = paramLayout(), o = L.RIVALS;
+  const r = { pos: [34, 0, 0], vel: [-100, 0, 0], fwd: [-1, 0, 0], index: 0, s: 34, rpm: 9600, throttle: 1, p: { cylinders: 10 }, speed: 100 };
+  const listener = { pos: [0, 0, 0], vel: [20, 0, 0], right: [1, 0, 0], fwd: [0, 0, -1], interior: 0, nose: 0 };
+  const env = { wallL: 30, wallR: 30, reflL: 0, reflR: 0, rain: 0, wet: 0, wind: 0, forest: 0, evening: 0, crowd: 0, s: 0, trackLen: 1000 };
+  const sample = () => packParams(st, { listener, cars: [r], env }, 1 / 60);
+  const p = sample();
+  assert.ok(Math.abs(p[o + L.R_DIST] - 34 * 340 / 240) < 1e-5);
+  assert.ok(Math.abs(p[o + L.R_DDOT] + 170) < 1e-5);
+  // With a 5 m lateral offset the radial velocity changes sign
+  // during a single slow frame. Check the parameters against a new
+  // position solve at each point, including the closest approach.
+  r.pos[2] = 5; r.vel[0] = 110;
+  for (const x of [-19, -3.5, -1, 0, 5, 21]) {
+    r.pos[0] = r.s = x; sample();
+    const radius = p[o + L.R_RADIUS], drift = p[o + L.R_DRIFT];
+    for (const t of [0, 1 / 120, 1 / 60, 1 / 30, 0.077]) {
+      const along = radius + (p[o + L.R_DDOT] / 340 + drift) * t;
+      const lag = p[o + L.R_DIST] / 340 + Math.sqrt(along * along + p[o + L.R_CROSS] * t * t) - radius - drift * t;
+      assert.ok(Math.abs(Math.hypot(x + 90 * t - 110 * lag, 5) - 340 * lag) < 1e-5);
+    }
+  }
+  r.pos[2] = 0;
+  r.pos[0] = r.s = 300; r.vel[0] = 100;
+  sample();
+  assert.ok(Math.abs(p[o + L.R_DIST] - 300 * 340 / 440) < 1e-4);
+  assert.ok(p[o] > 0, 'sound emitted within range arrives after the car leaves it');
+  r.vel[0] = -100; sample();
+  assert.equal(p[o], 0);
+});
+
+test('a crest on the emission path screens a rival, principally at high frequencies', () => {
+  const st = createAudioState(), L = paramLayout(), o = L.RIVALS;
+  const r = { pos: [100,1,0], vel: [85,0,0], fwd: [1,0,0], index: 0, rpm: 8200, throttle: 1, p: { cylinders: 6 }, speed: 85 };
+  const listener = { pos: [0,1,0], vel: [0,0,0], right: [0,0,1], fwd: [1,0,0], interior: 0, nose: 0 };
+  const check = (at, height, sightLines) => {
+    const env = { sightLines, ground: x => Math.max(0, height - Math.abs(x - at)), wallL: 50, wallR: 50, crowd: 0, forest: 0, wet: 0, rain: 0 };
+    const p = packParams(st, { listener, cars: [r], env }, 1/60);
+    return [p[o + L.R_GAIN], p[o + L.R_LOWPASS]];
+  };
+  const clear = check(40, 0), grazing = check(40, 1), blocked = check(40, 2);
+  assert.deepEqual(check(90, 4), clear, 'the car was 80 m away when it emitted this wave');
+  assert.ok(Math.abs(grazing[0] / clear[0] - 1 / Math.sqrt(3)) < 1e-6);
+  const screens = new SightLines();
+  const add = (x, z, solid) => screens.add({ x, y: 0, z }, { x, y: 0, z: z+5 }, 4, solid);
+  add(80.1, -1, 2);
+  add(15, .1, 2);
+  add(30, -4, .7);
+  assert.deepEqual(check(0, 0, screens), clear, 'beyond source, through an opening and above concrete');
+  add(39.7, -1, 2);
+  const shield = check(0, 0, screens);
+  const excess = Math.hypot(39.7, 1)+Math.hypot(40.3, 1)-80;
+  assert.ok(Math.abs(shield[0]/clear[0] - 1/Math.sqrt(3+20*2*500*excess/340)) < 1e-5);
+  assert.ok(shield[1] < clear[1]);
+  const N = 2 * 500 / 340 * (2 * Math.hypot(40, 1) - 80);
+  assert.ok(Math.abs(blocked[0] / clear[0] - 1 / Math.sqrt(3 + 20*N)) < 1e-4);
+  // The pole combines the existing air loss and the extra loss at
+  // 4 kHz (eight times the 500 Hz Fresnel number).
+  const pole = 1 + (4000 / blocked[1])**2 - (4000 / clear[1])**2;
+  assert.ok(Math.abs(pole - (3 + 20 * 8 * N) / (3 + 20 * N)) < 0.001);
+});
+
+test('the closest pack keeps its voices through changes of order and releases the field', () => {
+  const st = createAudioState(), L = paramLayout();
+  const listener = { pos: [0,0,0], vel: [0,0,0], fwd: [1,0,0], right: [0,0,1], interior: 1, nose: 0 };
+  const env = { s: 0, trackLen: 1000, wallL: 40, wallR: 40, crowd: 0, forest: 0, rain: 0, wet: 0, wind: 0, evening: 0, reflL: 0, reflR: 0 };
+  const field = Array.from({ length: 20 }, (_, index) => ({ pos: [index + 2,0,0], vel: [0,0,0], fwd: [1,0,0],
+    index, s: index + 2, rpm: 6000, throttle: 1, speed: 0, p: { cylinders: 6 } }));
+  const pool = new Set(st.near);
+  const update = cars => {
+    const p = packParams(st, { listener, cars, env }, 1 / 30);
+    assert.ok(p.every(Number.isFinite));
+    assert.equal(new Set(st.near).size, L.RIVAL_COUNT);
+    assert.ok(st.near.every(v => pool.has(v) && !v.r));
+    return st.slots.map(v => v.id);
+  };
+  const active = update(field);
+  assert.deepEqual(active, Array.from({ length: L.RIVAL_COUNT }, (_, i) => i));
+  assert.deepEqual(update(field.reverse()), active);
+  for (let i = 0; i < 24; i++) update([]);
+  assert.ok(update([]).every(id => id === -1));
+  for (const car of field) car.pos[0] = car.s = 30 - car.index;
+  assert.deepEqual(update(field), active.map(i => 19 - i));
+});
+
+test('a rival alongside arrives first at the near ear in the cockpit, simultaneously outside', () => {
+  const L = paramLayout(), o = L.RIVALS;
+  for (const [rate, interior, pan] of [[44100, 1, -0.9], [48000, 1, 0.9], [48000, 0, 0.9]]) {
+    const p = defaultParams(), kernel = createKernel(rate);
+    p[L.INTERIOR] = interior; p[L.VOL_AMBIENCE] = p[L.VOL_EFFECTS] = 0;
+    p[o + L.R_ID] = 1; p[o + L.R_CYLINDERS] = 10; p[o + L.R_RPM] = 10500;
+    p[o + L.R_PAN] = pan; p[o + L.R_DIST] = 34; p[o + L.R_GAIN] = p[o + L.R_THROTTLE] = 1;
+    kernel.setParams(p);
+    const left = new Float32Array(Math.ceil(rate * 0.15)), right = left.slice();
+    kernel.process(left, right, left.length);
+    const first = (a) => a.findIndex(x => Math.abs(x) > 1e-6);
+    assert.ok(Math.min(first(left), first(right)) >= rate / 10);
+    const offset = (first(left) - first(right)) / rate;
+    assert.ok(Math.abs(offset - interior * Math.sign(pan) * 0.00066) < 2 / rate);
+  }
 });
 
 test('the parameters end where the last rival does', () => {

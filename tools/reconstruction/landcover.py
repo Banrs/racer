@@ -10,7 +10,7 @@ Frame: the regional true-north map of the heightfield (stations.py), x east and 
 import argparse
 import json
 from pathlib import Path
-import zlib
+from deflate import encode
 import numpy as np
 import cv2
 from scipy import ndimage as ndi
@@ -148,7 +148,7 @@ if __name__ == '__main__':
         even = np.pad(mask, ((0, 0), (0, nx % 2)))
         d = (even.astype(int)-np.vstack((np.zeros((1, even.shape[1]), int), even[:-1]))) & 15
         raw = (d[:, ::2] | d[:, 1::2] << 4).astype(np.uint8).tobytes()
-        data = zlib.compress(raw, 9, wbits=-15)
+        data = encode(raw)
         (ASSETS / f'{region}_paved.bin').write_bytes(data)
         print(region, json.dumps(dict(x0=float(lo[0]), y0=float(lo[1]), spacing=CELL, nx=int(nx), ny=int(ny))), len(data), 'bytes', flush=True)
         if args.preview:

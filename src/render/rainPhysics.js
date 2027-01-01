@@ -1,28 +1,3 @@
-import { smoothstep } from '../core/math.js';
-
-// Keep optical pooling above the aggregate and the tyre's volume through
-// the texture on the same drainage law. The tyre uses the mean texture
-// of the pavement instead of sampling its sub-centimetre stone masks.
-const REFERENCE_FILM = 0.0005; // m, calibration point for the entrained fractions
-const WGSL_DRAINAGE = /* wgsl */`
-// Drainage of the racing surface: the metric Gallaway equation (TII DN-GEO-03031, 11.3.2), for run metres of road that
-// drain through a place and its fall (world/track/drainage.js). The water's depth above the tops of the stones, in mm.
-fn filmDepth(run: f32, fall: f32, textureMM: f32) -> f32 {
-  return 0.103 * pow(textureMM, 0.11) * pow(max(run, 0.25), 0.43) * pow(max(view.venue.y, 0.0), 0.59) / pow(max(100.0 * fall, 0.5), 0.42) - textureMM;
-}
-`;
-
-// The water (m) a tyre meets where `run` metres of road drain with the slope `fall`: the depth from the base of the
-// texture, as the tread squeezes the water out of the stones too. Keeps the slow stored water fraction through the
-// onset and the end of a shower.
-function sweptFilm({ run, fall }, rate, stored) {
-  if (stored <= 0) return 0;
-  const residual = REFERENCE_FILM * stored * stored;
-  if (!(rate > 0.05)) return residual;
-  const depth = 0.000103 * 0.71 ** 0.11 * Math.max(run, 0.25) ** 0.43 * rate ** 0.59 / Math.max(100 * fall, 0.5) ** 0.42;
-  return residual + (depth * stored * stored - residual) * smoothstep(0.05, 2, rate);
-}
-
 // The eye's pupil (m) at the light it has adapted to (cd/m^2; Moon & Spencer 1944): about 3 mm on an overcast day,
 // 4 under floodlights, 7 on a dark night. The adapted luminance is the scene's middle grey at the exposure in use
 // (renderer.js: an exposure E puts a white surface under illuminance 0.55 / E lux)
@@ -32,16 +7,104 @@ const pupilOf = (r) => {
   return (4.9 - 3 * Math.tanh(0.4 * Math.log10(Math.max(L, 1e-4)))) * 1e-3;
 };
 
-// Terminal velocity of a drop d mm across (m/s; Gunn & Kinzer 1949, as WGSL_DROP gunnKinzer)
-const GK = [[0.1, 0.27], [0.2, 0.72], [0.3, 1.17], [0.4, 1.62], [0.5, 2.06], [0.6, 2.47], [0.7, 2.87], [0.8, 3.27], [0.9, 3.67], [1.0, 4.03],
-  [1.2, 4.64], [1.4, 5.17], [1.6, 5.65], [1.8, 6.09], [2.0, 6.49], [2.4, 7.18], [2.8, 7.71], [3.2, 8.14], [3.6, 8.46], [4.0, 8.83], [4.4, 8.98],
-  [4.8, 9.07], [5.2, 9.12], [5.6, 9.16], [5.8, 9.17], [8.0, 9.17]];
+// Gunn & Kinzer, 1949. Diameter knots in 0.1 mm steps to 1 mm,
+// 0.2 to 2, 0.4 to 5.6 and a final step of 0.2. Speeds in m/s.
+const FALL = [0, 0.27, 0.72, 1.17, 1.62, 2.06, 2.47, 2.87, 3.27, 3.67, 4.03,
+  4.64, 5.17, 5.65, 6.09, 6.49, 7.18, 7.71, 8.14, 8.46, 8.83, 8.98, 9.07, 9.12, 9.16, 9.17];
 function vTerminal(d) {
-  let i = 0;
-  while (i < GK.length - 2 && GK[i + 1][0] < d) i++;
-  const a = GK[i], b = GK[i + 1];
-  return a[1] + (b[1] - a[1]) * Math.min(1, Math.max(0, (d - a[0]) / (b[0] - a[0])));
+  if (d < 0.1) return 27 * Math.max(0, d) ** 2;
+  const x = Math.min(d * 10, d * 5 + 5, d * 2.5 + 10) + 2.5 * Math.max(0, d - 5.6);
+  if (x >= 25) return FALL[25];
+  const i = Math.floor(x);
+  return FALL[i] + (FALL[i + 1] - FALL[i]) * (x - i);
 }
+
+// Relative motion in air. Schiller–Naumann below Re 1000, constant
+// drag coefficient above. Shared by airborne particles and glass capture.
+const WGSL_DRAG = /* wgsl */`
+const RHO_A = 1.2;
+const MU_A = 1.8e-5;
+const RHO_W = 1000.0;
+const SIG_W = 0.072;
+const MU_W = 1.0e-3;
+fn dragRatio(re: f32) -> f32 {
+  if (re >= 1000.0) { return (0.44 / 24.0) * re; }
+  return 1.0 + 0.15 * pow(re, 0.687);
+}
+fn stokesRate(d: f32, rho: f32) -> f32 { return (18.0 * MU_A) / (rho * d * d); }
+`;
+const WGSL_RANDOM = /* wgsl */`
+fn rh(n: u32) -> u32 { var x = n * 747796405u + 2891336453u; x = ((x >> ((x >> 28u) + 4u)) ^ x) * 277803737u; return (x >> 22u) ^ x; }
+fn rf(n: u32) -> f32 { return f32(rh(n)) / 4294967296.0; }
+`;
+const WGSL_DROP = /* wgsl */`
+${WGSL_DRAG}
+const GRAV = vec3f(0.0, -9.81, 0.0);
+const FALL = array<f32, ${FALL.length}>(${FALL.join(', ')});
+fn gunnKinzer(d: f32) -> f32 {
+  if (d < 0.1) { return 27.0 * d * d; }
+  let x = min(d * 10.0, min(d * 5.0 + 5.0, d * 2.5 + 10.0)) + 2.5 * max(0.0, d - 5.6);
+  let i = min(24u, u32(x));
+  return mix(FALL[i], FALL[i+1u], min(1.0, x - f32(i)));
+}
+fn dropShape(d: f32) -> f32 {
+  if (d <= 0.0008) { return 1.0; }
+  let vt = gunnKinzer(1000.0 * d);
+  return max(1.0, 9.81 / (vt * stokesRate(d, RHO_W) * dragRatio(vt * d * (RHO_A / MU_A))));
+}
+// Distance before a drop stops in still air, in units of its current
+// speed times its Stokes time. Fit F + 0.687 m F' = 1/(1+m), F(0)=1.
+// The difference of two stopping distances gives travel over a frame.
+fn dragIntegral(m: f32) -> f32 {
+  return (1.0 + m * (0.47543567 + m * 0.023761))
+       / (1.0 + m * (1.06578946 + m * (0.2422114 + m * 0.00840693)));
+}
+// End and mean slip as fractions of the initial slip. z is time in
+// Stokes units. The small-step expansion avoids loss of significance.
+fn lowSlip(z: f32, ratio: f32) -> vec2f {
+  let x = z * ratio;
+  if (x < 0.06) {
+    let slope = 1.687 - 0.687 / ratio;
+    return 1.0 - x * (vec2f(1.0, 0.5) - x * slope * vec2f(0.5, 1.0 / 6.0));
+  }
+  let m = ratio - 1.0;
+  let e = exp(-0.687 * z);
+  let y = e / (1.0 + m * (1.0 - e));
+  let h = pow(y, 1.0 / 0.687);
+  return vec2f(h, (dragIntegral(m) - h * dragIntegral(m*y)) / z);
+}
+fn dragMotion(z: f32, re: f32, ratio: f32) -> vec2f {
+  if (re < 1000.0) { return lowSlip(z, ratio); }
+  // Quadratic drag up to the instant Re crosses 1000. Integrate
+  // whatever time remains under the lower-speed law.
+  let x = max(1e-8, z * ratio);
+  let f = min(1.0, (0.001 * re - 1.0) / x);
+  let h = 1.0 / (1.0 + f * x);
+  let w = select(log(1.0 + f * x) / x, f * (1.0 - 0.5 * f * x), f * x < 0.001);
+  if (f >= 1.0) { return vec2f(h, w); }
+  let tail = lowSlip(z * (1.0 - f), 1.0 + 0.15 * pow(1000.0, 0.687));
+  return vec2f(h * tail.x, w + h * (1.0 - f) * tail.y);
+}
+fn dragStep(pos: ptr<function, vec3f>, v: vec3f, air: vec3f, d: f32, rho: f32, shape: f32, dt: f32) -> vec3f {
+  let u = v - air;
+  let re = length(u) * d * (RHO_A / MU_A);
+  let ratio = dragRatio(re);
+  let rate = stokesRate(d, rho) * shape;
+  let change = 1.0 - dragMotion(dt * rate, re, ratio);
+  let fall = change / (rate * ratio);
+  // Keep axial gravity in balance at terminal speed. Transverse gravity
+  // turns the trajectory as drag decays. For a rate proportional to |u|^p
+  // its first-order response is (fall + p * time) / (1+p). Below Re 1000
+  // the local exponent decays as exp(-0.687 z). Use its midpoint estimate.
+  let p = select(0.687 * (1.0 - 1.0 / ratio) / (1.0 + 0.3435 * dt * rate), 1.0, re >= 1000.0);
+  let side = (GRAV - u * (dot(u, GRAV) / max(1e-10, dot(u, u)))) * (p / (1.0 + p));
+  *pos += dt * (v - change.y * u + fall.y * GRAV + (0.5 * dt - fall.y) * side);
+  return v - change.x * u + fall.x * GRAV + (dt - fall.x) * side;
+}
+${WGSL_RANDOM}
+fn gauss2(n: u32) -> vec2f { let a = max(rf(n), 1e-7); let b = rf(n + 7919u); let r = sqrt(-2.0 * log(a)); return r * vec2f(cos(6.2831853 * b), sin(6.2831853 * b)); }
+fn lognorm(n: u32, m: f32, s: f32) -> f32 { return m * exp(s * gauss2(n).x); }`;
+
 // Marshall-Palmer: N(D) = 8000 exp(-L D) per m^3 per mm, L = 4.1 R^-0.21 per mm at R mm/h
 const mpSlope = (rate) => 4.1 * Math.pow(Math.max(rate, 0.1), -0.21);
 
@@ -132,4 +195,4 @@ class PaneRain {
   }
 }
 
-export { REFERENCE_FILM, WGSL_DRAINAGE, sweptFilm, mpSlope, vTerminal, pupilOf, PaneRain, PANE_BINS, CAP_VOLUME, MIN_RESOLVED };
+export { WGSL_DRAG, WGSL_RANDOM, WGSL_DROP, mpSlope, vTerminal, pupilOf, PaneRain, PANE_BINS, CAP_VOLUME, MIN_RESOLVED };

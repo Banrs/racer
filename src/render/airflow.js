@@ -12,6 +12,7 @@ import { SURF } from '../world/track/track.js';
 
 const GN = 128;                   // ground map cells per side
 const GH = 2;                     // ground map cell size (m) -> 256 x 256 m coverage around camera
+const GUST_STEP = 5;              // a second 128² grid covers the entire meadow range
 const MAX_CARS = 20;              // matches race grid size
 const CAR_F = 28;                 // floats per AirCar in uniform buffer
 
@@ -51,10 +52,8 @@ fn airAt(p: vec3f) -> vec3f {
 // Preserve car order: the moving-body term mixes with the flow accumulated so far.
 fn airFrom(p: vec3f, mask: u32) -> vec3f {
   var u = airU.wind.xyz;
-  var candidates = mask;
-  while (candidates != 0u) {
+  for (var candidates = mask; candidates != 0u; candidates &= candidates - 1u) {
     let k = countTrailingZeros(candidates);
-    candidates &= candidates - 1u;
     let c = airU.cars[k];
     let sp = c.p.w;
     let d = p - c.p.xyz;
@@ -156,20 +155,32 @@ fn carHit(p: vec3f, q: ptr<function, vec3f>) -> i32 {
 // a gust that shakes and dies away within a second (Baker 2001, 'Flow and dispersion in ground vehicle wakes'). A
 // bend, as a share of the blade's height, on ground point p, `ago` seconds back.
 const WGSL_CAR_GUST = /* wgsl */`
-fn carGust(p: vec3f, ago: f32, t: f32) -> vec3f {
-  var g = vec3f(0.0);
-  for (var mask = u32(airU.prm.z); mask != 0u; mask &= mask - 1u) {
+@group(1) @binding(2) var gustGrid: texture_2d<u32>;
+fn gustMask(p: vec3f) -> u32 {
+  if (airU.prm.z == 0.0) { return 0u; }
+  let cell = vec2i(floor((p.xz - view.camPos.xz) / ${GUST_STEP}.0)) + vec2i(${GN / 2});
+  if (any(vec2u(cell) >= vec2u(${GN}))) { return u32(airU.prm.z); }
+  return textureLoad(gustGrid, cell, 0).r;
+}
+fn carGust(c: AirCar, p: vec3f, ago: f32, t: f32) -> vec3f {
+  let d = p - (c.p.xyz - c.v.xyz * ago);
+  let x = dot(d, c.r.xyz); let s = dot(d, c.f.xyz);
+  let past = (c.v.w - s) / c.p.w;                              // seconds since the nose went by
+  let side = max(abs(x) - c.b.x, 0.0);
+  if (past < -0.05 || past > 1.6 || side > 8.0 || abs(d.y) > 4.0) { return vec3f(0.0); }
+  let force = min(c.p.w / 60.0, 1.2) * exp(-side / 2.2);
+  let drag = smoothstep(0.03, 0.12, past) * exp(-past / 0.42);
+  let shake = sin(31.0 * t + 1.9 * s + 2.7 * x) * 0.6 + sin(19.0 * t - 1.1 * s + 4.1 * x) * 0.4;
+  return force * (c.f.xyz * (drag * (1.1 + 0.4 * shake))
+     + c.r.xyz * (sign(x) * (0.8 * exp(-sq((past - 0.01) / 0.03)) - drag * 0.35 * (1.0 - shake))));
+}
+struct Gust { now: vec3f, prev: vec3f }
+fn wake(p: vec3f) -> Gust {
+  var g: Gust;
+  for (var mask = gustMask(p); mask != 0u; mask &= mask - 1u) {
     let c = airU.cars[countTrailingZeros(mask)];
-    let d = p - (c.p.xyz - c.v.xyz * ago);
-    let x = dot(d, c.r.xyz); let s = dot(d, c.f.xyz);
-    let past = (c.v.w - s) / c.p.w;                              // seconds since the nose went by
-    let side = max(abs(x) - c.b.x, 0.0);
-    if (past < -0.05 || past > 1.6 || side > 8.0 || abs(d.y) > 4.0) { continue; }
-    let force = min(c.p.w / 60.0, 1.2) * exp(-side / 2.2);
-    let drag = smoothstep(0.03, 0.12, past) * exp(-past / 0.42);
-    let shake = sin(31.0 * t + 1.9 * s + 2.7 * x) * 0.6 + sin(19.0 * t - 1.1 * s + 4.1 * x) * 0.4;
-    g += force * (c.f.xyz * (drag * (1.1 + 0.4 * shake))
-       + c.r.xyz * (sign(x) * (0.8 * exp(-sq((past - 0.01) / 0.03)) - drag * 0.35 * (1.0 - shake))));
+    g.now += carGust(c, p, 0.0, view.camPos.w);
+    g.prev += carGust(c, p, view.camFwd.w, view.camPos.w - view.camFwd.w);
   }
   return g;
 }`;
@@ -198,18 +209,23 @@ fn outsideCabin(a: vec3f, b: vec3f) -> vec2f {
 class AirFlow {
   constructor() {
     this.data = new Float32Array(12 + MAX_CARS * CAR_F);
-    this.carCount = 0; this.moving = 0;
-    this.gorg = null;
-    this._track = null;
-    this.hint = -1;
-    this._q = {};
+    this.clear();
     this._scratch = new Float32Array(GN * GN * 2);
+    this.gustBits = new Uint32Array(GN * GN);
+  }
+
+  clear() {
+    this.carCount = this.moving = 0;
+    this.gorg = this._track = null;
+    this.hint = -1; this._q = {};
   }
 
   async init() {
     const U = GPUTextureUsage;
     this.ground = texture('air-ground', 'rg32float', GN, GN, { usage: U.TEXTURE_BINDING | U.COPY_DST });
     this.groundView = this.ground.createView();
+    this.gustGrid = texture('gust-grid', 'r32uint', GN, GN, { usage: U.TEXTURE_BINDING | U.COPY_DST });
+    this.gustView = this.gustGrid.createView();
     this.ubo = uniformBuffer('air-u', this.data.byteLength);
   }
 
@@ -267,11 +283,39 @@ class AirFlow {
     else { this.gorg[0] = gx; this.gorg[1] = gz; }
   }
 
-  update(cam, wind, track) {
+  // Scan the two horizontal slabs from carGust once per car. Enlarge by
+  // the cell, the possible height on a bank and the motion since the last
+  // frame. The vertex shader still evaluates both wakes at the blade itself.
+  _gusts(cam, dt) {
+    const a = this.data, step = GUST_STEP, bits = this.gustBits;
+    bits.fill(0);
+    for (let i = 0; i < this.carCount; i++) {
+      if (!(this.moving & (1 << i))) continue;
+      const o = 12 + i * CAR_F, speed = a[o + 3];
+      const fx = a[o + 4], fz = a[o + 6], rx = a[o + 12], rz = a[o + 14];
+      const dx = a[o + 16] * dt / 2, dz = a[o + 18] * dt / 2;
+      const cx = (a[o] - cam[0] - dx) / step + (GN - 1) / 2, cz = (a[o + 2] - cam[2] - dz) / step + (GN - 1) / 2;
+      const forward = (a[o + 19] - 0.775 * speed) / step;
+      const extent = (0.825 * speed + 4 * Math.abs(a[o + 5]) + Math.abs(dx * fx + dz * fz) + 0.05) / step + 0.5 * (Math.abs(fx) + Math.abs(fz));
+      const width = (8.05 + a[o + 24] + 4 * Math.abs(a[o + 13]) + Math.abs(dx * rx + dz * rz)) / step + 0.5 * (Math.abs(rx) + Math.abs(rz));
+      // A parallel slab covers the whole row or none of it.
+      const f = 1 / (fx || 1e-12), r = 1 / (rx || 1e-12), fw = Math.abs(f) * extent, rw = Math.abs(r) * width;
+      for (let z = 0; z < GN; z++) {
+        const u = cx + (forward - fz * (z - cz)) * f, v = cx - rz * (z - cz) * r;
+        const lo = Math.ceil(Math.max(0, u - fw, v - rw)), hi = Math.min(GN - 1, u + fw, v + rw);
+        for (let x = lo; x <= hi; x++) bits[z * GN + x] |= 1 << i;
+      }
+    }
+    return bits;
+  }
+
+  update(cam, wind, track, dt = 1 / 60) {
     // (the ground under every car whose spray is simulated, from 90 m behind the camera to 170 m ahead: off the map
     // the drops never splash and the puffs have no road to skim)
     const cx = cam[0] + cam[3] * 40, cz = cam[2] + cam[4] * 40;
     if (track) this._ground(track, cx, cz);
+    if (this.moving && this.gustGrid) gpu.device.queue.writeTexture({ texture: this.gustGrid },
+      this._gusts(cam, Math.max(dt, 1e-4)), { bytesPerRow: GN * 4 }, [GN, GN]);
     const u = this.data;
     u[0] = wind[0]; u[1] = wind[1]; u[2] = wind[2]; u[3] = this.carCount;
     u[4] = Math.sin(17 * Math.PI / 180); u[5] = 28.0; u[6] = this.moving; u[7] = 0;
@@ -305,4 +349,4 @@ class AirFlow {
   }
 }
 
-export { AirFlow, WGSL_AIR, WGSL_AIR_U, WGSL_CAR_GUST, WGSL_CABIN, GN as GROUND_CELLS };
+export { AirFlow, WGSL_AIR, WGSL_AIR_U, WGSL_CAR_GUST, WGSL_CABIN, GN as GROUND_CELLS, GUST_STEP };

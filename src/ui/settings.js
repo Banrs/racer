@@ -69,7 +69,7 @@ const SETTINGS_SCHEMA = {
   hdrPeak: { label: 'HDR peak brightness', def: 1000, options: [[400, '400 nits'], [600, '600 nits'], [800, '800 nits'], [1000, '1000 nits'], [1500, '1500 nits'], [2000, '2000 nits']], hint: 'Match the peak brightness of your display.' },
   hdrPaper: { label: 'HDR paper white', def: 203, options: [[100, '100 nits'], [130, '130 nits'], [160, '160 nits'], [203, '203 nits'], [250, '250 nits'], [300, '300 nits']], hint: 'Set the brightness of white surfaces.' },
   hdrSys: { label: 'System SDR white', def: 240, options: [[80, '80 nits'], [120, '120 nits'], [160, '160 nits'], [200, '200 nits'], [240, '240 nits'], [280, '280 nits'], [320, '320 nits'], [400, '400 nits'], [480, '480 nits']], hint: 'Match the SDR white level in system settings.' },
-  vibration: { label: 'Vibration', def: true, options: ONOFF, hint: 'Feel kerbs, lost grip and knocks through the gamepad.' },
+  vibration: { label: 'Vibration', def: true, options: ONOFF, hint: 'Feel kerbs and tyre slip. Supported triggers warn of lock-up and wheelspin.' },
   units: { label: 'Speed units', def: 'kmh', options: [['kmh', 'km/h'], ['mph', 'mph']], hint: '' },
   volMaster: { label: 'Master volume', def: 0.8, range: [0, 1, 0.1], hint: '' },
   volEngine: { label: 'Engine volume', def: 0.9, range: [0, 1, 0.1], hint: '' },
@@ -134,14 +134,10 @@ function ordinal(n) {
 }
 const NOLAP = fmtLap(0);
 
-// What the results screen shows for Game.results(): the headline, the stats and the table's rows, as text. A car still
-// running (provisional) has no result: its row gives the lap it is on and is dimmed ('prov') or, once the race is over
-// (final), the laps it completed. A driver without a result reads Not classified, with the laps completed where the
-// race time would be. In a timed race the flag has fallen for every car still running (flagged), and a car that took
-// it laps down reads so. career: what the session earned (ui/career.js results: { stats, note, head }), set in after
-// the race's own figures: a time trial shows its lap and medals in place of the race time and best lap (and no place;
-// qualifying its place on the grid), a season's round its points in place of the speeds. moved: the places won since the
-// grid, less than 0 for places lost (a car's index is its grid slot).
+// During a race show the provisional lap. At session close report completed
+// laps for unclassified drivers and lap deficits after a timed finish.
+// Career mode supplies its own headline and statistics. Each car's original
+// slot is the baseline for positions gained.
 function resultsView(r, speedK, speedUnit, career) {
   r = r || {};
   const place = r.place || 0, laps = r.laps || 0, fl = r.fastestLap || null, out = !r.dsq && !!r.provisional;

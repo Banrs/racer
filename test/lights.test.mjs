@@ -6,6 +6,8 @@ import { Weather } from '../src/sim/weather.js';
 import assert from 'node:assert/strict';
 import { setProjectorView } from '../src/render/headlights.js';
 import { occluderData, indexOccluders, indexLampShadows, staticSectors, indexStaticShadows } from '../src/render/carProfile.js';
+import { ZONE } from '../src/world/carslot.js';
+import { Cars } from '../src/render/cars.js';
 import { Renderer } from '../src/render/renderer.js';
 import { gpu } from '../src/gpu/device.js';
 import { TERRAIN } from '../src/world/terrain/terraingen.js';
@@ -242,22 +244,69 @@ test('light sectors keep tangent and wraparound casters, including in a banked f
   assert.equal(indexLampShadows(cars, lamps), cars.length - cars.sectors.length);
 });
 
+test('shift-strip light follows the actual lamp count and requests a flash at the car’s shift point', (t) => {
+  setup(t);
+  const rs = makeRenderState();
+  rs.rpmShiftN = 0.95;
+  for (const shiftLamps of [6, 12, 15]) {
+    const model = { anchors: { shiftLamps }, dims: {}, wheel: { zones: [], positions: [] } };
+    const cars = new Cars(model, 1);
+    for (let i = 0; i <= 1001; i++) {
+      rs.rpmN = rs.rpmShiftN * (i / 1000);
+      cars.set(0, rs, 0, 0);
+      let lit = 0;
+      for (let k = 0; k < shiftLamps; k++) {
+        if (i / 1000 >= 0.815 + 0.178 * (k + 0.5) / shiftLamps) lit++;
+      }
+      assert.equal(cars.body[29], i >= 1000 ? -1 : Math.fround(lit / shiftLamps));
+    }
+  }
+});
+
 test('the wheel display occupies the correct world plane and switches off outside the cockpit', (t) => {
   setup(t);
   const screen = { centre: [-.2, .63, -.56], right: [.05, 0, 0], up: [0, .04, 0] };
   const car = { body: new Float32Array(48), count: 1, visible: 1, interior: 0, modelIndex: [0],
-    models: [{ anchors: { wheelDisplay: screen }, dims: { width: 2, height: 1, length: 5 } }] };
+    models: [{ anchors: { wheelDisplay: screen }, dims: { width: 2, height: 1, length: 5 },
+      body: { parts: [2], zones: [ZONE.DISPLAY] },
+      articulations: [{ channel: 'steer', part: 2, pivot: [-.2, .59, -.56], axis: [0, 0, 1], angle: [0, Math.PI] }] }] };
   car.body.set([0, 0, 1, 4, 0, 1, 0, 1, -1, 0, 0, 6]);
-  car.body[29] = 1; car.body[37] = .92;
+  car.body[29] = .8;
   const data = occluderData();
   const r = { _cars: () => car, carData: data, sunDir: [1, 0, 0], main: { pos: [4, 1, 6] }, carUbo: {} };
   Renderer.prototype._carOccluders.call(r);
   assert.equal(data[0], 1);
-  assert.deepEqual([...data.slice(4, 12)].map((v) => +v.toFixed(3)), [3.44, 1.63, 6.2, .008, 1, 0, 0, .92]);
+  assert.deepEqual([...data.slice(4, 12)].map((v) => +v.toFixed(3)), [3.44, 1.63, 6.2, .008, 1, 0, 0, .8]);
   assert.deepEqual([...data.slice(12, 16)], [4, 1, 6, 1]);
+  const location = a => Array.from(a, v => +v.toFixed(3));
+  assert.deepEqual(location(data.controls), [3.44, 1.59, 6.2, 0]);
+  car.body[36] = .5;
+  Renderer.prototype._carOccluders.call(r);
+  assert.deepEqual(location(data.slice(4, 8)), [3.44, 1.59, 6.24, .008]);
+  assert.deepEqual(location(data.controls), [3.44, 1.59, 6.2, 0]);
+  // The same pose in a car with the display on its fixed dashboard.
+  car.models[0].anchors.wheelDisplay = { ...screen };
+  car.models[0].body.parts[0] = 0;
+  Renderer.prototype._carOccluders.call(r);
+  assert.deepEqual(location(data.slice(4, 8)), [3.44, 1.63, 6.2, .008]);
   car.interior = -1;
   Renderer.prototype._carOccluders.call(r);
   assert.equal(data[7], 0);
+});
+
+test('glazing addresses its own reflection slot even on stacked roads and after distance culling', t => {
+  setup(t);
+  const car = { body: new Float32Array(48 * 20), count: 20, visible: 20, interior: -1,
+    modelIndex: new Uint8Array(20), models: [{ dims: { width: 2, height: 1, length: 5 } }] };
+  const data = occluderData();
+  const r = { _cars: () => car, carData: data, sunDir: [1, 0, 0], main: { pos: [0, 0, 0] }, carUbo: {} };
+  for (let i = 0; i < 20; ++i) car.body[i * 48 + 7] = i % 2 ? i : 460;
+  Renderer.prototype._carOccluders.call(r);
+  assert.deepEqual(data.places, [1, 3, 5, 7, 9, 11, 13, 15, 17, 19]);
+  assert.equal(data[3], 0xaaaaa);
+  r.main.pos[1] = 450;
+  Renderer.prototype._carOccluders.call(r);
+  assert.equal(data[3], 0x55555);
 });
 
 test('Only the two leading lamps get shadow layers and switching lights off clears both', (t) => {

@@ -7,7 +7,7 @@
 import { UI_CSS } from './styles.js';
 import { ICONS, wordmark, titleHtml, bootHtml, courseSvg, drawAlps } from './front.js';
 import { createOnboard } from './onboard.js';
-import { AID_KEYS, assistsOf, circuitOf, lapsText, raceLength, lengthText, carsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, DASH, el, addStat, UNITS, km3, fmtLap, fmtClock, resultsView, validSetting, loadSettings, saveSettings } from './settings.js';
+import { AID_KEYS, assistsOf, circuitOf, lapsText, raceLength, lengthText, carsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, el, addStat, UNITS, km3, fmtLap, fmtClock, resultsView, validSetting, loadSettings, saveSettings } from './settings.js';
 import { DIAL_SVG, placeSun, buildLegend, navGuard, createMenu } from './menu.js';
 import { hudHtml, createHud } from './hud.js';
 import { createCareer } from './career.js';
@@ -348,6 +348,7 @@ function createUI(root, handlers) {
   function setScreen(name) {
     const raced = inRace();
     ui.screen = ag.dataset.screen = name;
+    if (ui.reveal && name !== 'title' && name !== 'intro' && name !== 'hud') ui.cover(null);
     if (raced && !inRace()) clearBanner();
     if (name !== 'hud') for (const reset of resetPads) reset();
     if (name !== 'browse') browse.closed();
@@ -382,7 +383,15 @@ function createUI(root, handlers) {
   ui.filmReady = (ready) => { if (R.fmSkip.hidden !== !ready) { R.fmSkip.hidden = !ready; R.fmLoad.classList.toggle('done', ready); } };
   ui.filmOut = () => secs.film.classList.add('out');          // (its frame opens to the race's before the light has filled the picture)
   // Black over the picture while a race is set up behind it, or the title. kind: 'dark', or null to open
-  ui.cover = (kind) => { if (kind) R.cover.dataset.kind = kind; else delete R.cover.dataset.kind; };
+  // Only completed frames of the new scene count. A second switch, a
+  // garage departure or an error retires callbacks still on the GPU queue.
+  ui.cover = (kind) => {
+    if (!kind) { ui.reveal = null; delete R.cover.dataset.kind; return; }
+    R.cover.dataset.kind = kind;
+    let left = matchMedia('(prefers-reduced-motion: reduce)').matches ? 1 : 2;
+    const ready = () => { if (ui.reveal === ready && --left === 0) ui.cover(null); };
+    ui.reveal = ready;
+  };
   ui.showError = (title, detail) => { R.errT.textContent = title; R.errD.textContent = detail; setScreen('error'); };
 
   let planned = null;           // the circuit whose plan is drawn there
@@ -444,6 +453,7 @@ function createUI(root, handlers) {
     setScreen('intro');
   };
   ui.showHud = () => {
+    hud.resetRate();
     R.formSkip.hidden = ui.online && !lobby.view.isHost;      // (in a network race only the host can skip)
     setScreen('hud');
   };
@@ -535,8 +545,8 @@ function createUI(root, handlers) {
   const tc = ui.touch, resetPads = [];
   function pad(node, down, up, move) {
     let id = null;
-    const reset = () => { if (id === null) return; id = null; node.classList.remove('on'); up(); };
-    const lift = (e) => { if (e.pointerId === id) reset(); };
+    const reset = (e) => { if (id === null) return; id = null; node.classList.remove('on'); up(e); };
+    const lift = (e) => { if (e.pointerId === id) reset(e); };
     resetPads.push(reset);
     node.addEventListener('pointerdown', (e) => {
       if (id !== null) return;
@@ -545,7 +555,7 @@ function createUI(root, handlers) {
       node.classList.add('on'); down(e); e.preventDefault();
     });
     if (move) node.addEventListener('pointermove', (e) => { if (e.pointerId === id) move(e); });
-    node.addEventListener('pointerup', lift); node.addEventListener('pointercancel', lift);
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) node.addEventListener(type, lift);
   }
   const steerTo = (e) => {
     const r = R.tSteer.getBoundingClientRect();
@@ -553,9 +563,11 @@ function createUI(root, handlers) {
     R.tMark.style.transform = 'translateX(' + (tc.steer * r.width * 0.4).toFixed(1) + 'px)';
   };
   pad(R.tSteer, steerTo, () => { tc.steer = 0; R.tMark.style.transform = ''; }, steerTo);
-  pad(R.tGas, () => { tc.throttle = 1; }, () => { tc.throttle = 0; });
-  pad(R.tBrk, () => { tc.brake = 1; }, () => { tc.brake = 0; });
-  pad(R.tBst, () => { tc.boost = true; }, () => { tc.boost = false; });
+  for (const [node, key] of [[R.tGas, 'throttle'], [R.tBrk, 'brake'], [R.tBst, 'boost']]) {
+    const set = (e, down) => { tc[key] = down; tc.change?.(e, key === 'boost' && down); };
+    pad(node, e => set(e, true), e => set(e, false));
+  }
+  window.addEventListener('blur', e => { for (const reset of resetPads) reset(e); });
   R.tPause.addEventListener('click', pause);
   window.addEventListener('pointerdown', (e) => { if (e.pointerType === 'touch') { tc.active = true; ag.classList.add('touch'); } }, { passive: true });
 

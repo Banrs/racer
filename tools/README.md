@@ -1,6 +1,12 @@
 # Tools
 
-Every tool says at the top of its file what it does and which flags it takes. `npm run build` first where a tool opens the game.
+Run `npm ci` before rebuilding. Use `npm run build` before launching a tool that opens the game.
+The offline page has no external dependencies. `npm run check` can verify a clean checkout before installation.
+
+For a smaller release, install `zopfli` in a Python environment and run `node tools/bake.mjs --compact`
+followed by `node tools/build.mjs --compact`. Set `PYTHON` to select an interpreter. These steps try a
+slower DEFLATE encoder for meshes and code and keep only verified size reductions. Both paths
+preserve images, decoded modules and model data. The standard `npm run check` verifies either format.
 
 | Tool | Use |
 | --- | --- |
@@ -27,8 +33,9 @@ The last commit with these tools is `8ba9094`: `git show 8ba9094:tools/<path>`.
 **Terrain and woods around the surveyed circuits** (`*_heights.bin`, `*_forest.bin`, `src/world/circuits/*_terrain.js`), by
 `survey/`. Row 0 is the southern edge, `x0`, `y0` the south-western node, in metres.
 
-- *Heights:* deflated byte planes, of float32, or of uint16 steps of `zStep` above `zMin`. Those hold the difference from
-  west + south - south-west, zigzag coded (`survey/heightfield.py`; `surveyedroad.js` reads them). *Forest:* deflated, one bit per node, lowest first.
+- *Heights* are float32 byte planes for Spa, and uint16 steps of `zStep` above `zMin` for the others. After generating a
+  uint16 field with the old `survey/heightfield.py` use [the current packer](reconstruction/README.md) to convert it.
+  `surveyedroad.js` reads the packed heights and forest masks (deflated, one bit per node, lowest first).
 - *Le Mans* (`survey/sarthe_terrain.py`): IGN LiDAR HD ground model at 1 m, survey of January 2024, median of 5 m blocks, the lap and 700 m
   around it. Woods are canopy of 3 m and more without BD TOPO's buildings, from 0.1 ha, and 15 m clear of the lap.
 - *Nürburgring* (`survey/nurburgring_terrain.py`): GeoBasis-RLP DGM1 of 2025, median of 6 m blocks, 1,000 m around the lap. Woods are

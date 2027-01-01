@@ -77,14 +77,35 @@ const finite = (car) => [...car.pos, ...car.vel, ...car.quat, ...car.angVelB].ev
 // A race already under way (a flying start: the cars 60 m apart on the racing line, at speed).
 const underway = (n) => new Race({ track, carCount: n, playerSlot: -1, laps: 9, models: Array(n).fill({ class: 'lmh' }), flyingStart: { distance: 400 } });
 
+// Local rotation around the car's longitudinal (+Z) axis.
+function roll(car, angle) {
+  const [x, y, z, w] = car.quat, s = Math.sin(angle * 0.5), c = Math.cos(angle * 0.5);
+  car.quat.set([c * x + s * y, c * y - s * x, c * z + s * w, c * w - s * z]);
+  car.updateBasis();
+}
+
+test('the loaded shoulder supports a leaning car and stays inside the tread', () => {
+  const car = new Car(track, makeCarParams(classParams('f1')), 0, []);
+  for (const angle of [-0.16, 0, 0.16]) {
+    car.reset(straight, 0, 15);
+    roll(car, angle);
+    car.pos[1] += Math.abs(Math.sin(angle)) * 0.72;
+    const [x, y, z] = car.pos, [a, b, c] = car.right;
+    car.step(1 / SIM_HZ);
+    const wheel = car.wheels[angle < 0 ? 1 : 0];
+    assert.ok(wheel.contact);
+    const dx = a * (wheel.cx - x) + b * (wheel.cy - y) + c * (wheel.cz - z) - wheel.bx;
+    assert.ok(angle ? Math.sign(angle) * dx < -0.01 : Math.abs(dx) < 1e-6);
+    assert.ok(Math.abs(dx) <= car.p.tire.treadF * 0.5);
+  }
+});
+
 test('a car thrown at the ground on its side stays finite: tyre force and body rates are bounded', () => {
   for (const cls of ['lmh', 'f1', 'gt3']) {
     const car = new Car(track, makeCarParams(classParams(cls)), 0, []), h = 1 / SIM_HZ;
     car.reset(600, 0, 40);
     // rolled 80 degrees about its nose, sunk 0.3 m into the road, tumbling
-    const f = car.fwd, q = car.quat, hs = Math.sin(0.7), hc = Math.cos(0.7), ax = f[0] * hs, ay = f[1] * hs, az = f[2] * hs;
-    const [bx, by, bz, bw] = q;
-    q[0] = hc * bx + ax * bw + ay * bz - az * by; q[1] = hc * by - ax * bz + ay * bw + az * bx; q[2] = hc * bz + ax * by - ay * bx + az * bw; q[3] = hc * bw - ax * bx - ay * by - az * bz;
+    roll(car, -1.4);
     car.pos[1] -= 0.3; car.angVelB[0] = 8; car.angVelB[1] = -4; car.angVelB[2] = 8;
     car.updateBasis();
     let rate = 0, force = 0, speed = 0, ok = true;

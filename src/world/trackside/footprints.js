@@ -24,14 +24,13 @@ function clipBelow(P, c) {
 
 const area = (P) => { let a = 0; for (let i = 0; i < P.length; i++) { const p = P[i], q = P[(i + 1) % P.length]; a += p[0] * q[1] - q[0] * p[1]; } return a / 2; };
 
-// Points every `step` metres around polygon P (closed).
-function densify(P, step) {
-  const out = [];
+// Visit every vertex plus points at most `step` metres apart on long edges.
+function visitOutline(P, step, visit) {
   for (let i = 0; i < P.length; i++) {
-    const a = P[i], b = P[(i + 1) % P.length], n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / step));
-    for (let j = 0; j < n; j++) out.push([a[0] + (b[0] - a[0]) * j / n, a[1] + (b[1] - a[1]) * j / n]);
+    const [u, d] = P[i], next = P[(i + 1) % P.length], du = next[0] - u, dd = next[1] - d;
+    const n = Math.max(1, Math.ceil(Math.hypot(du, dd) / step));
+    for (let j = 0; j < n; j++) visit(u + du * (j / n), d + dd * (j / n));
   }
-  return out;
 }
 
 // pts: [[x, z], ...] world footprint. margin: metres kept clear behind the barrier line.
@@ -50,19 +49,15 @@ function prepareFootprint(track, pts, margin = 6) {
   let poly = pts.map(local);
   if (area(poly) < 0) poly.reverse();
   // cut the front back until every point is `margin` behind the barrier line of the track beside it
-  let cut = -Infinity;
   for (let it = 0; it < 6; it++) {
     let need = -Infinity;
-    for (const [u, dd] of densify(poly, 2)) {
-      const p = [ox + tx * u + ax * dd, oz + tz * u + az * dd], q = trackCoords(track, p[0], p[1]);
-      const k = track.nearestIndex(q.s), ps = q.d >= 0 ? 0 : 1;
-      const short = (ps === side ? track.wall[side][k] + margin - Math.abs(q.d) : track.wall[side][k] + margin + Math.abs(q.d));
+    visitOutline(poly, 2, (u, dd) => {
+      const [x, , z] = world(u, dd), q = trackCoords(track, x, z);
+      const short = track.wall[side][track.nearestIndex(q.s)] + margin - sg * q.d;
       if (short > 0) need = Math.max(need, dd + short + 0.2);
-    }
+    });
     if (need === -Infinity) break;
-    cut = Math.max(cut, need);
-    poly = clipBelow(poly, cut);
-    if (poly.length < 3 || Math.abs(area(poly)) < 20) return null;
+    poly = clipBelow(poly, need);
   }
   if (poly.length < 3 || Math.abs(area(poly)) < 20) return null;
   let dd0 = Infinity, dd1 = -Infinity;
@@ -73,11 +68,7 @@ function prepareFootprint(track, pts, margin = 6) {
 // The footprint outline in world x/z, edges subdivided every `step` metres.
 function outlineWorld(F, step = 4) {
   const out = [];
-  for (let i = 0; i < F.poly.length; i++) {
-    const A = F.poly[i], B = F.poly[(i + 1) % F.poly.length];
-    const n = Math.max(1, Math.ceil(Math.hypot(B[0] - A[0], B[1] - A[1]) / step));
-    for (let j = 0; j < n; j++) { const t = j / n, p = F.world(A[0] + t * (B[0] - A[0]), A[1] + t * (B[1] - A[1])); out.push([p[0], p[2]]); }
-  }
+  visitOutline(F.poly, step, (u, dd) => { const [x, , z] = F.world(u, dd); out.push([x, z]); });
   return out;
 }
 

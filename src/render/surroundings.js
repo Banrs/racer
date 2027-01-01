@@ -1,19 +1,10 @@
-// What stands around each car, as its metallic paint mirrors it.
-//
-// Silver paint has two layers. The lacquer mirrors sharply and has a ray of its own at every pixel (ssr.js lacquer). The
-// aluminium flakes under it scatter some twenty degrees wide, and what they mirror is a property of the place the car is
-// at, not of the panel: so it is gathered once for the whole car. A sheaf of rays leaves the middle of the car
-// in every direction (each frame for the nearest cars, in turn for the others: plan), passes through the car itself and brings back the light of the sky, the road, the stands and the
-// other cars (ssr.js around). This pass blurs them to the lobe of the paint, for every direction the paint can face, and
-// to the light a matt surface facing that way would receive. The lighting pass looks both up by direction alone:
-// whatever the shape of the panel, its reflection is as smooth as the panel is. (Before, the lobe was put together from
-// the mirror rays of the pixels near by, so the gills and edges of the car were printed on the paint beside them.)
-// What the car hides from its own panels is known from its traced diffuse light (gi.js): that light over what would
-// arrive with the car taken away.
-//
-// The map of one car is an octahedral square of SIDE texels and a border of one, twice over: the lobe, then the matt light.
+// Integrate metal-flake and diffuse light per car. SSR traces through the
+// car to its surroundings. Filter those rays in direction space so body
+// edges cannot bleed into neighbouring reflections. Two bordered octahedral
+// maps hold the wide flake lobe and diffuse light. The narrow lacquer lobe
+// remains per pixel. See docs/ARCHITECTURE.md, Reflections.
 import { gpu, unscoped, texture, storageBuffer, uniformBuffer, bindGroup, computePassPipeline } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON } from './common.js';
+import { WGSL_SHARED } from './common.js';
 import { MAX_CAR_OCC } from './carProfile.js';
 
 // ROUGH: the roughness of the flakes (cars.js, factory metal). EYE: the height the rays leave from, over the road (m).
@@ -36,8 +27,7 @@ function rayTable() {
 }
 
 const FILTER_CS = /* wgsl */`
-${WGSL_VIEW}
-${WGSL_COMMON}
+${WGSL_SHARED}
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> rayTable: array<vec4f, ${RAYS}>;
 @group(0) @binding(2) var rays: texture_2d<f32>;             // one row a car traced this frame, pre-exposed

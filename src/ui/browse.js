@@ -1,17 +1,9 @@
-// The page the garage and the track selector share: something to look at, a strip of choices in groups under it, and
-// what is known of the one on show beside it. Moving along the strip only shows; the choice is made with Select, and
-// Back leaves everything as it was.
-// A page (garage.js, tracks.js) is an object with
-//   title, groups() -> [{ label, items: [{ id, name, mark? }] }], current() -> the id chosen now
-//   show(id, parts, dir)   dir: which way along the strip it was reached (-1, 1), 0: opened on it. Fills parts.kicker, .name, .facts, .note and .stage for a choice
-//   leaving?(id) -> a promise for the end of the picture's own way out, once it is selected, or null
-//   choose(id)        makes it the player's; blocked?(id) -> why it cannot be chosen, or ''
-//   open?(id), close?()
-//   rows?             settings kept with it: [key, ...], each a stepper
-//   turn?(turn, tilt)  held keys and sticks turn the picture (where the game does not do it itself: ui.look)
-//   look?             { drag(dx, dy, dt), release(), zoom(k) }: the picture turns under a hand; layout?(free) says which
-//                     part of the screen the panels leave free, as shares of it
-//   help              [[keys, pad button or null, what they do], ...]
+// Garage and circuit selector. Browsing previews, Select commits, Back cancels.
+// Pages provide title, groups of labelled items, current(), show(id, parts, dir)
+// and choose(id). dir is −1/1 or 0 at open. Optional hooks control entrance,
+// exit (leaving may return a promise), blocked reasons and settings rows.
+// turn handles keys and sticks. look handles drag, release and zoom within the
+// fractional rectangle reported by layout. help lists key, pad button and action.
 import { SETTINGS_SCHEMA, el } from './settings.js';
 import { clamp, mod } from '../core/math.js';
 
@@ -140,6 +132,7 @@ function createBrowse(section, R, api, onLeave) {
   b.closed = () => {
     const p = b.page;
     if (!p) return;
+    if (hands.size) { p.look?.release(Infinity); R.brStage.classList.remove('held'); }
     b.page = null; section.classList.remove('gone'); R.brWipe.hidden = true; hands.clear();
     p.close?.();
   };
@@ -189,6 +182,7 @@ function createBrowse(section, R, api, onLeave) {
   R.brStage.addEventListener('pointerdown', (e) => {
     if (!b.page?.look || hands.size > 1) return;
     try { R.brStage.setPointerCapture(e.pointerId); } catch { /* synthetic pointer */ }
+    b.page.look.hold?.();
     hands.set(e.pointerId, { x: e.clientX, y: e.clientY, t: e.timeStamp });
     R.brStage.classList.add('held');
   });
@@ -201,9 +195,15 @@ function createBrowse(section, R, api, onLeave) {
     const tall = section.clientHeight || 1;
     look.drag(dx / tall, dy / tall, dt);
   });
-  const lift = (e) => { if (hands.delete(e.pointerId) && !hands.size) { R.brStage.classList.remove('held'); b.page?.look?.release(); } };
-  R.brStage.addEventListener('pointerup', lift);
-  R.brStage.addEventListener('pointercancel', lift);
+  const lift = (e) => {
+    const h = hands.get(e.pointerId);
+    if (!h) return;
+    hands.delete(e.pointerId);
+    if (hands.size) return;
+    R.brStage.classList.remove('held');
+    b.page?.look?.release(e.type === 'pointerup' ? (e.timeStamp - h.t) / 1000 : Infinity);
+  };
+  for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) R.brStage.addEventListener(event, lift);
   R.brStage.addEventListener('wheel', (e) => { b.page?.look?.zoom(Math.exp(clamp(e.deltaY * (e.deltaMode ? 16 : 1), -120, 120) * 0.0016)); }, { passive: true });
 
   function layout() {

@@ -1,28 +1,23 @@
-// Ray-tracing scene for reflections. WebGPU has no hardware ray tracing, so the acceleration structure is built here
-// on the CPU and walked in a compute shader (ssr.js): the built venue (barriers, stands, buildings, boards) as one
-// bounding-volume hierarchy per circuit, and one body hierarchy per car model.
-//
-// Triangle record, 4 x vec4f:  [p0.xyz, bits]  [p1 - p0, uv0.x]  [p2 - p0, uv0.y]  [uv1.xy, uv2.xy]
-//   (a car's: [p0.xyz, bits]  [p1 - p0, normal 0]  [p2 - p0, normal 1]  [normal 2, livery weights, image colour, 0], packCarBlas)
-//   bits (u32) = material | tint.r << 8 | tint.g << 16 | tint.b << 24   (venue: SM id and vertex tint; car: ZONE id)
-// Node record, 2 x vec4f:      [min.xyz, left child or first triangle]  [max.xyz, triangle count (0 = inner node)]
-//   the two children of an inner node sit side by side: left, left + 1.
+// The CPU builds a BVH per venue and car model for ssr.js and ddgi.js.
+// A venue triangle fits three vec4s: [p0, SM | RGB8] [p1−p0, UV offset] [p2−p0, 0]. Only materials
+// that read coordinates have a UV record. Cars use four vec4s (bvh.js), including normals and livery.
+// GPU nodes end in (count << 27) | first. Zero count selects adjacent children first and first+1.
+// A venue node stores float bounds. A car node stores two outward-rounded 16-bit bounds per axis.
 import { gpu, storageBuffer } from '../gpu/device.js';
-import { SM, WGSL_BELT } from './static.js';
-import { ZONE } from '../world/carslot.js';
+import { SM, WGSL_VENUE_DETAIL } from './static.js';
+import { AERO_CHANNELS, ZONE } from '../world/carslot.js';
 import { finish } from '../core/pieces.js';
 import { pack, packCarBlas } from './bvh.js';
 
 // See-through or cut-out materials stay out of the hierarchy: a ray would stop at their whole card.
 const SKIP = new Set([SM.FENCE, SM.PANE, SM.SEATBACK, SM.SEATPAN, SM.FIGURE, SM.CLOTH, SM.FLAG, SM.PERSON]);
+const UV = new Set([SM.LAMP, SM.LED, SM.SIGN, SM.BELT, SM.APRON]);
 const MIN_WIDTH = 0.025;        // metres: narrower triangles are left out of the venue hierarchy
 
-// The planted trees, for rays: each one its crown's outline turned about its stem, in a grid of square cells over the near
-// land. Every cell lists the trees whose crowns reach into it.
-//   vec4 0: the grid's corner (x, z), cell size, cells a side.  1 (u32): where the types, cells and trees start, from 0
-//   types, 3 vec4 each: [half width, middle, half height of the outline, 0]  [half width share at its rows 0..3]  [4, 5, 0, 0]
-//   cells: one word each, first tree << 8 | trees.  trees: [x, y, z, bits], bits = type | scale * 64 << 8 | tint << 16
-// types: [{ rh, y0, y1, prof }]; trees: 8 floats a plant [x, y, z, yaw, scale, type, seed, tint] (trees.js)
+// Trees (8 floats per instance, trees.js) enter every cell touched by their crown.
+// Header: [corner.xz, cell size, side count] and vec4u offsets to types, cells and trees.
+// Each type holds [half width, mid, half height, 0] and 6 profile widths padded to 8.
+// Cell = first tree << 8 | count. Tree = [xyz, type | scale*64 << 8 | tint << 16].
 const TREE_CELL = 12;
 function treeGrid({ types, trees, origin, size }) {
   const n = Math.max(1, Math.ceil(size / TREE_CELL)), count = trees.length / 8, cells = new Uint32Array(n * n);
@@ -51,9 +46,28 @@ function treeGrid({ types, trees, origin, size }) {
   return u;
 }
 
-// The venue of one circuit. StaticScene.add() feeds it every mesh on its way to the GPU; build() once all are in.
+// Keep the CPU tree in metres for the baker. Cars use an exact power-of-two step
+// in model space, picked per axis. Round outwards so a thin panel cannot vanish.
+function writeNodes(dst, { nodes, nodeCount }, node = 0, tri = 0, scale) {
+  if (node + nodeCount > 1 << 24) throw new RangeError('BVH exceeds the 24-bit traversal index');
+  const src = new Uint32Array(nodes.buffer, nodes.byteOffset, nodes.length);
+  if (!scale) dst.set(src, node * 8);
+  const stride = scale ? 4 : 8;
+  for (let j = 0, k = node * stride; j < src.length; j += 8, k += stride) {
+    if (scale) for (let a = 0; a < 3; a++) {
+      const lo = Math.floor(nodes[j + a] * scale[a]) + 32768;
+      const hi = Math.ceil(nodes[j + a + 4] * scale[a]) + 32768;
+      dst[k + a] = lo | (hi << 16);
+    }
+    const count = src[j + 7], first = src[j + 3] + (count ? tri : node);
+    if (count > 31 || first >= 1 << 27) throw new RangeError('Invalid BVH range');
+    dst[k + stride - 1] = (count << 27) | first;
+  }
+}
+
+// StaticScene.add feeds in the venue meshes. Build the hierarchy once all meshes are in.
 class RtScene {
-  constructor() { this.count = 0; this._cap = 1 << 15; this._f = new Float32Array(this._cap * 16); this._u = new Uint32Array(this._f.buffer); }
+  constructor() { this.count = 0; this._cap = 1 << 15; this._f = new Float32Array(this._cap * 12); this._u = new Uint32Array(this._f.buffer); this._uv = []; }
   // mb: MeshBuilder with world-space geometry in the standard vertex layout
   addMesh(mb) {
     const f = mb.f32, u8 = mb.u8, idx = mb.idx;
@@ -72,46 +86,58 @@ class RtScene {
       }
       if (this.count === this._cap) {
         this._cap *= 2;
-        const nf = new Float32Array(this._cap * 16), nu = new Uint32Array(nf.buffer);
+        const nf = new Float32Array(this._cap * 12), nu = new Uint32Array(nf.buffer);
         nu.set(this._u); this._f = nf; this._u = nu;
       }
-      const d = this._f, o = this.count * 16;
+      const d = this._f, o = this.count * 12;
       d[o] = f[A]; d[o + 1] = f[A + 1]; d[o + 2] = f[A + 2];
       this._u[o + 3] = (m | (u8[a * 32 + 28] << 8) | (u8[a * 32 + 29] << 16) | (u8[a * 32 + 30] << 24)) >>> 0;
-      d[o + 4] = f[B] - f[A]; d[o + 5] = f[B + 1] - f[A + 1]; d[o + 6] = f[B + 2] - f[A + 2]; d[o + 7] = f[A + 5];
-      d[o + 8] = f[C] - f[A]; d[o + 9] = f[C + 1] - f[A + 1]; d[o + 10] = f[C + 2] - f[A + 2]; d[o + 11] = f[A + 6];
-      d[o + 12] = f[B + 5]; d[o + 13] = f[B + 6]; d[o + 14] = f[C + 5]; d[o + 15] = f[C + 6];
+      d[o + 4] = f[B] - f[A]; d[o + 5] = f[B + 1] - f[A + 1]; d[o + 6] = f[B + 2] - f[A + 2];
+      d[o + 8] = f[C] - f[A]; d[o + 9] = f[C + 1] - f[A + 1]; d[o + 10] = f[C + 2] - f[A + 2];
+      if (UV.has(m)) {
+        this._u[o + 7] = 1 + this._uv.length / 4;
+        this._uv.push(f[A + 5], f[A + 6], f[B + 5], f[B + 6], f[C + 5], f[C + 6], 0, 0);
+      }
       this.count++;
     }
   }
-  // One buffer holds the nodes and then the triangles (a shader stage may bind only eight storage buffers, and the
-  // world tracer in ssr.js needs every one of them): `scene` binds it whole, with the first triangle at vec4 index
-  // triBase (on a 256-byte boundary, should a part ever be bound on its own) and the trees' grid at treeBase (0: none).
+  // Eight storage bindings are already in use. Nodes, triangles, sparse UVs
+  // and the tree grid share a buffer. All addresses count vec4s.
   build(standing, lamps) { return finish(this.building(standing, lamps)); }
   // (the same as a job: core/pieces.js)
   *building(standing, lamps = false) {
-    const p = yield* pack(this._f, this._u, this.count), trees = standing?.trees.length ? treeGrid(standing) : new Uint32Array(0);
-    const nodeVec4 = Math.ceil(p.nodes.length / 4 / 16) * 16, triVec4 = p.tris.length / 4;
-    const data = new Uint32Array((nodeVec4 + triVec4) * 4 + trees.length);
-    data.set(trees, (nodeVec4 + triVec4) * 4);
-    this.treeBase = trees.length ? nodeVec4 + triVec4 : 0;
-    data.set(new Uint32Array(p.nodes.buffer, p.nodes.byteOffset, p.nodes.length));
-    data.set(new Uint32Array(p.tris.buffer), nodeVec4 * 4);
-    this.scene = storageBuffer('rt-scene', data);
-    this.triBase = nodeVec4;
+    const p = yield* pack(this._f, this._u, this.count, null, 12);
     this._f = this._u = null;
-    if (lamps) {
-      const u = new Uint32Array(p.tris.buffer);
-      this.lamps = [];
-      for (let i = 0; i < p.triCount; i++) if ((u[i * 16 + 3] & 255) === SM.LAMP) this.lamps.push({ at: (nodeVec4 + i * 4) * 16, data: p.tris.slice(i * 16, i * 16 + 16) });
+    const trees = standing?.trees.length ? treeGrid(standing) : new Uint32Array(0);
+    const uv = this._uv, words = new Uint32Array(p.tris.buffer);
+    this.triBase = Math.ceil(p.nodes.length / 64) * 16;
+    const tex = this.triBase + p.tris.length / 4, end = tex + uv.length / 4;
+    const grid = trees.length ? Math.ceil(end / 4) * 4 : end;      // exactly representable in a float uniform
+    this.treeBase = trees.length ? grid : 0;
+    if (lamps) this.lamps = [];
+    for (let i = 7; i < p.tris.length; i += 12) {
+      const rel = words[i] - 1;
+      if (rel < 0) continue;
+      words[i] = tex + rel;
+      if (lamps && (words[i - 4] & 255) === SM.LAMP) {
+        this.lamps.push({ at: (tex + rel) * 16, data: new Float32Array(uv.slice(rel * 4, rel * 4 + 6)) });
+      }
     }
+    this.scene = storageBuffer('rt-scene', grid * 16 + trees.byteLength, dest => {
+      const data = new Uint32Array(dest);
+      writeNodes(data, p);
+      data.set(words, this.triBase * 4);
+      new Float32Array(dest).set(uv, tex * 4);
+      data.set(trees, grid * 4);
+    });
+    this._uv = null;
     return this;
   }
   // The lamps' light at level(their second coordinate) times what they were built with (build(standing, true)).
   dimLamps(level) {
     for (const { at, data } of this.lamps) {
-      const k = level(data[11]), now = data.slice();
-      now[7] *= k; now[12] *= k; now[14] *= k;
+      const k = level(data[1]), now = data.slice();
+      now[0] *= k; now[2] *= k; now[4] *= k;
       gpu.device.queue.writeBuffer(this.scene, at, now);
     }
   }
@@ -147,40 +173,134 @@ function lampPatches({ positions: P, normals: N, zones: Z, indices: I }) {
     [...mid.map((x) => x / area), zone, ...n, zone === ZONE.TAILLIGHT || zone === ZONE.RAINLIGHT ? factor(zone) : 1]);
 }
 
-// Store every model's hierarchy in one binding. Nodes come first, then triangles, with leaf
-// and child indices rebased so the tracer can use the same traversal for every model.
-// Before a model's root, read backwards: the number of its lamp patches, then the patches, each in the room of a node.
-function buildCarBlas(bodies) {
-  const models = bodies.map(packCarBlas), lamps = bodies.map(({ body }) => lampPatches(body));
-  const roots = new Uint32Array(models.length);
-  const triBase = models.reduce((sum, model, i) => sum + (model.nodeCount + 1 + lamps[i].length) * 2, 0);
-  const triCount = models.reduce((sum, model) => sum + model.triCount, 0);
-  const data = new Float32Array(triBase * 4 + triCount * 16), bits = new Uint32Array(data.buffer);
-  let node = 0, tri = 0;
-  for (let i = 0; i < models.length; i++) {
-    const model = models[i];
-    node += lamps[i].length + 1;
-    data[(node - 1) * 8] = lamps[i].length;
-    lamps[i].forEach((patch, k) => data.set(patch, (node - 2 - k) * 8));
-    roots[i] = node;
-    bits.set(new Uint32Array(model.nodes.buffer, model.nodes.byteOffset, model.nodes.length), node * 8);
-    bits.set(new Uint32Array(model.tris.buffer), triBase * 4 + tri * 16);
-    for (let j = node; j < node + model.nodeCount; j++) bits[j * 8 + 3] += bits[j * 8 + 7] ? tri : node;
-    node += model.nodeCount;
-    tri += model.triCount;
+const WINGS = 2, PANEL_JOBS = 128, PANEL_REACH = 1.2;
+// Keep the complete baked hierarchy for a car at rest. During a flip the
+// body walk skips its resting wing triangles. Each hinge gets a small tree
+// over those same records, walked with the ray in the hinge's rest frame.
+// Cut the tree along existing splits. A leaf can mix the wing with its
+// supports, so keep just the matching runs of triangle numbers.
+function wingTree({ nodes, tris }, wing, [, y, z]) {
+  const u = new Uint32Array(nodes.buffer), t = new Uint32Array(tris.buffer);
+  let nodeCount = 1;
+  function join(a, b) {
+    if (!a || !b) return a || b;
+    nodeCount += 2;
+    return { a, b };
   }
-  // Local model-space bounding box of each body hierarchy (the root node).
-  const bounds = models.map((model) => new Float32Array([model.nodes[0], model.nodes[1], model.nodes[2], model.nodes[4], model.nodes[5], model.nodes[6]]));
-  return { data: storageBuffer('rt-car-blas', data), roots, triBase, bounds };
+  function walk(node) {
+    const q = node * 8, first = u[q + 3], count = u[q + 7];
+    if (!count) return join(walk(first), walk(first + 1));
+    let out;
+    for (let i = first, end = first + count; i < end;) {
+      if (t[i * 16 + 3] >> 9 !== wing) { i++; continue; }
+      const start = i;
+      do { i++; } while (i < end && t[i * 16 + 3] >> 9 === wing);
+      out = join(out, { q, start, count: i - start });
+    }
+    return out;
+  }
+  const root = walk(0);
+  if (!root) return null;
+  const tree = new Float32Array(nodeCount * 8), bits = new Uint32Array(tree.buffer);
+  let next = 1;
+  function emit(part, i) {
+    const row = i * 8;
+    if (part.count) {
+      tree.set(nodes.subarray(part.q, part.q + 8), row);
+      bits[row + 3] = part.start; bits[row + 7] = part.count;
+      return;
+    }
+    const child = next;
+    bits[row + 3] = child; next += 2;
+    emit(part.a, child); emit(part.b, child + 1);
+    for (let k = 0; k < 3; k++) {
+      const j = child * 8 + k;
+      tree[row + k] = Math.min(tree[j], tree[j + 8]);
+      tree[row + k + 4] = Math.max(tree[j + 4], tree[j + 12]);
+    }
+  }
+  emit(root, 0);
+
+  // The outermost corner can sweep a full circle around the bearing.
+  // Beyond that plus a panel ray and its bias, reuse the resting cache.
+  const dy = Math.max(y - tree[1], tree[5] - y), dz = Math.max(z - tree[2], tree[6] - z);
+  const r = Math.hypot(dy, dz) + PANEL_REACH + 0.001;
+  for (let i = 0; i < tris.length; i += 16) {
+    const a = tris[i + 2], b = a + tris[i + 6], c = a + tris[i + 10];
+    if (Math.min(a, b, c) <= z + r && Math.max(a, b, c) >= z - r) t[i + 3] |= 256;
+  }
+  return { nodes: tree, nodeCount };
 }
 
-// WGSL shared by the tracers that walk the world (ssr.js: reflections and the cars' diffuse rays; ddgi.js: the probes):
-// the land, the forest, the sky and the venue's materials as a ray meets them. The including shader declares view,
-// ff (FarU), heightNear, nearInfo, forestMask, domeTex, signTex, lin, rep, and skyRad / domeUV (atmosphere.js).
-// What the trees near the circuit take from a ray and send back along it (rgb), and the share that passes them all (a);
-// treeT: how far they are. The including shader declares rtScene and rayCone (the angle one pixel spans). Each tree is judged once, where the ray comes nearest
-// to its stem (in the cell that holds that point): how much crown the ray crosses there, clumped by a noise about as
-// large as a branch, and the light on the crown's near side.
+// The current wings turn about the transverse axis. Rear trim and air
+// braking share a bearing and their signed angles add, as in cars.js.
+function packBody(model) {
+  const { body, articulations } = model, wings = [];
+  const tag = new Uint8Array(256);
+  for (const a of articulations ?? []) {
+    const channel = AERO_CHANNELS.indexOf(a.channel);
+    if (channel < 0 || !a.angle || (!a.angle[0] && !a.angle[1])) continue;
+    if (!tag[a.part]) tag[a.part] = wings.push({ pivot: a.pivot, turns: [] });
+    const { pivot, turns } = wings[tag[a.part] - 1];
+    const axis = a.axis || [1, 0, 0];
+    if (wings.length > WINGS || !axis[0] || axis[1] || axis[2] || a.pivot[1] !== pivot[1] || a.pivot[2] !== pivot[2])
+      throw new Error('Expected up to two transverse aero pivots');
+    const sign = Math.sign(axis[0]);
+    turns.push({ channel, from: sign * a.angle[0], to: sign * a.angle[1] });
+  }
+  // packCarBlas keeps all bits of the material word. Bits 0–7 select the
+  // material, bit 8 marks panels within reach of a wing, bits 9+ name it.
+  const zones = wings.length ? Uint16Array.from(body.zones, (z, i) => z | (tag[body.parts[i]] << 9)) : body.zones;
+  const packed = packCarBlas({ ...model, body: { ...body, zones } });
+  const parts = wings.map((w, i) => wingTree(packed, i + 1, w.pivot));
+  return { ...packed, wings, parts };
+}
+
+// One vec4 per node. Just before the root store [lamp count, scales.xyz],
+// preceded by the lamp patches in reverse order. Align sibling pairs to 32 bytes.
+function buildCarBlas(bodies) {
+  const models = bodies.map(packBody), lamps = bodies.map(({ body }) => lampPatches(body));
+  const roots = new Uint32Array(models.length);
+  // A full binary tree has an odd node count. Its header makes the block even.
+  const triBase = models.reduce((sum, m, i) => sum + m.nodeCount + 1 + lamps[i].length * 2 +
+    m.parts.reduce((n, part) => n + (part ? part.nodeCount + 1 : 0), 0), 0);
+  const triCount = models.reduce((sum, model) => sum + model.triCount, 0);
+  if (triCount > 1 << 20) throw new RangeError('Car triangles exceed panel cache key');
+  const bounds = ({ nodes: a }) => new Float32Array([a[0], a[1], a[2], a[4], a[5], a[6]]);
+  const storage = storageBuffer('rt-car-blas', triBase * 16 + triCount * 64, dest => {
+    const data = new Float32Array(dest), bits = new Uint32Array(dest);
+    let node = 0, tri = 0;
+    function add(tree, lights = []) {
+      node += lights.length * 2 + 1;
+      const root = node, row = (node - 1) * 4, scale = data.subarray(row + 1, row + 4);
+      data[row] = lights.length;
+      for (let a = 0; a < 3; a++) {
+        const span = Math.max(Math.abs(tree.nodes[a]), Math.abs(tree.nodes[a + 4]), 0.01);
+        scale[a] = 2 ** Math.floor(Math.log2(32767 / span));
+      }
+      lights.forEach((patch, k) => data.set(patch, row - 8 * (k + 1)));
+      writeNodes(bits, tree, node, tri, scale);
+      node += tree.nodeCount;
+      return root;
+    }
+    models.forEach((model, i) => {
+      roots[i] = add(model, lamps[i]);
+      model.parts.forEach((tree, j) => {
+        if (tree) Object.assign(model.wings[j], { root: add(tree), bounds: bounds(tree) });
+      });
+      bits.set(new Uint32Array(model.tris.buffer), triBase * 4 + tri * 16);
+      tri += model.triCount;
+    });
+  });
+  // 2 MiB of tagged visibility samples shared by all models, plus a separate bounded queue (ssr.js).
+  const panels = storageBuffer('rt-panel-access', 8 + PANEL_JOBS * 8 + (2 << 20));
+  return { data: storage, roots, triBase, bounds: models.map(bounds), wings: models.map(m => m.wings), panels };
+}
+
+// SSR and DDGI share this land, venue and forest traversal. Supply view, ff, heightNear, nearInfo,
+// forestMask, domeTex, signTex, lin, rep, skyRad/domeUV, rtScene and pixel angle rayCone.
+// Evaluate a tree in the cell nearest its stem, once per ray. Path length and branch-scale noise
+// set extinction. Return near-side light, transmittance in alpha and distance in treeT.
 const WGSL_RT_TREES = /* wgsl */`
 var<private> treeT: f32 = 1e9;
 fn traceTrees(ro: vec3f, rd: vec3f, tMax: f32, base: u32, up: vec3f) -> vec4f {
@@ -259,10 +379,8 @@ fn groundH(xz: vec2f) -> f32 {
   let res = vec2f(textureDimensions(heightNear));
   return groundHAtUV(nearUV(xz), res, vec2i(res) - 1);
 }
-// Distance along the ray to the ground, or -1. Rays heading down close in on the surface like Newton steps; rays
-// heading up (off the road, toward a bank or a crest) march with growing steps and need the land to rise clearly
-// above them, so the few centimetres between the height map and the road mesh never read as a hit. h0: the height
-// map at ro (groundHFast); top: a bound on the land's height, above which a rising ray stops.
+// Return ground distance or −1. Downhill use Newton steps from h0 (groundHFast at ro).
+// Uphill grow steps until top, allowing for centimetres of road mesh and height-map disagreement.
 fn traceGround(ro: vec3f, rd: vec3f, tMax: f32, top: f32, h0: f32) -> f32 {
   let down = rd.y < -0.02;
   let bias = select(0.3, 0.02, down);
@@ -344,13 +462,21 @@ fn groundAlbedo(hp: vec3f) -> vec3f {
   let ga = mix(vec3f(0.055, 0.08, 0.03), vec3f(0.02, 0.035, 0.016), wood);
   return mix(vec3f(0.058, 0.0575, 0.057) * mix(1.0, 0.6, sat(view.misc.w * 1.6)), ga, smoothstep(-0.2, 0.4, info.x));
 }
-// Average colour (alb), glow (emis) and sheen (f0) of each static material at a venue triangle: static.js draws the
-// detail, a ray needs the tone. bits: the triangle's packed word (material, tint); uv: interpolated (boards, lamps);
-// lamps: whether a lamp's own emitter glows (the probes leave it out: its light reaches every surface through the lamp
-// list already).
-${WGSL_BELT}
-struct VenueMat { alb: vec3f, emis: vec3f, f0: f32 }
-fn venueMaterial(bits: u32, uv: vec2f, lamps: bool) -> VenueMat {
+// Average static material response from packed tint and interpolated UVs. Probes omit
+// lamp emission because they already sample the lamp list.
+${WGSL_VENUE_DETAIL}
+struct VenueMat { alb: vec3f, emis: vec3f, f0: f32, n: vec3f }
+fn venueMaterial(base: u32, hit: RtHit, rd: vec3f, lamps: bool) -> VenueMat {
+  let t = base + u32(hit.tri) * 3u;
+  let e = rtScene[t + 1u];
+  let n = normalize(cross(e.xyz, rtScene[t + 2u].xyz));
+  var uv = vec2f(0.0);
+  let at = bitcast<u32>(e.w);
+  if (at != 0u) {
+    let ab = rtScene[at];
+    uv = ab.xy * (1.0 - hit.u - hit.v) + ab.zw * hit.u + rtScene[at + 1u].xy * hit.v;
+  }
+  let bits = bitcast<u32>(rtScene[t].w);
   let m = i32(bits & 0xffu);
   let tint = vec3f(f32((bits >> 8u) & 0xffu), f32((bits >> 16u) & 0xffu), f32((bits >> 24u) & 0xffu)) / 255.0;
   let dusk = smoothstep(0.11, 0.015, view.fog.w);          // (the sun's own elevation: at night the light is the moon)
@@ -370,22 +496,25 @@ fn venueMaterial(bits: u32, uv: vec2f, lamps: bool) -> VenueMat {
   else if (m == ${SM.LAMP}) { if (lamps) { emis = tint * uv.x * mix(dusk, 1.0, step(0.5, uv.y)); } else { alb = vec3f(0.3); } }
   else if (m == ${SM.SCREEN}) { alb = vec3f(0.02); if (lamps) { emis = vec3f(0.09, 0.11, 0.13) * 260.0; } }
   else if (m == ${SM.MATRIX}) {
-    let flag = view.prevDt.y;                                               // (as static.js)
     alb = vec3f(0.014);
-    if (lamps && (flag < -0.5 || (flag > 0.5 && fract(view.camPos.w * 2.0) < 0.5))) { emis = select(vec3f(0.008, 1.0, 0.105), vec3f(1.0, 0.49, 0.008), flag > 0.5) * 0.454 * mix(14500.0, 3200.0, dusk); }
+    if (lamps) { emis = panelLight(tint.r) * 0.454 * mix(14500.0, 3200.0, dusk); }
   }
   else if (m == ${SM.SIGN}) { alb = textureSampleLevel(signTex, lin, uv, 2.0).rgb * tint; emis = alb * dusk * 24.0; }
   else if (m == ${SM.LED}) { let lc = textureSampleLevel(signTex, lin, uv, 2.0).rgb * tint; alb = lc * select(0.85, 0.12, view.venue.x > 0.0); emis = lc * view.venue.x; }
+  else if (m == ${SM.BAY}) { alb = vec3f(0.27); }
   else if (m == ${SM.ASPHALT}) { alb = vec3f(0.07) * tint; }
+  else if (m == ${SM.APRON}) {
+    // Secondary rays see at least one grating period. Average the slots and the rubber noise.
+    let fw = max(0.059, 2.0 * hit.t * view.misc.y / (view.size.y * max(abs(rd.y), 0.14)));
+    alb = pitApron(uv.y, fw, 0.07 * tint, 0.5, 0.48).rgb;
+  }
   else if (m == ${SM.CURTAIN}) { alb = vec3f(0.08); f0 = 0.04; emis = vec3f(0.09, 0.07, 0.05) * mix(30.0, 370.0, dusk); }
   else if (m == ${SM.SOFFIT} || m == ${SM.WING}) { alb = tint * 0.95; }
   // (fabric: an eighth of the sun on it leaves the other side, static.js)
   else if (m == ${SM.MEMBRANE}) { alb = tint * 0.95; emis = view.sunColor.rgb * (0.125 / PI * max(view.sunDir.y, 0.0) * view.sunDir.w * (1.0 - dusk)); }
-  return VenueMat(alb, emis, f0);
+  return VenueMat(alb, emis, f0, select(n, -n, dot(n, rd) > 0.0));
 }`;
 
-// WGSL: nearest hit of a ray with one hierarchy. rtTraceWgsl's `buf` names the storage array (array<vec4f>) that holds
-// the nodes from `root` on and the triangles from `triBase` on.
 const WGSL_RT_COMMON = /* wgsl */`
 struct RtHit { t: f32, tri: i32, u: f32, v: f32 }
 fn rtInv(rd: vec3f) -> vec3f { return 1.0 / select(rd, vec3f(1e-9), abs(rd) < vec3f(1e-9)); }
@@ -396,60 +525,89 @@ fn rtBox(ro: vec3f, inv: vec3f, bmin: vec3f, bmax: vec3f, tMax: f32) -> f32 {
   let n = max(max(tn.x, tn.y), max(tn.z, 0.0)); let f = min(min(tf.x, tf.y), min(tf.z, tMax));
   return select(1e30, n, n <= f);
 }`;
-// any = true: an occlusion test. It returns the first hit it meets (not the nearest), which answers "is anything in
-// the way" exactly while skipping the rest of the walk.
-// A binary tree has at most two nodes per triangle. At 32 bytes/node
-// plus 64 bytes/triangle the 1 GiB binding limit implies < 2^24 nodes,
-// including when several models share a buffer. Save the (positive)
-// entry distance's IEEE exponent in the remaining byte. Only equal
-// exponents need another box test when the closest hit moves inward.
-// The any-hit test never shortens its ray and needs only the index.
-// exitWithin (m): back faces nearer than this are passed through. A ray that starts on a car's drawn surface is
-// traced against the car's reduced mesh, which lies a centimetre or two off the drawn one: where it lies outside,
-// the ray starts inside it and its first hit is the inside of the very panel it left, at once. Which pixels do
-// depends on the sub-pixel jitter, so the paint's reflection changed pattern from frame to frame.
-// pass: a WGSL condition on the triangle at `b` under which the ray goes through it.
-const rtTraceWgsl = (name, buf, any = false, exitWithin = 0, pass = '') => /* wgsl */`
-fn ${name}(ro: vec3f, rd: vec3f, tMax: f32, root: u32, triBase: u32) -> RtHit {
-  var hit = RtHit(tMax, -1, 0.0, 0.0);
-  let inv = rtInv(rd);
-  var node = root;
-  if (rtBox(ro, inv, ${buf}[node * 2u].xyz, ${buf}[node * 2u + 1u].xyz, tMax) >= 1e30) { return hit; }
+// Car boxes live in a 16-bit grid. Scale the ray once and keep distances in metres.
+// Carry a descriptor directly for body rays and any-hit queries. The larger venue
+// tree stores entry exponents for nearest-hit pruning, testing boxes again on ties.
+const WGSL_CAR_BOX = /* wgsl */`
+fn bodyData(i: u32) -> vec4f { return bitcast<vec4f>(carBlas[i]); }
+fn bodyBox(q: vec4u, o: vec3f, inv: vec3f, limit: f32) -> f32 {
+  let lo = vec3f(q.xyz & vec3u(65535)) - 32768.0;
+  let hi = vec3f(q.xyz >> vec3u(16)) - 32768.0;
+  return rtBox(o, inv, lo, hi, limit);
+}
+fn spinWing(v: vec3f, cs: vec2f) -> vec3f {
+  return vec3f(v.x, v.yz * cs.x + vec2f(-v.z, v.y) * cs.y);
+}
+fn wingTurn(car: u32, tb: u32) -> vec4f {
+  if (ru.cars[car].lo.w > 0.0) {
+    let part = carBlas[tb].w >> 9u;
+    if (part != 0u) { return ru.wings[car * ${WINGS}u + part - 1u].turn; }
+  }
+  return vec4f(1.0, 0.0, 0.0, 0.0);
+}`;
+
+// Skip back faces within back metres when a jittered origin falls inside
+// a simplified panel. The pass predicate skips transparent triangle b.
+function rtTraceWgsl(name, buf, any = false, pass = '') {
+  const car = buf === 'carBlas', direct = car || any;
+  const tri = at => car ? `bodyData(${at}).xyz` : `rtScene[${at}].xyz`;
+  return /* wgsl */`
+fn ${name}${car ? 'Part' : ''}(ro: vec3f, rd: vec3f, ${car ? 'best: RtHit' : 'tMax: f32'}, root: u32, triBase: u32${car ? ', moved: bool, back: f32' : ''}) -> RtHit {
+  var hit = ${car ? 'best' : 'RtHit(tMax, -1, 0.0, 0.0)'};
+  ${car ? `let scale = bodyData(root - 1u).yzw;
+  let o = ro * scale; let inv = rtInv(rd) / scale;
+  let r = carBlas[root];
+  if (bodyBox(r, o, inv, hit.t) >= 1e30) { return hit; }
+  var node = r.w;` : `let inv = rtInv(rd);
+  let r0 = rtScene[root * 2u]; let r1 = rtScene[root * 2u + 1u];
+  if (rtBox(ro, inv, r0.xyz, r1.xyz, tMax) >= 1e30) { return hit; }
+  var node = ${any ? 'bitcast<u32>(r1.w)' : 'root'};`}
   var stack: array<u32, 32>;
   var sp = 0;
   for (var it = 0; it < 384; it++) {
-    let n0 = ${buf}[node * 2u]; let n1 = ${buf}[node * 2u + 1u];
-    let cnt = bitcast<u32>(n1.w); let lf = bitcast<u32>(n0.w);
+    let desc = ${direct ? 'node' : 'bitcast<u32>(rtScene[node * 2u + 1u].w)'};
+    let cnt = desc >> 27u; let lf = desc & 0x07ffffffu;
     if (cnt > 0u) {
       for (var i = 0u; i < cnt; i++) {
-        let b = triBase + (lf + i) * 4u;
-        let e1 = ${buf}[b + 1u].xyz; let e2 = ${buf}[b + 2u].xyz;
+        let b = triBase + (lf + i) * ${car ? 4 : 3}u;
+        let e1 = ${tri('b + 1u')}; let e2 = ${tri('b + 2u')};
         let pv = cross(rd, e2); let det = dot(e1, pv);
         // Combine the rejection tests so adjacent SIMD lanes stay together.
         // Degenerate triangles still need a finite reciprocal before rejection.
         let parallel = abs(det) < 1e-12;
-        let idet = 1.0 / select(det, 1.0, parallel); let tv = ro - ${buf}[b].xyz;
+        let idet = 1.0 / select(det, 1.0, parallel); let tv = ro - ${tri('b')};
         let u = dot(tv, pv) * idet;
         let qv = cross(tv, e1); let v = dot(rd, qv) * idet;
         if (parallel | (u < 0.0) | (u > 1.0) | (v < 0.0) | (u + v > 1.0)) { continue; }
         let t = dot(e2, qv) * idet;
-        if (t > 1e-4 && t < hit.t${exitWithin > 0 ? ` && (det > 0.0 || t > ${exitWithin.toFixed(3)})` : ''}${pass && ` && !(${pass})`}) { hit = RtHit(t, i32(lf + i), u, v);${any ? ' return hit;' : ''} }
+        if (${car ? `(t > 1e-4) & (t < hit.t) & ((det > 0.0) | (t > back))` : 't > 1e-4 && t < hit.t'}) {
+          ${car ? `if ((moved & (carBlas[b].w >= 512u))${pass && ` | (${pass})`}) { continue; }
+          ` : ''}hit = RtHit(t, i32(lf + i), u, v);${any ? ' return hit;' : ''}
+        }
       }
     } else {
-      let da = rtBox(ro, inv, ${buf}[lf * 2u].xyz, ${buf}[lf * 2u + 1u].xyz, hit.t);
-      let db = rtBox(ro, inv, ${buf}[lf * 2u + 2u].xyz, ${buf}[lf * 2u + 3u].xyz, hit.t);
+      ${car ? `let a = carBlas[lf]; let b = carBlas[lf + 1u];
+      let da = bodyBox(a, o, inv, hit.t); let db = bodyBox(b, o, inv, hit.t);` :
+      `let a = rtScene[lf * 2u + 1u]; let b = rtScene[lf * 2u + 3u];
+      let da = rtBox(ro, inv, rtScene[lf * 2u].xyz, a.xyz, hit.t);
+      let db = rtBox(ro, inv, rtScene[lf * 2u + 2u].xyz, b.xyz, hit.t);`}
       if (min(da, db) < 1e30) {
         let left = da <= db;
         let far = max(da, db);
-        if (far < hit.t && sp < 32) {
-          stack[sp] = select(lf, lf + 1u, left)${any ? '' : ' | ((bitcast<u32>(far) << 1u) & 0xff000000u)'};
+        ${direct ? `let l = bitcast<u32>(a.w); let r = bitcast<u32>(b.w);
+        if (sp < 32) {
+          stack[sp] = select(l, r, left);
+          sp += i32(far < hit.t);
+        }
+        node = select(r, l, left);` : `if (far < hit.t && sp < 32) {
+          stack[sp] = select(lf, lf + 1u, left) | ((bitcast<u32>(far) << 1u) & 0xff000000u);
           sp++;
         }
-        node = select(lf + 1u, lf, left);
+        node = select(lf + 1u, lf, left);`}
         continue;
       }
     }
-    ${any ? `if (sp == 0) { break; }
+    ${direct ? `if (sp == 0) { break; }
     sp--;
     node = stack[sp];` : `var found = false;
     if (hit.t == tMax) {
@@ -462,7 +620,7 @@ fn ${name}(ro: vec3f, rd: vec3f, tMax: f32, root: u32, triBase: u32) -> RtHit {
         let e = entry & 0xff000000u;
         if (e <= closest) {
           let candidate = entry & 0xffffffu;
-          if (e < closest || rtBox(ro, inv, ${buf}[candidate * 2u].xyz, ${buf}[candidate * 2u + 1u].xyz, hit.t) < hit.t) {
+          if (e < closest || rtBox(ro, inv, rtScene[candidate * 2u].xyz, rtScene[candidate * 2u + 1u].xyz, hit.t) < hit.t) {
             node = candidate; found = true; break;
           }
         }
@@ -471,6 +629,27 @@ fn ${name}(ro: vec3f, rd: vec3f, tMax: f32, root: u32, triBase: u32) -> RtHit {
     if (!found) { break; }`}
   }
   return hit;
-}`;
+}
+${car ? `// Test the complete assembly at rest. Only an actuated car needs more than
+// one root. Distances stay in metres, so carry one nearest hit between roots.
+fn ${name}(ro: vec3f, rd: vec3f, tMax: f32, root: u32, car: u32, back: f32) -> RtHit {
+  let count = u32(ru.cars[car].lo.w);
+  var hit = RtHit(tMax, -1, 0.0, 0.0);
+  for (var k = 0u; k <= count; k++) {
+    var o = ro; var d = rd; var r = root;
+    if (k != 0u) {
+      let wing = ru.wings[car * ${WINGS}u + k - 1u];
+      if (wing.lo.w == 0.0 || rtBox(ro, rtInv(rd), wing.lo.xyz, wing.hi.xyz, hit.t) >= hit.t) { continue; }
+      let inv = vec2f(wing.turn.x, -wing.turn.y);
+      o = spinWing(ro - vec3f(0.0, wing.turn.zw), inv);
+      d = spinWing(rd, inv);
+      r = u32(wing.lo.w);
+    }
+    hit = ${name}Part(o, d, hit, r, u32(ru.head.y), k == 0u && count > 0u, back);
+    ${any ? 'if (hit.tri >= 0) { return hit; }' : ''}
+  }
+  return hit;
+}` : ''}`;
+}
 
-export { LAMP_ZONES, RtScene, lampPatches, buildCarBlas, treeGrid, WGSL_RT_COMMON, WGSL_RT_TREES, WGSL_WORLD, rtTraceWgsl };
+export { WINGS, PANEL_REACH, PANEL_JOBS, LAMP_ZONES, RtScene, lampPatches, buildCarBlas, treeGrid, WGSL_CAR_BOX, WGSL_RT_COMMON, WGSL_RT_TREES, WGSL_WORLD, rtTraceWgsl };

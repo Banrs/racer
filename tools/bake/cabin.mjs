@@ -129,6 +129,16 @@ function fitGlassCurve(pts, g) {
   return M.map((row) => clamp(row[5], -2.5, 2.5));
 }
 
+// Connected pieces by shared indices, independent of vertex and triangle order.
+export function meshIslands({ zones, indices: I }) {
+  const n = zones.length;
+  const par = new Int32Array(n);
+  for (let i = 0; i < n; i++) par[i] = i;
+  const root = (x) => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
+  for (let t = 0; t < I.length; t += 3) { const a = root(I[t]); par[root(I[t + 1])] = a; par[root(I[t + 2])] = a; }
+  return root;
+}
+
 // The windscreen's wiper in a model's body, to swing it in the rain (WIPER_PART, the vertex shader's wiperTurn): the
 // pieces lying along the glass (up to 10 cm off its plane, and at most 3 cm under it, where the real pane curves
 // away from the plane, but for the arm's drop into the cowl to its spindle below the foot of the glass; none of it
@@ -138,10 +148,7 @@ function findWiper(m, g) {
   const B = m.body, P = B.positions, Z = B.zones, I = B.indices, n = Z.length;
   if (!P || !I) return null;
   const [by, bz, sy, sz, xlo, xhi, L] = g;
-  const par = new Int32Array(n);
-  for (let i = 0; i < n; i++) par[i] = i;
-  const root = (x) => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
-  for (let t = 0; t < I.length; t += 3) { const a = root(I[t]); par[root(I[t + 1])] = a; par[root(I[t + 2])] = a; }
+  const root = meshIslands(B);
   const comps = new Map(), uv = new Float32Array(n * 2);
   for (let v = 0; v < n; v++) {
     const r = root(v), dy = P[v * 3 + 1] - by, dz = P[v * 3 + 2] - bz, d = sz * dy - sy * dz, w = sy * dy + sz * dz, u = P[v * 3];

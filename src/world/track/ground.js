@@ -56,9 +56,9 @@ function groundPages({tiles, field, marks}) {
   return data;
 }
 
-const GROUND_SHADER = /* wgsl */`
-@group(1) @binding(6) var<storage,read> ground: array<u32>;
-fn number(k:u32)->f32 {return bitcast<f32>(ground[k]);}
+// Road shading and meadow planting read the same four texels across page seams.
+const fieldLookup = (group, binding) => /* wgsl */`
+@group(${group}) @binding(${binding}) var<storage,read> ground: array<u32>;
 fn mapPage(p:vec2f)->u32 {
   let ij=vec2i(floor(p/16.0))-vec2i(i32(ground[0]),i32(ground[1]));
   if (any(vec2u(ij)>=vec2u(ground[2],ground[3]))) { return 0u; }
@@ -67,6 +67,35 @@ fn mapPage(p:vec2f)->u32 {
 fn fieldFetch(base:u32, i:u32)->u32 {
   return (ground[base+(i>>2u)]>>((i&3u)*8u))&255u;
 }
+fn fieldCorners(page:u32,uv:vec2f)->vec4u {
+  let ij=vec2u(uv);
+  let a=ij.x+34u*ij.y;
+  let b=ground[4]+(page-1u)*289u;
+  return vec4u(fieldFetch(b,a),fieldFetch(b,a+1u),fieldFetch(b,a+34u),fieldFetch(b,a+35u));
+}
+struct Blend {d:vec4f, label:vec4u, mask:vec2f, gravel:f32}
+fn fieldBlend(c:vec4u,uv:vec2f)->Blend {
+  let tag=c&vec4u(15u);
+  let soft=tag==vec4u(10u);
+  let fine=c>>vec4u(4u);
+  let label=select(tag,select(vec4u(0u),vec4u(1u),fine>=vec4u(8u)),soft);
+  let t=fract(uv);
+  let w=vec4f(1.0-t.x,t.x,1.0-t.x,t.x)*vec4f(1.0-t.y,1.0-t.y,t.y,t.y);
+  // In the few soft margins the high nibble is the gravel share.
+  // Sample in exactly the same coordinates as SurveyRoad.cover.
+  let share=select(vec4f(label),vec4f(fine)/15.,soft);
+  let gravel=select(-1.,dot(w,share),any(soft)&&all(label<vec4u(2u)));
+  // Decide ties in the packed units before the conversion to metres.
+  let d=w*select(vec4f(fine)-.5,abs(2.*vec4f(fine)-15.),soft);
+  let full=dot(d,vec4f(1.0));
+  let g=2.0*dot(d,select(vec4f(0.),vec4f(1.),label==vec4u(1u)))-full;
+  let h=2.0*dot(d,select(vec4f(0.),vec4f(1.),label>=vec4u(2u)))-full;
+  return Blend(d*.042,label,vec2f(g,h)*.042,gravel);
+}`;
+
+const GROUND_SHADER = /* wgsl */`
+${fieldLookup(1,6)}
+fn number(k:u32)->f32 {return bitcast<f32>(ground[k]);}
 fn fieldColor(tag:u32)->vec3f {
   switch(tag) {
     case 3u: {return vec3f(.79,.79,.75);}
@@ -82,10 +111,7 @@ struct Field {mask:vec2f, paint:vec4f, gravel:f32}
 fn groundField(page:u32,p:vec2f,px:f32)->Field {
   if (page==0u) { return Field(vec2f(-1.),vec4f(0.),-1.); }
   let uv=fract(p/16.0)*32.0+.5;
-  let ij=vec2u(uv);
-  let a=ij.x+34u*ij.y;
-  let b=ground[4]+(page-1u)*289u;
-  let c=vec4u(fieldFetch(b,a),fieldFetch(b,a+1u),fieldFetch(b,a+34u),fieldFetch(b,a+35u));
+  let c=fieldCorners(page,uv);
   // With four saturated distances the whole filter footprint lies
   // inside one material. Preserve the fractional path at loose edges.
   if (c.x>=240u && c.x<250u && all(c==vec4u(c.x))) {
@@ -94,20 +120,9 @@ fn groundField(page:u32,p:vec2f,px:f32)->Field {
     if(c.x==242u){return Field(vec2f(-1.,1.),vec4f(0.),-1.);}
     return Field(vec2f(-1.,1.),vec4f(fieldColor(c.x-240u),1.),-1.);
   }
-  let tag=c&vec4u(15u);
-  let soft=tag==vec4u(10u);
-  let fine=c>>vec4u(4u);
-  let label=select(tag,select(vec4u(0u),vec4u(1u),fine>=vec4u(8u)),soft);
-  let t=fract(uv);
-  let w=vec4f(1.0-t.x,t.x,1.0-t.x,t.x)*vec4f(1.0-t.y,1.0-t.y,t.y,t.y);
-  // In the few soft margins the high nibble is the gravel share.
-  // Sample in exactly the same coordinates as SurveyRoad.cover.
-  let share=select(vec4f(label),vec4f(fine)/15.,soft);
-  let gravel=select(-1.,dot(w,share),any(soft)&&all(label<vec4u(2u)));
-  let d=w*select(vec4f(fine)-.5,abs(2.*vec4f(fine)-15.),soft)*.042;
-  let full=dot(d,vec4f(1.0));
-  let g=2.0*dot(d,select(vec4f(0.),vec4f(1.),label==vec4u(1u)))-full;
-  let h=2.0*dot(d,select(vec4f(0.),vec4f(1.),label>=vec4u(2u)))-full;
+  let mixAt=fieldBlend(c,uv);
+  let d=mixAt.d; let full=dot(d,vec4f(1.0));
+  let label=mixAt.label;
   var color=vec4f(0.);
   if (label.x>2u && all(label==vec4u(label.x))) {
     color=vec4f(fieldColor(label.x),1.);
@@ -131,7 +146,7 @@ fn groundField(page:u32,p:vec2f,px:f32)->Field {
     }
     color=vec4f(rgb,smoothstep(-aa,aa,2.0*total-full));
   }
-  return Field(vec2f(g,h),color,gravel);
+  return Field(mixAt.mask,color,mixAt.gravel);
 }
 
 fn linesAt(p:vec2f, page:u32, gx:vec2f,gy:vec2f)->vec4f {
@@ -198,4 +213,4 @@ fn linesAt(p:vec2f, page:u32, gx:vec2f,gy:vec2f)->vec4f {
   return result;
 }`;
 
-export { groundPages, GROUND_SHADER };
+export { groundPages, fieldLookup, GROUND_SHADER };

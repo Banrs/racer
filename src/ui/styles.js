@@ -46,22 +46,23 @@ const UI_CSS = /* css */`
 .ag-sec.on{opacity:1;visibility:visible;transition:opacity .35s ease}
 .ag-scrim{position:absolute;inset:0;opacity:0;transition:opacity .45s ease}
 .ag:is([data-screen="boot"],[data-screen="error"]) .ag-scrim{opacity:1;background:var(--night)}
-.ag[data-screen="title"] .ag-scrim{opacity:1;background:
-  linear-gradient(90deg,rgba(var(--n),.88),rgba(var(--n),.72) 23%,rgba(var(--n),.25) 51%,transparent 74%),
-  linear-gradient(0deg,rgba(var(--n),.88),transparent 31%,transparent 76%,rgba(var(--n),.38))}
 .ag[data-screen="film"]:not(:has(.ag-film.out)) .ag-scrim,.ag[data-screen="intro"]:not(:has(.ag-intro.bare)) .ag-scrim{opacity:1;transition:opacity .6s ease .2s;background:linear-gradient(0deg,rgba(var(--n),.92),rgba(var(--n),.55) 34%,transparent 64%)}
 .ag[data-screen="pause"] .ag-scrim{opacity:1;background:rgba(var(--n),.72);backdrop-filter:blur(8px) saturate(.8)}
 .ag[data-screen="results"] .ag-scrim{opacity:1;background:rgba(var(--n),.84);backdrop-filter:blur(8px) saturate(.8)}
 /* black over the picture while a race is set up behind it, or the title */
-.ag-cover{position:absolute;inset:0;background:#000;opacity:0;pointer-events:none;transition:opacity .9s ease}
-.ag-cover[data-kind]{opacity:1;transition:opacity .26s ease-in}
+.ag-cover{position:absolute;inset:0;background:#000;opacity:0;pointer-events:none;transition:opacity .55s ease}
+.ag-cover[data-kind]{opacity:1;transition:opacity .1s ease-out}
 
 /* ---- the frame of the title, the pause, loading and an error: the mark above, the page, the prompts below. A menu's
    heading stands at one height whichever page is open. */
-:is(.ag-title,.ag-boot,.ag-error,.ag-pause).ag-sec{display:grid;grid-template-rows:1.76rem minmax(0,1fr) auto;grid-template-columns:minmax(0,1fr);overflow:hidden;isolation:isolate}
-.ap-content{grid-row:2;display:flex;flex-direction:column;gap:1.15rem;min-height:0;width:min(100%,41.5rem);padding:2.2rem 0 1rem}
+:is(.ag-title,.ag-boot,.ag-error,.ag-pause).ag-sec{display:grid;grid-template-rows:1.76rem minmax(0,1fr) auto;--menu:41.5rem;grid-template-columns:minmax(0,1fr);overflow:hidden;isolation:isolate}
+.ap-content{grid-row:2;display:flex;flex-direction:column;gap:1.15rem;min-height:0;width:min(100%,var(--menu));padding:2.2rem 0 1rem}
 .ap-content:has([data-page="main"]){justify-content:center;gap:1.4rem;padding:0}
-.ag-title::before{content:"";position:absolute;inset:0;z-index:-1;opacity:0;transition:opacity .2s ease;background:linear-gradient(90deg,rgba(var(--n),.76),rgba(var(--n),.62) 36%,transparent 69%)}
+/* Keep the shaded area with the text, including as the title fades over the departing car. */
+.ag-title{--end:calc(var(--pl) + var(--menu));--u:min(1rem,1.33vw);background:
+  linear-gradient(101deg,rgba(var(--n),.91),rgba(var(--n),.82) calc(var(--pl) + 31 * var(--u)),rgba(var(--n),.7) calc(var(--pl) + 42 * var(--u)),rgba(var(--n),.14) calc(var(--pl) + 61 * var(--u)),transparent calc(var(--pl) + 74 * var(--u))),
+  linear-gradient(0deg,rgba(var(--n),.9),rgba(var(--n),.64) calc(var(--pb) + 5rem),transparent calc(var(--pb) + 14rem),transparent 84%,rgba(var(--n),.76))}
+.ag-title::before{content:"";position:absolute;inset:0;z-index:-1;opacity:0;transition:opacity .2s ease;background:linear-gradient(101deg,rgba(var(--n),.76) var(--end),transparent calc(var(--end) + 22rem))}
 .ag-title:not(:has([data-page="main"]))::before{opacity:1}
 .ag-title:has([data-page="main"]) .ap-back,.ag-title:not(:has(.step)) .ap-adjust{display:none}
 .ap-course{position:absolute;right:var(--pr);bottom:var(--pb);display:flex;align-items:center;gap:1.3rem;text-align:right;text-shadow:0 1px 6px #000}
@@ -140,7 +141,7 @@ const UI_CSS = /* css */`
 .ag-hint>span:not(.current){visibility:hidden}
 
 /* The title's first page: the ways to race are type on the picture, what else there is stands in one line of a smaller scale */
-.ag-menu[data-page="main"]{display:grid;grid-template-columns:repeat(3,max-content) minmax(0,1fr);align-content:start;column-gap:2.6rem;padding:0}
+.ag-menu[data-page="main"]{display:grid;grid-template-columns:repeat(3,max-content) minmax(0,1fr);grid-auto-rows:max-content;align-content:start;column-gap:min(2.6rem,2.5vw);padding:0}
 [data-page="main"] .ag-row{min-height:0;width:max-content;padding:0;border:none;background:none;text-shadow:0 2px 12px rgba(1,6,14,.44)}
 [data-page="main"] .ag-row.focus{color:var(--glow)}
 [data-page="main"] .ag-row :is(.sum,.go){display:none}
@@ -149,9 +150,9 @@ const UI_CSS = /* css */`
 [data-page="main"] .ag-row:not(.quick)::after{content:"";position:absolute;top:20%;bottom:20%;right:.18em;width:.54em;transform:skewX(-23deg);
   background:linear-gradient(90deg,currentColor 0 37%,transparent 37% 56%,currentColor 56%);opacity:0;transition:opacity .12s}
 [data-page="main"] .ag-row.focus::after{opacity:1}
-[data-page="main"] .ag-row.quick{margin-top:2rem;gap:.54em;min-height:2.8rem;font-size:1.36rem;font-weight:620}
+[data-page="main"] .ag-row.quick{margin-top:2rem;gap:.54em;min-height:2.8rem;font-size:min(1.36rem,max(12px,1.9vw));font-weight:620}
 [data-page="main"] .quick .lab{padding:0}
-[data-page="main"] .quick.focus .lab{text-decoration:underline;text-underline-offset:.3em;text-decoration-thickness:.1em}
+[data-page="main"] .quick.focus .lab{color:var(--glow-hot);text-decoration:underline;text-underline-offset:.3em;text-decoration-thickness:.1em}
 [data-page="main"] .quick svg{width:1.18em;fill:none;stroke:currentColor;stroke-width:1.72;stroke-linejoin:round;stroke-linecap:round}
 
 /* ---- loading, and an error: the dusk over the Alps (front.js drawAlps). The course's trace and the rule below show one progress. */
@@ -244,16 +245,20 @@ const UI_CSS = /* css */`
 .rs-row.prov :is(.pl,.tt){color:var(--ink-dim)}
 
 /* ---- upright and narrow screens: the picture above, the page at its foot */
-@media (max-width:960px){.ag-title:not(:has([data-page="main"])) .ap-course{display:none}}
-@media (max-aspect-ratio:6/5),(max-width:760px){
-  .ag-title{--v:4.6vh}
-  .ag[data-screen="title"] .ag-scrim{background:linear-gradient(0deg,rgba(var(--n),.96),rgba(var(--n),.67) 48%,rgba(var(--n),.24) 88%,rgba(var(--n),.67))}
-  .ag-title::before{background:rgba(var(--n),.66)}
+@media (max-width:960px),(max-aspect-ratio:3/2){.ag-title:not(:has([data-page="main"])) .ap-course{display:none}}
+@media (max-aspect-ratio:6/5){
+  .ag-title{--v:4.6vh;background:linear-gradient(rgba(var(--n),.85),rgba(var(--n),.67) calc(var(--pt) + 2rem),transparent 29%)}
+  .ag-title::before{background:rgba(var(--n),.75)}
   .ap-content{padding-top:2rem}
-  .ap-content:has([data-page="main"]){justify-content:flex-end;padding-bottom:3vh}
+  .ap-content:has([data-page="main"]){align-self:end;max-height:100%;width:100%;position:relative;padding-bottom:3vh}
+  .ap-content:has([data-page="main"])::before{content:"";position:absolute;inset:-19vh calc(-1 * var(--pr)) -9rem calc(-1 * var(--pl));z-index:-1;
+    background:linear-gradient(transparent,rgba(var(--n),.74) 19vh,rgba(var(--n),.94))}
   .ag-title:has([data-page="main"]){grid-template-rows:1.76rem minmax(0,1fr) 5.6rem}
+  [data-page="main"] .ag-row:not(.quick){font-size:min(3.75rem,10.4vw,5.35vh)}
   .ap-course{right:auto;left:var(--pl);flex-direction:row-reverse;text-align:left}
   .ag-title:has([data-page="main"]) .ag-help{display:none}
+}
+@media (max-aspect-ratio:6/5),(max-width:760px){
   .bt-course{grid-template-columns:1fr;align-content:center;gap:5vh}
   .bt-course .ap-plan{height:min(51vw,31vh)}
   .rs-wrap{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);gap:1.4rem}
@@ -282,10 +287,13 @@ const UI_CSS = /* css */`
 }
 @media (max-height:530px) and (min-aspect-ratio:6/5){
   .ap-content{padding:1rem 0 0;gap:.5rem}
-  [data-page="main"] .ag-row:not(.quick){font-size:2.7rem}
+  .ag-title .ap-content:has([data-page="main"]){gap:.5rem}
+  [data-page="main"] .ag-row:not(.quick){font-size:min(2.7rem,8vh)}
   [data-page="main"] .ag-row.quick{margin-top:.6rem}
   .ag-pause .ag-hint{display:none}
 }
+@media (max-width:580px) and (min-aspect-ratio:6/5){.ag-title .ap-course{display:none}}
+@media (max-height:320px) and (min-aspect-ratio:6/5){.ag-title .ap-course,.ag-title .ag-hint{display:none}}
 @media (pointer:coarse){.ag-help{display:none}}
 
 ${HUD_CSS}

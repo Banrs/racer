@@ -432,14 +432,14 @@ class Volumetrics {
 
   get enabled() { return this.quality !== 'low'; }
 
-  // Below −2, evening stores solar hours minus 24. Radiation fog peaks near dawn and lifts by 10:00. Rainfall
+  // Below −2, evening stores solar hours minus 24. Radiation fog peaks near dawn and has lifted before a morning race (07:00). Rainfall
   // (mm/h) mixes the air, with a gradual transition through drizzle (Whiteman 2000).
   setClock(t) { this._clock = t; this._valley(); }
   setWeather(rate) { this._rain = rate > 0 ? rate : 0; this._valley(); }
   _valley() {
     const h = this._clock < -2 ? this._clock + 24 : -1;
     const s = (a, b, x) => { const k = Math.min(Math.max((x - a) / (b - a), 0), 1); return k * k * (3 - 2 * k); };
-    this.valleyFog = h < 0 ? 0 : s(2, 5, h) * (1 - s(7.5, 10, h)) * (1 - s(FOG_RAIN[0], FOG_RAIN[1], this._rain));
+    this.valleyFog = h < 0 ? 0 : s(2, 5, h) * (1 - s(5, 6.75, h)) * (1 - s(FOG_RAIN[0], FOG_RAIN[1], this._rain));
   }
 
   async init() {

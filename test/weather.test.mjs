@@ -7,6 +7,7 @@ import { vTerminal, pupilOf, CAP_VOLUME, MIN_RESOLVED, PANE_BINS, PaneRain } fro
 import { lensRays } from '../src/render/lens.js';
 import { LensWater } from '../src/render/windscreen.js';
 import { faintest, reachOf } from '../src/render/rain.js';
+import { TIME_OF_DAY } from '../src/core/sun.js';
 import { Volumetrics } from '../src/render/volumetrics.js';
 import { LANES, REFERENCE_FILM, sweptFilm } from '../src/world/track/drainage.js';
 import { course } from './helpers.mjs';
@@ -323,4 +324,7 @@ test('the morning valley fog fades with the rain rather than switching off at a 
   vol.setWeather(0.3); assert.ok(vol.valleyFog > 0.5 && vol.valleyFog < 1, 'a light shower thins it');
   vol.setWeather(10); assert.equal(vol.valleyFog, 0, 'the Rain setting: none, as before');
   vol.setWeather(0); vol.setClock(0); assert.equal(vol.valleyFog, 0, 'and none in the evening, whatever the weather');
+  for (const { arc } of Object.values(TIME_OF_DAY)) for (const t of arc) {
+    vol.setClock(t); assert.equal(vol.valleyFog, 0, `a dry race at ${t} has no fog bank on the track`);
+  }
 });

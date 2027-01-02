@@ -78,7 +78,7 @@ shader compilation, the main loop and the scene transitions. For software-only b
 | `render/quality.js` | Tiers, pixel budgets, Auto |
 | `render/` light | `lighting.js`, `lights.js`, `headlights.js`, `shadows.js`, `carProfile.js`, `carshade.js`, `reflectance.js`, `ssao.js`, `gi.js`, `ddgi.js`, `ssr.js`, `surroundings.js`, `rtscene.js` with `bvh.js` |
 | `render/` sky, air | `atmosphere.js`, `clouds.js`, `farfield.js`, `volumetrics.js`, `airflow.js`, `lightning.js` |
-| `render/` water, particles | `world/track/drainage.js`, `rain.js`, `rainPhysics.js`, `windscreen.js`, `particles.js`, `tracks.js` |
+| `render/` water, particles | `world/track/drainage.js`, `rain.js`, `rainPhysics.js`, `windscreen.js`, `bodyWater.js`, `particles.js`, `tracks.js` |
 | `render/` objects | `cars.js`, `carsurface.js`, `carlivery.js`, `heattint.js`, `tyremarks.js`, `tyreshape.js` (a loaded tyre), `carlod.js`, `coverage.js`, `cabinMotion.js`, `people.js`, `static.js`, `crowdatlas.js`, `mirrors.js`, `textures.js`, `materials.js`, `fardepth.js`, `studioroom.js` |
 | `render/` display | `post.js`, `fsr3.js`, `heat.js`, `localexposure.js`, `cameraResponse.js`, `paused.js` |
 
@@ -136,7 +136,7 @@ optionally `cullView`, `cullGround`, `drawLamp`, `finishDepth`, `skipMirror`, `d
 | --- | --- | --- |
 | Albedo | `rgba8unorm-srgb` | Linear RGB stored as sRGB. Alpha holds 7-bit metallic |
 | Normal | `rgba8unorm` | Octahedral X and Y high bytes, roughness, two low nibbles (12 bits per axis) |
-| Material | `rgba8unorm` | Tag, model parameter, sky visibility, cavity depth or log emission |
+| Material | `rgba8unorm` | Tag, model parameter (two four-bit numbers on leaves, `leafParam`), sky visibility, cavity depth or log emission |
 | Velocity | `rg16float` | Current minus previous UV, with projection jitter removed |
 
 Bit 6 marks emitters. In the low six bits, codes 0–7 are world models, 8–23 group lit and coated
@@ -570,7 +570,7 @@ from the depth of the film it meets (`sweptFilm`) and its speed; what is too dee
 the road** is what the road's shape leaves there: at load `drainage.js` sends the run-off down the surveyed cross-falls and
 gradients, and `filmDepth` turns the metres that drain through a place, its fall and the rain's rate into a depth. Only where
 it lies almost level does the water stand in the hollows of the surface (`swell`). The chase camera sits in its own car's spray: `chaseWater` in `common.js` thins
-it along the line of sight to the body. [LIGHTING.md](LIGHTING.md) explains the water on the glass.
+it along the line of sight to the body. [LIGHTING.md](LIGHTING.md) explains the water on the glass and on the bodywork.
 
 **Post** (`Post.run`): FSR → motion blur → rain → lens and windscreen water → exposure meter → bloom →
 local exposure grid → glare → film curve to the canvas. The CPU's exposure estimate sets a band; the GPU meter moves inside it.

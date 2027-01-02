@@ -990,7 +990,7 @@ ${wgslCatmull5('histCR', 'vec4f', (uv) => `textureSampleLevel(histColor, lin, ${
   var smn = vec4f(1e9); var smx = vec4f(-1e9); var ssum = vec4f(0.0); var sw = 0.0;
   var vmn = 1.0; var vmx = 0.0;
   var m1 = vec4f(0.0); var m2 = vec4f(0.0); var s1 = vec4f(0.0); var s2 = vec4f(0.0); var sn = 0.0;
-  var cd = vec4f(0.0); var cur = vec4f(0.0);
+  var cd = vec4f(0.0); var cur = vec4f(0.0); var beside = vec3f(0.0);      // the nearest sky sample: front, shaft term, weight
   for (var j = -1; j <= 1; j++) { for (var i = -1; i <= 1; i++) {
     let q = clamp(tp + vec2i(i, j), vec2i(0), tmax);
     let c = textureLoad(traceColor, q, 0);
@@ -999,14 +999,13 @@ ${wgslCatmull5('histCR', 'vec4f', (uv) => `textureSampleLevel(histColor, lin, ${
     mn = min(mn, c); mx = max(mx, c); m1 += c; m2 += c * c;
     vmn = min(vmn, k.g); vmx = max(vmx, k.g);
     if (k.b > 0.75) {
-      // A cut has no history. Reconstruct it from the sky taps already in registers. Offset the
-      // separable kernel for Medium's interleaved samples, so each half-res pixel has its own centre.
-      var w = 1.0 / f32(1 + i * i + j * j);
-      if (cu.frame.w > 0.5) {
-        let delta = (vec2f(id.xy) - vec2f(tracePixel(vec2u(q)))) / vec2f(traceStep());
-        w = exp2(-2.0 * dot(delta, delta));
-      }
+      // Sky with no history (after a cut, or where a pillar or a tree has just moved off it) is reconstructed from the sky
+      // taps already in registers. Each pixel weighs them from its own centre: one that copied its tile's sample whole
+      // would leave a chequered trail behind everything that moves across the clouds.
+      let delta = (vec2f(id.xy) - vec2f(tracePixel(vec2u(q)))) / vec2f(traceStep());
+      let w = exp2(-2.0 * dot(delta, delta));
       smn = min(smn, c); smx = max(smx, c); ssum += c * w; sw += w;
+      if (w > beside.z) { beside = vec3f(k.rg, w); }
       s1 += c; s2 += c * c; sn += 1.0;
     }
   } }
@@ -1031,6 +1030,8 @@ ${wgslCatmull5('histCR', 'vec4f', (uv) => `textureSampleLevel(histColor, lin, ${
   // Silhouettes (Schneider 2017; Hillaire 2016): reconstruct occluded sky samples from sky neighbours only.
   let skyLike = cd.b > 0.75 || (cd.b < 0.25 && sw > 0.0);
   if (cd.b < 0.25 && sw > 0.0) { cur = ssum / sw; }
+  // (high ground with cloud in front of it holds a cloud too: under a storm's low deck that is most of what looks like sky)
+  let cloudy = skyLike || cd.b > 0.25;
   if (skyLike) { mn = smn; mx = smx; }
   var oc: vec4f; var od: f32; var ov: f32; var on = 1.0;
   if (valid) {
@@ -1060,20 +1061,24 @@ ${wgslCatmull5('histCR', 'vec4f', (uv) => `textureSampleLevel(histColor, lin, ${
     w = select(w, max(w, 1.0 / on), isNew);
     // Drop non-sky history and tighten blend where bilinear reprojection touches a tree/mountain silhouette (hv.y < 1).
     if (skyLike && hv.y < 0.95) { w = max(w, 1.0 - hv.y); }
-    if (skyLike && hN.b < 0.5) { w = 1.0; on = 1.0; }
+    // Uncovered sky: what stood before it left no cloud here, nor how far off one is, and the air is laid over a cloud by
+    // its distance (lighting.js). Take both from the samples around, for the pixels between the traced ones too.
+    let uncovered = cloudy && hN.b < select(0.25, 0.75, skyLike);
+    if (uncovered) { cur = select(cur, ssum / max(sw, 1e-6), skyLike); w = 1.0; on = 1.0; }
+    else if (cloudy && !skyLike) { w = max(w, 1.0 - 2.0 * hv.y); }
     oc = mix(hist, cur, w);
-    od = select(hd, cd.r, isNew);
+    od = select(select(hd, cd.r, isNew || uncovered), beside.x, skyLike && (uncovered || cd.b < 0.25));
     // (the shaft term is noisy per trace: it keeps a long history, clamped to the traced neighbourhood)
-    ov = mix(clamp(hv.x, vmn - 0.05, vmx + 0.05), cd.g, select(0.0, 0.15, isNew));
+    ov = select(mix(clamp(hv.x, vmn - 0.05, vmx + 0.05), cd.g, select(0.0, 0.15, isNew)), select(cd.g, beside.y, skyLike), uncovered);
   } else {
     let suv = min(uv * cu.dims.zw, cu.dims.zw - 0.5) / vec2f(textureDimensions(traceColor));
     oc = select(textureSampleLevel(traceColor, lin, suv, 0.0), ssum / max(sw, 1e-6), skyLike);
-    od = cd.r; ov = cd.g;
+    od = select(cd.r, beside.x, skyLike); ov = cd.g;
   }
   if (!skyLike && cd.b < 0.25) { oc = behind(dir); }
   textureStore(outColor, id.xy, half4(oc, vec4f(0.0, 0.0, 0.0, 1.0)));
-  // (b: 1 where this holds the sky's clouds; a: the draws in its history)
-  textureStore(outDepth, id.xy, finite4(vec4f(od, ov, select(0.0, 1.0, skyLike), on), vec4f(60.0, 1.0, 0.0, 1.0)));
+  // (b: 1 where this holds the sky's clouds, 0.5 those before high ground, 0 none; a: the draws in its history)
+  textureStore(outDepth, id.xy, finite4(vec4f(od, ov, select(select(0.0, 0.5, cloudy), 1.0, skyLike), on), vec4f(60.0, 1.0, 0.0, 1.0)));
 }`;
 
 const DOME_CS = /* wgsl */`

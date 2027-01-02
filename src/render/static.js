@@ -903,7 +903,7 @@ fn shadeVenue(in: VOut, cutout: bool) -> GOut {
     s.N = normalize(N + vec3f(0.0, (hash21(vec2f(floor(uv.y / 0.55), 3.0)) - 0.5) * 0.021 + 0.063 * rib, 0.0));
   } else {
     if (dot(N, toEye) < 0.0) { N = -N; }
-    s.albedo = tint; s.roughness = 0.7; s.N = N; s.model = ${MODEL.FOLIAGE}.0; s.param = 0.35;
+    s.albedo = tint; s.roughness = 0.7; s.N = N; s.model = ${MODEL.FOLIAGE}.0; s.param = leafParam(0.35, 1.0, 0.0);
   }
   if (${isAny('BARRIER', 'PIT', 'BELT')}) {
     // Splashes collect at the foot, runoff follows the vertical grain.

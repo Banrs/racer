@@ -874,6 +874,9 @@ function cameraWater(r) {
   const dry = app.behindGlass || g.camera.view === 'chase';
   const spray = pane || !dry ? glass.sprayAhead(g.race, driver, r.wetness, g.sprayDepths) : 0;
   const { amount, rate } = app.rainFx, dt = r.simDt, pupil = pupilOf(r), wind = app.fx?.wind;
+  // (the water on the bodywork takes them with the next frame's poses)
+  app.cars.spray = glass.sprayAhead(g.race, driver, r.wetness, g.sprayDepths);
+  if (wind) app.cars.wind = wind;
   lensWater.set(dry ? 0 : amount, driver.speed, dt, g.inCabin ? 'visor' : 'lens',
     dry ? 'glass' : g.camera.view, dry ? 0 : spray, rate, pupil, g.camera.world, driver, wind,
     r.fovY, r.main.data[V.venue + 3] / 60, !dry && r.wetness > 0.05 && app.fx?._volOn);

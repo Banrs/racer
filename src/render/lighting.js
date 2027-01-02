@@ -1177,42 +1177,43 @@ fn shadeLit(in: FsOut) -> vec4f {
   var layer = vec2f(0.0);
   if (foliage) {
     let openF = tsSun.x * cloudV;
+    // What of the sun gets through the crown to this leaf (leafParam in common.js). The shadow maps know the boughs near
+    // the camera; the crown's own depth shades the rest, out to the last tree that is drawn.
+    let byte = floor(param * 255.0 + 0.5);
+    let leaf = model == ${MODEL.FOLIAGE};
+    let passes = select(param, floor(byte / 16.0) / 15.0, leaf);
+    let crownSun = select(1.0, (byte % 16.0) / 15.0, leaf);
+    let unmapped = smoothstep(40.0, 150.0, dist);          // (where a shadow texel spans whole boughs)
     if (directOn) {
       // thin leaves: wrapped diffuse plus light transmitted from behind
       let wrap = sat((ndl + 0.3) / 1.3);
       let bk = sat(dot(ray, L)); let bk2 = bk * bk;
       let back = sat(-ndl) * 0.9 + (bk2 * bk2 * bk2) * 0.6;
-      let trans = albedo * vec3f(1.08, 1.25, 0.6) * back * param;      // (greener than what it reflects, not redder)
+      let trans = albedo * vec3f(1.08, 1.25, 0.6) * back * passes;      // (greener than what it reflects, not redder)
       direct = diffC / PI * wrap + spec * nl * 0.5;
       // Transmit roughly a fifth per metre of spruce. Preserve opaque blockers so only foliage glows.
       var through = shadow;
       if (sunUp && view.sunDir.w > 0.5 && luma(trans) > 1e-4 && shadow < 0.98 && openF > 0.0) {
         through = max(shadow, openF * exp(-sunThickness(p, noise) * 1.6));
       }
-      transSun = trans / PI * sunE * through;
+      transSun = trans / PI * sunE * min(through, max(shadow * (1.0 - unmapped), openF * sqrt(crownSun)));
+      direct *= mix(1.0, crownSun, 0.85 * unmapped);
     }
     let irrBack = textureSampleLevel(irrCube, lin, -N, 0.0).rgb;
-    // Foliage transmits about as much green light as it reflects (Gates et al., Applied Optics 4, 1965).
-    // A half-strength sky term on the far side keeps shaded crowns at ¼–⅓ sunlit brightness.
+    // Foliage transmits about as much green light as it reflects (Gates et al., Applied Optics 4, 1965): the sky behind a
+    // leaf comes through it, greener than what its face returns.
     ambient = diffC * ((irr * 0.85 + irrBack * 0.5) * ao + bounce * mix(ao, 1.0, 0.5));
     if (probes) { ambient = diffC * (gb.rgb * 0.85 * aoMB + irrBack * 0.5 * ao); }
+    if (leaf) { ambient += diffC * vec3f(1.08, 1.25, 0.6) * (irrBack + 0.35 * irr) * (1.1 * passes * ao * mat.b); }
     // (most of a leaf's reflection lobe sees the leaves around it, not the sky; a narrower lobe, as the water film on
     // a wet leaf gives (common.js wetSurface), is occluded less, as in the cone model of specular occlusion)
     envSpec *= mix(0.65, 0.4, smoothstep(0.2, 0.4, rough));
     dynRefl *= mix(0.65, 0.4, smoothstep(0.2, 0.4, rough));
-    // Soft illumination scattered from the surrounding leaves also reaches
-    // a crown under cloud. The baked accessibility gates the return in the
-    // interior. Leave the specular reflection from the wet cuticle alone.
-    if (model == ${MODEL.FOLIAGE}) {
-      let openSky = textureSampleLevel(irrCube, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
-      let canopy = cu.extra.z * mat.b * (0.45 + 0.55 * ao);
-      ambient += diffC * openSky * vec3f(0.24, 0.54, 0.21) * canopy;
-    }
-    // a crown in the sun is not black on its shaded side: needles pass the light on to one another. The share that
-    // reaches a shaded needle falls with how deep it sits (the baked occlusion), and none of it exists where the
-    // whole tree stands in the shadow of a mountain or under cloud.
-    if (model == ${MODEL.FOLIAGE} && sunUp && openF > 0.0) {
-      ambient += diffC / PI * vec3f(0.98, 1.06, 0.76) * sunE * (0.24 * mat.b * mat.b * openF * (1.0 - shadow));
+    // Leaves pass light on to one another. Scattered light goes deeper than the beam it came from (its extinction is that of
+    // absorption alone), and comes out yellower at every leaf. Where the whole tree stands in a mountain's shadow or under
+    // cloud there is none.
+    if (leaf && sunUp && openF > 0.0) {
+      ambient += diffC / PI * vec3f(0.98, 1.06, 0.76) * sunE * (0.3 * pow(crownSun, 0.35) * mat.b * mat.b * openF * (1.0 - shadow));
     }
   } else if (model == ${MODEL.ROAD}) {
     let dxN = dpdx(N); let dyN = dpdy(N);

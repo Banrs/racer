@@ -31,6 +31,17 @@ struct Sway { now: vec3f, id: u32, prev: vec3f, cuts: u32 }
 struct TypeI { lod: vec4f, imp: vec4f, look: vec4f, misc: vec4f, prof0: vec4f, prof1: vec4f, leaf: vec4f }
 // No two trees of a stand are as broad for their height: the plant's scale across and up
 fn stature(I: Inst) -> vec3f { let w = I.b.x * mix(0.8, 1.2, fract(I.b.z * 5.31)); return vec3f(w, I.b.x, w); }
+// How much of a light from direction L gets to a leaf through its own crown, and through the neighbours' where the tree
+// stands among others. The crown is taken as a unit ball of foliage: the leaf lies towards nc from its middle, as deep as
+// the baked access to the sky says, and the light thins along the path (Beer and Lambert).
+fn throughCrown(nc: vec3f, access: f32, L: vec3f, stand: f32, rise: f32) -> f32 {
+  let q = nc * (1.0 - 0.4 * (1.0 - sat(access)));
+  let b = dot(q, L);
+  let path = sqrt(max(b * b + 1.0 - dot(q, q), 0.0)) - b;
+  // (the outermost shoots stand clear, and the face a stand turns to the light is open to it)
+  let among = stand * (1.0 - rise) * (1.0 - 0.85 * smoothstep(0.0, 0.6, b));
+  return exp(-2.4 * max(path - 0.12, 0.0) - 1.4 * among / max(L.y, 0.25));
+}
 fn standAO(stand: vec2f, lh: f32) -> f32 { return 1.0 - stand.x * 0.6 * (1.0 - sat(lh / max(stand.y * 0.8, 1.0))); }`;
 
 // Wind follows Sousa and Zioma (GPU Gems 3, ch. 16 and 6). Main bending preserves radius and approximates stem
@@ -272,7 +283,7 @@ fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad, front: bool) -> 
     let leafN = normalize(Tn * nt.x - Bn * nt.y + up * nz);
     let Nl = select(-leafN, leafN, front);                      // the surface seen: the underside's is the opposite
     let conifer = layer <= ${FOLIAGE.PINE};
-    let wc = mix(select(0.3, 0.5, conifer), select(0.6, 0.72, conifer), smoothstep(12.0, 60.0, dist));
+    let wc = mix(select(0.22, 0.34, conifer), select(0.5, 0.62, conifer), smoothstep(12.0, 70.0, dist));
     // (the crown normal is folded into the visible side of the leaf first: blending a down-facing underside with an
     // up-facing crown normal gave a sideways normal that caught the sun's specular through the leaf as white specks;
     // a leaf lit from behind its visible face transmits, it does not reflect)
@@ -292,9 +303,13 @@ fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad, front: bool) -> 
     o.albedo = col;
     // (tn.w is the height of a texel within the branchlet: the twigs under the needles sit in their shade)
     // (the baked access falls off quickly behind the outer shoots: the gaps between a crown's masses are dark)
-    o.ao = pow(in.col.r, 0.85) * mix(0.5, 1.0, smoothstep(0.62, 0.84, tn.w));
+    o.ao = pow(in.col.r, 1.15) * mix(0.5, 1.0, smoothstep(0.62, 0.84, tn.w));
     o.rough = rough;
-    o.param = in.look.w * mix(${LEAF_THIN[0]}, ${LEAF_THIN[1]}, tn.z) * select(1.0, 0.3, layer == ${FOLIAGE.DEAD});
+    let rise = sat(in.lh / max(in.stand.y, 1.0));
+    o.param = leafParam(in.look.w * mix(${LEAF_THIN[0]}, ${LEAF_THIN[1]}, tn.z) * select(1.0, 0.3, layer == ${FOLIAGE.DEAD}),
+      throughCrown(Nv, in.col.r, view.sunDir.xyz, in.stand.x, rise), bayer4(in.pos.xy));
+    // (most of the sky's light comes from overhead: the underside of a crown has the whole of it above)
+    o.ao *= mix(0.62, 1.0, throughCrown(Nv, in.col.r, vec3f(0.0, 1.0, 0.0), 0.0, 1.0));
     o.model = ${MODEL.FOLIAGE}.0;
   } else {
     var mat = ${MAT.BARK};
@@ -595,7 +610,8 @@ fn impShade(in: IOut, offset: bool) -> GOutD {
   // plane through the crown's centre: the hull's bulge taken out), or the hull's own
   let ps = select(in.world, in.world - in.bul + normalize(view.camPos.xyz - in.world) * ((depthZ * 2.0 - 1.0) * in.dz.w), offset);
   // the mesh's own foliage roughness and translucency (types misc.z, look.w * leaf.x; see vegSurface)
-  s.roughness = in.stand.w; s.ao = albedo.a * standAO(in.stand.xy, ps.y - in.stand.z); s.model = ${MODEL.FOLIAGE}.0; s.param = in.look.w;
+  s.roughness = in.stand.w; s.ao = albedo.a * standAO(in.stand.xy, ps.y - in.stand.z); s.model = ${MODEL.FOLIAGE}.0;
+  s.param = leafParam(in.look.w, throughCrown(s.N, 1.35 * albedo.a, view.sunDir.xyz, in.stand.x, sat((ps.y - in.stand.z) / max(in.stand.y, 1.0))), bayer4(in.pos.xy));
   let g = packG(wetten(s, ps, false), velocityFrom(view.viewProjNJ * vec4f(ps, 1.0), view.prevViewProjNJ * vec4f(ps - in.dsw, 1.0)));
   let c = view.viewProj * vec4f(ps, 1.0);
   return GOutD(g.albedo, g.normal, g.material, g.velocity, sat(c.z / c.w));

@@ -513,6 +513,7 @@ var<private> lampless = false;
 var<private> seenGlow = false;     // set by seen for such a ray: something there gives light of its own
 var<private> closeTurn = 1.0;      // +1 or -1: which pair of rays asks
 var<private> hitOpen = 1.0;
+var<private> giDraw = vec2f(-1.0);   // set by gi: two random numbers, for how much sky the panel its ray meets can see
 
 // GGX visible-normal sample around the +Z axis (Heitz 2018), returned in tangent space
 fn sampleVNDF(Ve: vec3f, a: f32, u: vec2f) -> vec3f {
@@ -790,7 +791,7 @@ fn lampFace(zone: i32, ci: CarInst) -> vec3f {
   }
 }
 // The light a car sends back along a ray that met it at hp, from its material there.
-fn bodyMaterial(ch: CarHit, rd: vec3f) -> VenueMat {
+fn bodyMaterial(ch: CarHit, rd: vec3f, hp: vec3f) -> VenueMat {
   let ci = carInst[ch.car];
   var ca = vec3f(0.02); var ce = vec3f(0.0); var cf = 0.0; var mirrors = false;
   if (ch.kind == 1) {
@@ -835,7 +836,15 @@ fn bodyMaterial(ch: CarHit, rd: vec3f) -> VenueMat {
   if (!mirrors) { cf = -cf; }
   var cn = ch.n;
   if (dot(cn, rd) > 0.0) { cn = -cn; }
-  ${coat ? 'if (ch.kind == 1) { hitOpen = 0.15 + 0.85 * panelAccess(ch, ci); }' : ''}
+  ${coat ? 'if (ch.kind == 1) { hitOpen = 0.15 + 0.85 * panelAccess(ch, ci); }' : `// Inside a cabin or under a wing the sky does not reach every panel: one ray from the panel, drawn as its light falls,
+  // tells. What the car itself covers keeps what the dark lining returns.
+  if (ch.kind == 1 && giDraw.x >= 0.0) {
+    let w = sampleCosHemisphere(orthoBasis(cn), giDraw.x, giDraw.y);
+    let bt = transpose(instBasis(ci));
+    ownCar = ci.rig0.z > 0.5;
+    let at = bt * (hp + cn * 0.012 - instOrigin(ci));
+    hitOpen = select(1.0, 0.06, occCarBody(at, bt * w, 2.6, u32(ci.c0.x), u32(ch.car), 0.3).tri >= 0);
+  }`}
   return VenueMat(ca, ce, cf, cn);
 }
 // What a ray meets in the world and the radiance it sends back: the trees it passes through, over the nearest solid thing.
@@ -923,7 +932,7 @@ fn traceSolid(ro: vec3f, rd: vec3f, isGI: bool) -> vec3f {
     if (hp.y < ff.lake) { return lakeRad(rd, textureSampleLevel(irrSky, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb); }
     vm = VenueMat(groundAlbedo(hp), vec3f(0.0), 0.0, vec3f(0.0, 1.0, 0.0));
   } else if (kind == 2) {
-    vm = bodyMaterial(ch, rd);
+    vm = bodyMaterial(ch, rd, hp);
   } else {
     vm = venueMaterial(u32(ru.ext.x), vh, rd, !placeOnly);
   }
@@ -1280,6 +1289,7 @@ fn lensLight(p: vec3f, N: vec3f, car: i32, pick: f32) -> vec3f {
       }
     }
     if (!done) {
+      giDraw = fract(r.yx * vec2f(7.0, 11.0) + i * vec2f(0.7549, 0.5698) + frame * vec2f(0.6180, 0.4142));
       L = traceWorld(ro, w, true);
       let T = canopyPass(ro, w, worldT);
       if (T < 1.0) {

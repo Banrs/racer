@@ -69,14 +69,14 @@ fn paneAirflow(uv: vec2f, speed: f32, mode: f32, gust: vec2f, time: f32) -> vec2
     let aft = max(0.0, speed + gust.y) * (0.54 + 0.31 * uv.y);
     return vec2f(aft, 0.11 * aft - select(-1.0, 1.0, uv.x >= 0.5) * gust.x * 0.45);
   }
-  // Helmet visor or camera lens: radial shedding from stagnation center. A camera's window is the face of its pod,
-  // turned into the wind: the air over it is the stagnation flow, nothing at its middle and well under the car's speed
-  // at its rim (about half, as over the face of a blunt body); a helmet sits in the cockpit's wake, at about two thirds.
+  // Helmet visor or camera lens. A visor curves away from the wind: the flow parts low on it and is fast again a
+  // finger's breadth away. A camera's window would stand in dead air, so its pod blows ram air over it from the lower
+  // edge: water creeps at walking pace, and is gone as soon as the car is quick.
   let stag = select(vec2f(0.5, 0.5), vec2f(0.5, 0.38), mode < 1.5);
   let d = (uv - stag) * vec2f(max(U.gust.z, 1.0), 1.0);
   let dist = length(d) + 1e-4;
-  let radial = d / dist;
-  let k = select(0.5, 0.65, mode < 1.5) * smoothstep(0.03, 0.78, dist);
+  let radial = select(normalize(vec2f(d.x * 0.7, 1.0)), d / dist, mode < 1.5);
+  let k = select(0.55, 0.65 * dist / (dist + 0.09), mode < 1.5);
   // Local gusts displace the stagnation point and curve the runoff.
   let eddy = vec2f(sin(time * 3.7 + d.y * 8.0), cos(time * 3.1 + d.x * 7.0));
   return radial * (speed * k) + gust * (speed * 0.2) + eddy * (speed * 0.048) + U.frame0.xy;
@@ -205,6 +205,8 @@ struct GlassOut { @location(0) mask: vec4f, @location(1) normal: vec4f }
 }
 `;
 
+// How long the eye gathers a drop on the move (s): its streak on the glass
+const GAZE = 0.01;
 // ---- 2. Continuous Drop Simulation + Tile Binning + Persistent Rivulet Trail Map ----------------------------------
 const makeSimWgsl = (nDrops, tileX, tileY, maxTile, trailFormat) => /* wgsl */`
 const PI = 3.14159265358979;
@@ -447,7 +449,7 @@ fn overflowDepth() -> f32 {
   var targetVelM = vec2f(0.0);
   if (fMag > pinAccel) {
     let excess = fMag - pinAccel;
-    let runSpd = min(excess * 17400.0 * r * r, select(5.6, 0.6, mode > 0.5));
+    let runSpd = min(excess * 17400.0 * r * r, 5.6);
     let dir = accelM / max(fMag, 1e-6);
     let perp = vec2f(-dir.y, dir.x);
     let p = clamp(ij, vec2i(1), tDim - 2);
@@ -525,7 +527,7 @@ fn overflowDepth() -> f32 {
   let r = d.v.z;
   if (r <= 1e-6) { return; }
   let optical = select(max(r * d.v.w, 2.0 * r) + U.inlet.w * 1.1, r * d.v.w * 1.12 + U.inlet.w, U.env.w > 0.5);
-  let smear = select(0.0, length(d.v.xy * U.dims.xy) * U.frame0.w, U.env.w == 1.0 || U.env.w == 2.0);
+  let smear = length(d.v.xy * U.dims.xy) * select(${GAZE}, U.frame0.w, U.env.w == 1.0 || U.env.w == 2.0);
   let footprint = max(optical + smear, encounterRadius(d));
   let pad = vec2f(footprint) / U.dims.xy;
   let grid = vec2f(f32(TILE_X), f32(TILE_Y));
@@ -815,6 +817,8 @@ const LENS_MAX_TILE = LENS.maxTile;
 // Coverage and largest visible cap on the glass. sight is the way the eye looks along the pane,
 // oblique a cap's projection at that angle: the cosine to the normal, the half axis of its silhouette, its shift.
 const WGSL_BEADS = /* wgsl */`
+// How long the eye gathers a drop on the move (s)
+const GAZE = ${GAZE};
 struct Beads { point: vec2f, alpha: f32, radius: f32, peak: f32 }
 fn beadsAt(uv: vec2f, tid: u32, stride: u32, blur: f32, sight: vec2f, oblique: vec3f) -> Beads {
   var b: Beads;
@@ -825,19 +829,26 @@ fn beadsAt(uv: vec2f, tid: u32, stride: u32, blur: f32, sight: vec2f, oblique: v
     let st = d.v.w;
     var delta = (uv - d.p.xy) * U.dims.xy;
     delta += sight * ((oblique.x - 1.0) * dot(delta, sight) + r * oblique.z);
-    let limit = r * st + blur;
+    let velocity = d.v.xy * U.dims.xy;
+    let speed = length(velocity); let smear = speed * GAZE;
+    let limit = r * st + blur + smear;
     if (dot(delta, delta) >= limit * limit) { continue; }
+    // Its path while the eye gathers it: the same cap at every point, each for its share of the time.
+    if (speed > 0.001) {
+      let way = velocity / speed; let a = dot(delta, way);
+      delta -= way * clamp(a, -smear, 0.0);
+    }
+    let share = 2.0 * r / (2.0 * r + smear);
     delta += sight * (dot(delta, sight) * (1.0 / oblique.y - 1.0));
     // Use the equal-area disk of the footprint on the curved pane. The
     // trailing half stretches as on the visor, holding cap volume fixed.
-    let velocity = d.v.xy * U.dims.xy;
     let along = dot(delta, velocity);
     let scale = select(1.0, 1.0 / st, along < 0.0);
     let local = delta + velocity * (along * (scale - 1.0) / max(dot(velocity, velocity), 1e-10));
     let radius = r * pow(2.0 / (1.0 + st), 1.0 / 3.0);
     let p = local / radius;
     let aperture = (blur / radius) * sqrt(scale / oblique.y);
-    let coverage = footprint(p, aperture).x;
+    let coverage = footprint(p, aperture).x * share;
     if (coverage > b.peak) { b.peak = coverage; b.point = p; b.radius = aperture; }
     b.alpha += (1.0 - b.alpha) * coverage;
   }
@@ -921,6 +932,10 @@ ${bindings({
 })}
 
 fn toWorld(d: vec3f) -> vec3f { return U.frame0.xyz * d.x + U.frame1.xyz * d.y + U.frame2.xyz * d.z; }
+
+// The eye looks past the pane, so its pupil sees a disc of it, not a point: the middle and four places around it stand
+// for that disc.
+const PUPIL = array<vec2f, 5>(vec2f(0.0), vec2f(0.62, 0.24), vec2f(-0.24, 0.62), vec2f(-0.62, -0.24), vec2f(0.24, -0.62));
 
 // The water the blade drives ahead of it: a ridge along its leading edge, tallest against the rubber and thinning
 // ahead, as wide as the water it has gathered, broken into beads along the blade. xy slope (glass u, v), z cover.
@@ -1018,17 +1033,21 @@ ${WGSL_BEADS}
 
   // Trails and the water left at wiper reversals.
   let tStep = 1.0 / vec2f(textureDimensions(trailTex));
-  let trC = textureSampleLevel(trailTex, lin, uvC, 0.0);
-  let trailMask = smoothstep(0.08, 0.42, trC.r) * 0.34;
+  let reach = max(vec2f(blur) / U.dims.xy, 0.5 * tStep);
+  var tr: array<vec4f, 5>; var trC = vec4f(0.0); var wet = 0.0;
+  let bow = bladeBow(uvC, blur, tangent / grazing);
+  for (var k = 0; k < 5; k++) {
+    tr[k] = textureSampleLevel(trailTex, lin, uvC + PUPIL[k] * reach, 0.0);
+    trC += 0.2 * tr[k];
+    wet += 0.2 * max(smoothstep(0.08, 0.42, tr[k].r) * 0.34, smoothstep(0.009, 0.22, tr[k].a));
+  }
+  wet = max(wet, bow.z);
   // Unresolved area is volume × π/(CAP × effective radius). Poisson coverage accounts for overlaps.
   let mistArea = PI * (trC.g * 12.0) / (CAP * 28.0);
   let fineArea = trC.b * 18.0 * select(PI / (CAP * 175.0), U.catchment.z, U.catchment.z > 0.0);
   let haze = 1.0 - exp(-(mistArea + fineArea) * (semiAxis / grazing));
-  let bandMask = smoothstep(0.009, 0.22, trC.a);
   // Resolve three disjoint shares of the pupil. The blade or film lies
   // under the resolved drops. Mist covers a fraction of the rest.
-  let bow = bladeBow(uvC, blur, tangent / grazing);
-  let wet = max(trailMask, max(bandMask, bow.z));
   let film = wet * (1.0 - beads.alpha);
   let fog = haze * ((1.0 - beads.alpha) - film);
   let fade = edgeAA * U.env.z;
@@ -1039,17 +1058,20 @@ ${WGSL_BEADS}
   var col = vec3f(0.0);
   if (beads.alpha > 0.0) { col = windowLight(beads, into, axes) * beads.alpha; }
   if (film > 0.0) {
-    // Central differences in metres. Only film and the blade ridge need neighbours.
-    let trR = textureSampleLevel(trailTex, lin, uvC + vec2f(tStep.x, 0.0), 0.0);
-    let trL = textureSampleLevel(trailTex, lin, uvC - vec2f(tStep.x, 0.0), 0.0);
-    let trU = textureSampleLevel(trailTex, lin, uvC + vec2f(0.0, tStep.y), 0.0);
-    let trD = textureSampleLevel(trailTex, lin, uvC - vec2f(0.0, tStep.y), 0.0);
-    let trailSlope = vec2f(trL.r - trR.r, trD.r - trU.r) * (0.0005 / select(12.0, 52.0, door)) / (U.dims.xy * tStep);
-    let bandSlope = vec2f(trL.a - trR.a, trD.a - trU.a) * 0.0005 / (U.dims.xy * tStep);
-    let slope = mix(mix(trailSlope, bandSlope, bandMask), bow.xy, bow.z);
-    let exitRay = waterExit(into, normalize(vec3f(slope, 1.0)));
-    if (exitRay.w > 0.0) {
-      col += throughGlass(axes * exitRay.xyz, 0.17 * length(slope), 1e-5) * (exitRay.w * film);
+    // Central differences in metres at each place in the pupil. Water wets the glass it has just run over, so no film
+    // stands steeper than about 15 degrees.
+    for (var k = 0; k < 5; k++) {
+      let at = uvC + PUPIL[k] * reach;
+      let trR = textureSampleLevel(trailTex, lin, at + vec2f(tStep.x, 0.0), 0.0); let trL = textureSampleLevel(trailTex, lin, at - vec2f(tStep.x, 0.0), 0.0);
+      let trU = textureSampleLevel(trailTex, lin, at + vec2f(0.0, tStep.y), 0.0); let trD = textureSampleLevel(trailTex, lin, at - vec2f(0.0, tStep.y), 0.0);
+      let trailSlope = vec2f(trL.r - trR.r, trD.r - trU.r) * (0.0005 / select(12.0, 52.0, door)) / (U.dims.xy * tStep);
+      let bandSlope = vec2f(trL.a - trR.a, trD.a - trU.a) * 0.0005 / (U.dims.xy * tStep);
+      let steep = mix(mix(trailSlope, bandSlope, smoothstep(0.009, 0.22, tr[k].a)), bow.xy * (1.0 + 0.5 * PUPIL[k].x), bow.z);
+      let slope = steep / max(1.0, length(steep) / 0.27);
+      let exitRay = waterExit(into, normalize(vec3f(slope, 1.0)));
+      if (exitRay.w > 0.0) {
+        col += throughGlass(axes * exitRay.xyz, 0.12 + 0.3 * length(slope), 1e-4) * (0.2 * exitRay.w * film);
+      }
     }
   }
   if (fog > 0.0) {

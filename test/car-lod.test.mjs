@@ -116,7 +116,7 @@ test('far shadow cascades use car LOD 2 while near cascades keep 0 or 1', (t) =>
 test('one optical run batches every surface and leaves only the cockpit canopy to the rain mask', () => {
   const calls = [], optics = { canopy: 6, indexCount: 15 };
   const cars = new Cars({ dims: {}, wheel: { zones: [], positions: [] }, interiorCut: true }, 4);
-  cars.slots = [{ lensPipeline: {}, optics }];
+  cars.slots = [{ lensPipeline: {}, lensGroups: [], optics }];
   cars.runs = [[0, 0, 4]];
   const draw = () => cars.drawGlazing({ setPipeline() {}, setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {},
     drawIndexed(...args) { calls.push(args); } }, { atmo: {}, main: {}, textures: {} });

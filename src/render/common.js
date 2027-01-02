@@ -379,6 +379,9 @@ fn wetAmount(s: Surface, p: vec3f, occluded: bool) -> f32 {
   if (occluded && wet > 0.0) { wet *= rainExposure(p, s.N); }
   return wet;
 }
+// A leaf's two numbers share its param byte, four bits each: how much of the light behind it a leaf passes, and how much
+// of the sun reaches it through its own crown (d: a dither, 0..1).
+fn leafParam(passes: f32, sun: f32, d: f32) -> f32 { return (floor(sat(passes) * 15.0 + 0.5) * 16.0 + floor(sat(sun) * 15.0 + d)) / 255.0; }
 fn wetSurface(s0: Surface, wet: f32) -> Surface {
   var s = s0;
   if (wet <= 0.001) { return s; }

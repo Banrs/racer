@@ -44,9 +44,17 @@ test('both RB17 door windows follow independent hinges and mirrors look back fro
 
 test('runoff integrates travelled distance without moving old trails on braking or pause', () => {
   const cars = new Cars(car, 1);
+  // A millimetre bead holds on until the air drags harder than its pinned edge, then creeps, and runs as the speed rises.
+  cars.advanceWater(0, 25, 0.5);
+  assert.equal(cars.runoff[0], 0, 'at 90 km/h the bead stands');
+  const hold = cars.runoff[1];
   cars.advanceWater(0, 52, 0.5);
   const [wind, gravity] = cars.runoff;
-  assert.ok(Math.abs(wind - 0.225) < 1e-6 && gravity > 0);
+  assert.ok(wind > 0.02 && wind < 0.2, `${wind} m in half a second at 187 km/h`);
+  assert.ok(Math.abs(gravity - hold - 0.011) < 1e-6);
+  const fast = new Cars(car, 1);
+  fast.advanceWater(0, 83, 0.5);
+  assert.ok(fast.runoff[0] > 3 * wind, 'at 300 km/h it runs');
   cars.advanceWater(0, 0, 0.5);
   assert.equal(cars.runoff[0], wind);
   assert.ok(Math.abs(cars.runoff[1] - gravity - 0.011) < 1e-6);

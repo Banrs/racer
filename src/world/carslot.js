@@ -78,6 +78,7 @@ const ZONE = {
   FLOCK: 34,       // black flocking on top of a dash: next to no reflection, even at a glancing angle
   GRILLE: 35,      // open cooling screens, including the engine bay cover
   MARKER: 36,      // matte contrast targets on an aerofoil
+  CAGE: 37,        // the painted steel tube of a roll cage
 };
 // mirrorOptics entries select faces by centre inside a model-space box.
 // MIRROR defaults to flat. Set turn [across, up] in radians or radius in metres,

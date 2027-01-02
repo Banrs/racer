@@ -575,7 +575,7 @@ class Post {
     gpu.device.queue.writeBuffer(this.wheelUbo, 0, d, 0, 2 * BINS + n * 8);
   }
 
-  update(sunY, dt, cockpit = false) {
+  update(sunY, dt, cockpit = false, lampShare = 0) {
     const q = gpu.device.queue;
     const pu = this._postU, eu = this._expoU;
     this.peak = this.hdrOut ? this.hdrPeak() : 1;
@@ -584,7 +584,9 @@ class Post {
     pu.set(this.fixed ? [1, 1, 1] : DAYLIGHT, 4);        // (the garage's camera is set for its own lamps)
     pu[7] = this.hdrOut ? 1.055 * this.peak ** (1 / 2.4) - 0.055 : 1;
     q.writeBuffer(this.postU, 0, pu);
-    eu[0] = 2.38 + 5.42 * Math.min(1, Math.max(0, (sunY + 0.12) / 0.2)); eu[1] = Math.min(dt, 0.25); eu[2] = cockpit ? 1 : 0; eu[3] = this.fixed ? 1 : 0;
+    // How far above the incident light's estimate the meter may go: a moonlit field is meant to stay dark, a road under lamps
+    // is exposed for like a road by day, if never quite as far.
+    eu[0] = Math.max(2.38 + 5.42 * Math.min(1, Math.max(0, (sunY + 0.12) / 0.2)), 2.38 + 0.82 * lampShare); eu[1] = Math.min(dt, 0.25); eu[2] = cockpit ? 1 : 0; eu[3] = this.fixed ? 1 : 0;
     q.writeBuffer(this.expoU, 0, eu);
   }
 

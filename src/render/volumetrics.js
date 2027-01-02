@@ -336,7 +336,11 @@ fn transient(relative: vec3f, m: vec4f, fog: f32, sky: vec3f, bounce: vec3f) -> 
   var m = vec4f(0.0);
   if (su.info.y > 0.5) {
     m = textureLoad(sprayTex, vec3i(id), 0);
-    if (m.x > 0.0) { m.x *= chaseWater(centerOffset, view.follow); }
+    if (any(m > vec4f(0.0))) {
+      let clear = chaseWater(centerOffset, view.follow);
+      // (a burn-out keeps its body: no tunnel through smoke one could not see through)
+      m *= vec4f(clear, vec3f(mix(clear, 1.0, smoothstep(0.12, 0.5, m.y + m.z + m.w))));
+    }
   }
   let extra = transient(centerOffset, m, cur.w, sky, groundLight);
   let mixed = cur + finite4(extra, vec4f(0.0));

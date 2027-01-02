@@ -38,6 +38,8 @@ async function initGPU(canvas) {
     // the reflection rays read 17 textures (ssr.js builds a reduced shader where only the base 16 are allowed)
     maxSampledTexturesPerShaderStage: Math.min(L.maxSampledTexturesPerShaderStage, 24),
   };
+  // (a browser may run on the integrated graphics of a machine with a better card, and says so nowhere: the FPS counter does)
+  gpu.card = [adapter.info?.vendor, adapter.info?.architecture].filter(Boolean).join(' ');
   const device = await adapter.requestDevice({ requiredFeatures, requiredLimits });
   device.addEventListener('uncapturederror', (e) => report('gpu', e.error && e.error.message ? e.error.message : String(e.error)));
   // (a lost device is not recreated: gpu.onLost tells the player to reload)

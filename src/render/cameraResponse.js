@@ -242,9 +242,10 @@ fn possibleSource(q: vec2i, radius: f32) -> bool {
 // golden in the evening, a trace cool under cloud and in open shade (whose light is some 8000 K), as in a broadcast.
 const DAYLIGHT = [0.92, 1, 1.045];
 
-// The film curve (film below): f puts middle grey, 0.18, at 0.20 on the screen.
-const FILM = { s: 1.667, t: 0.9 };
-FILM.f = 0.18 ** FILM.s * (0.2 ** (-1 / FILM.t) - 1);
+// The film curve (film below): f puts middle grey, 0.18, at 0.20 on the screen. w is where the print's shoulder would end: a
+// little over the screen's white, so that a picture has a white in it. At 1 nothing in a sunlit scene ever reached it.
+const FILM = { s: 1.667, t: 0.9, w: 1.07 };
+FILM.f = 0.18 ** FILM.s * ((0.2 / FILM.w) ** (-1 / FILM.t) - 1);
 
 // The visor already has geometry and the HUD is aligned to the pinhole projection. Leave
 // straight lines straight. Apply dispersion, diffraction and the sensor response after AA.
@@ -263,7 +264,7 @@ ${wgslHeat(10, 11)}
 
 // Film: density over log exposure. Each channel's print is (q / (q + f))^t, q its exposure to the power s: s t is the
 // slope the shadows fall away with, about 1.5 as in a negative printed for a screen, and the shoulder is long: a white
-// wall in the sun stands at 0.8, four stops over middle grey at 0.95. It works in a slightly narrowed gamut (Troy Sobotka's AgX
+// wall in the sun stands at 0.85, four stops over middle grey at white. It works in a slightly narrowed gamut (Troy Sobotka's AgX
 // inset and its inverse), so a saturated surface drifts towards white as it overexposes, the way dye layers do, instead
 // of hitting the edge of sRGB one channel at a time.
 const FILM_IN = mat3x3f(0.842479, 0.0423282, 0.0423757, 0.0784336, 0.8784686, 0.0784336, 0.0792237, 0.0791661, 0.879143);
@@ -274,7 +275,7 @@ fn film(rgb: vec3f) -> vec3f {
   let peak = max(linear.x, max(linear.y, linear.z));
   let x = FILM_IN * linear;
   let q = pow(max(x, vec3f(1e-6)), vec3f(${FILM.s}));
-  let shown = pow(q / (q + ${FILM.f}), vec3f(${FILM.t}));
+  let shown = min(pow(q / (q + ${FILM.f}), vec3f(${FILM.t})) * ${FILM.w}, vec3f(1.0));
   ${hdr ? `// the same picture up to paper white, then the display's headroom for what is brighter
   let excess = max(x - 0.63, vec3f(0.0));
   let extension = 1.0 - pow(1.0 + 0.185 * excess, vec3f(-0.72));

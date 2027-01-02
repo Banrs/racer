@@ -369,3 +369,16 @@ test('Projector depth and frustum agree with the packed lamp even on a bank or n
     close(far[3] + pos.reduce((sum, v, i) => sum + far[i] * (v + 175 * dir[i]), 0), 0);
   }
 });
+
+test('the night meter reads the lit road, not the lamps, and does not go blind above them', () => {
+  const lights = Object.create(Lights.prototype), mast = (x, z) => ({ pos: [x, 20, z], dir: [0, -1, 0], cd: 400000, range: 120, outer: 70, inner: 50, kind: 1 });
+  lights.statics = [-60, -30, 0, 30, 60].flatMap(z => [mast(-12, z), mast(12, z)]);
+  const eye = [0, 1.5, 0], road = lights.roadLight(eye, 0, -1), around = lights.illuminanceAt(eye);
+  assert.ok(road > 0 && road < around, `${road} lx on the road, ${around} around the eye`);
+  // out of the lit stretch there is little, and from inside its end the road underfoot still counts
+  assert.ok(lights.roadLight([0, 1.5, -400], 0, -1) < 1);
+  assert.ok(lights.roadLight([0, 1.5, -60], 0, -1) > 0.3 * road);
+  // a camera over the lamps sees the same lit ground: its estimate stays within reach of the meter, a few times at most
+  const above = lights.roadLight([0, 32, 0], 0, -1);
+  assert.ok(above > 0.1 * road, `${above} lx from above, ${road} on the road`);
+});

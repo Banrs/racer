@@ -62,6 +62,28 @@ function markMirrorGlass(model) {
   model.mirrorOptics = spec.map(({ zone, ...optics }) => optics);
   return model;
 }
+// The 296's import calls its roll cage bare steel and the top of its dash the same laminate as the doors. A cage is painted,
+// and a dash under a raked windscreen is flocked or matt black, or the driver would see it in the glass: as lacquer it stood
+// there brighter than the road. Zones only, as above: the cage is one welded piece, the dash top what faces up ahead of the
+// instrument hood (which keeps its weave).
+function paintCabin({ positions: P, zones: Z, indices: I, ...rest }) {
+  const root = meshIslands({ zones: Z, indices: I, ...rest }), box = new Map();
+  for (let v = 0; v < Z.length; v++) {
+    if (Z[v] !== ZONE.MACHINED) continue;
+    const r = root(v), b = box.get(r) ?? box.set(r, [9, 9, 9, -9, -9, -9]).get(r);
+    for (let k = 0; k < 3; k++) { b[k] = Math.min(b[k], P[v * 3 + k]); b[3 + k] = Math.max(b[3 + k], P[v * 3 + k]); }
+  }
+  const cages = new Set([...box].filter(([, b]) => b[3] - b[0] > 1.2 && b[4] - b[1] > 0.6 && b[5] - b[2] > 1).map(([r]) => r));
+  if (cages.size !== 1) throw new Error(`the 296 has ${cages.size} roll cages`);
+  for (let v = 0; v < Z.length; v++) if (Z[v] === ZONE.MACHINED && cages.has(root(v))) Z[v] = ZONE.CAGE;
+  for (let t = 0; t < I.length; t += 3) {
+    const [a, b, c] = [I[t] * 3, I[t + 1] * 3, I[t + 2] * 3], at = (k) => (P[a + k] + P[b + k] + P[c + k]) / 3;
+    if (Z[I[t]] !== ZONE.CARBON || Math.abs(at(0)) > 0.74 || at(1) < 0.58 || at(1) > 0.8 || at(2) < -1.4 || at(2) > -0.95) continue;
+    const u = [0, 1, 2].map((k) => P[b + k] - P[a + k]), w = [0, 1, 2].map((k) => P[c + k] - P[a + k]);
+    const n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+    if (Math.abs(n[1]) > 0.5 * Math.hypot(...n)) Z[I[t]] = ZONE.FLOCK;        // (a triangle takes the zone of its first vertex)
+  }
+}
 // The SF-26 import sets the shift lamps along an arch, the outer ones 1.2 mm below the middle one. On the car they are in a
 // straight row. In the screen's plane, by its half extents: x the lamp's place from the middle, -1 to 1.
 const LAMP_ARCH = { ferrari_sf26: { half: 0.9036, drop: 0.0439 } };
@@ -172,7 +194,7 @@ function readScanned({ asset, ...meta }, raw) {
   if (model.id === 'ferrari_499p') prototypeBodywork(model.body);
   if (model.clearGlass) Object.assign(model, partPanes(model.body));
   model.body.lampRims = lampRims(model.body);
-  if (model.id === 'ferrari_296gt3') { gtCooling(model.body); gtBodywork(model.body); }
+  if (model.id === 'ferrari_296gt3') { paintCabin(model.body); gtCooling(model.body); gtBodywork(model.body); }
   return { model, pictures: [raw.subarray(at, at + livery), raw.subarray(at + livery)] };
 }
 

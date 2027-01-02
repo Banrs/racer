@@ -84,9 +84,12 @@ shader compilation, the main loop and the scene transitions. For software-only b
 
 ## 3. One frame
 
-`loop` in `main.js` runs on every display tick and decides whether to start a frame. At most two frames are in flight
-(`app.maxInflight`). If the GPU is still busy, the next frame starts about 4 ms before the GPU should be free, so the
-controls are read late. A frame started in a tick steps to the display's own time for it, not to the moment the callback ran
+`loop` in `main.js` runs on every display tick and decides whether to start a frame (`schedule`). Where the GPU is slower
+than the display, the end of a frame on the GPU decides too, or each frame would wait for a tick it has missed. If the GPU
+is still busy, the next frame starts about 4 ms before the GPU should be free, so the controls are read late. Two frames
+are in flight. Some browsers report a finished frame late, or once per refresh. The queue then looks full while the GPU
+stands idle, so the pacer tries every few seconds whether starting early, with a third frame in flight, makes more frames,
+and gives up its wait only for as long as it does (`PACE` in `quality.js`, `app.maxInflight` the ceiling). A frame started in a tick steps to the display's own time for it, not to the moment the callback ran
 (`tick`); a late frame and a network race use `performance.now()`. `startFrame` then runs:
 
 1. `flowTick` (`menuTick` with no race): polls input, drives menus and prompts, turns race events into messages and sounds, opens the results.

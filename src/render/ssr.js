@@ -810,6 +810,7 @@ fn bodyMaterial(ch: CarHit, rd: vec3f, hp: vec3f) -> VenueMat {
     else if (zone == ${ZONE.MARKER}) { ca = vec3f(0.42); cf = 0.04; }
     else if (zone == ${ZONE.TOWSTRAP}) { ca = vec3f(0.46, 0.013, 0.009); }
     else if (zone == ${ZONE.MACHINED}) { ca = vec3f(0.72, 0.74, 0.76); cf = 0.70; }
+    else if (zone == ${ZONE.CAGE}) { ca = vec3f(0.34); cf = 0.04; }
     else if (zone == ${ZONE.TEX}) {
       cf = 0.04;
       let own = unpack4x8unorm(carBlas[u32(ru.head.y) + u32(ch.part) * 4u + 3u].z);

@@ -426,6 +426,11 @@ fn coatPass(nl: f32, nv: f32, coat: f32) -> f32 {
 
 // ---- local lamps. Each lamp is loaded once, the range and cone tests run before the surface BRDF terms, projectors
 // read the frame packed on the CPU, and the per-pixel BRDF (aBase, road aggregate terms) is shared across all lamps.
+// How much of this pixel's base layer lies under lacquer. Light bends on its way in, so however flat it arrives it never
+// meets the base flatter than 42 degrees: without this, every panel seen along its length wore a pale veil, the base's own
+// grazing mirror, over its colour.
+var<private> gSunk = 0.0;
+fn underLacquer(c: f32) -> f32 { return mix(c, sqrt(1.0 - (1.0 - c * c) / 2.25), gSunk); }
 fn evalLamp(l: Light, index: i32, p: vec3f, N: vec3f, Vv: vec3f, diffC: vec3f, f0: vec3f, nv: f32, wrap: f32, layer: vec2f, aBase: f32, aggK: vec2f, reflector: bool) -> vec3f {
   let delta = l.pos.xyz - p;
   let d2 = dot(delta, delta);
@@ -446,7 +451,7 @@ fn evalLamp(l: Light, index: i32, p: vec3f, N: vec3f, Vv: vec3f, diffC: vec3f, f
   let center = sat(0.5 * length(hv));
   let shape = diskShape(N, hv, nv, radius * radius);
   let base = lampImage(shape, center, nv, cosine, radius, aBase);
-  let F = F_Schlick(f0, base.x);
+  let F = F_Schlick(f0, underLacquer(base.x));
   var diffReturn = 1.0;
   if (reflector && l.color.w > 1.5) {
     // C4 sheeting, 49 CFR 571.108 Table XVI-c. Fit the return at
@@ -1118,10 +1123,11 @@ fn shadeLit(in: FsOut) -> vec4f {
   if (model == ${MODEL.CLEARCOAT}) {
     let root = sqrt(clamp(f0, vec3f(0.0), vec3f(1.0)));
     let under = (vec3f(1.0) - 5.0 * root) / (vec3f(5.0) - root);
-    f0 = mix(f0, under * under, param * smoothstep(0.1, 0.25, rough));
+    gSunk = param * smoothstep(0.1, 0.25, rough);
+    f0 = mix(f0, under * under, gSunk);
   }
   let diffC = albedo * (1.0 - metal);
-  let returnE = envBRDF(f0, rough, nv);
+  let returnE = envBRDF(f0, rough, underLacquer(nv));
   env *= specOcclusion(nv, aoSpec, rough) * horizon * horizon;
   if (model == ${MODEL.CLEARCOAT} && rtgi && gOwnCar >= 0 && ssrBase.a < 0.999) {
     let flakes = flakeLight(p, N, R, nv, rough, gb.rgb, aoS);
@@ -1165,7 +1171,7 @@ fn shadeLit(in: FsOut) -> vec4f {
     let hlv = L + Vv;
     sunShape = diskShape(N, hlv, nv, SUN_AREA / PI);
     vh = sat(0.5 * length(hlv));
-    F = F_Schlick(f0, vh);
+    F = F_Schlick(f0, underLacquer(vh));
     // (the matt ground, turf and thatch and earth, is deep in stalks and crumbs that hide its glancing reflection)
     let matt = select(1.0, 1.0 - 0.85 * smoothstep(0.84, 0.92, rough), model == ${MODEL.LIT});
     spec = F * (diskLobe(sunShape, a) * V_Smith(nv, nl, a)) * matt;

@@ -65,13 +65,52 @@ function outputRatio(dpr, cssW, cssH, auto) {
 // Submission pacing in milliseconds. WebGPU reports completion, not
 // presentation. Estimate service from consecutive queue completions,
 // excluding time the GPU spent waiting for a submission.
+// Completions can be reported late, or only once per refresh: then the queue looks full while the GPU stands idle, and two
+// frames in flight are not enough to hide the report's delay. The frames that start come through no report. So every few
+// seconds a handful start as early as they can, with one more in flight, and if that makes more of them, the pacer gives
+// up some of its wait (PACE: share of the wait, frames in flight), latency for frames. When it gains nothing, it takes it back.
+const PACE = [[1, 2], [0.5, 2], [0, 2], [0, 3]], TOP = PACE.length - 1;
 class FramePacer {
   constructor() {
     this.inflight = this.began = this.submitted = this.finished = 0;
     this.service = this.deviation = this.lateness = 0;
+    this.level = 0;
+    this.trial = false;
+    this.span = this.patience = 1200;  // ms until the next trial; until the next step back down
+    this.since = this.calm = this.held = 0;
+    this._clear();
+  }
+
+  get depth() { return PACE[this.trial ? TOP : this.level][1]; }
+
+  _clear() { this.sum = this.frames = this.worst = 0; }
+
+  _judge(start) {
+    const interval = start - this.began;
+    if (!this.since || interval > 250) { this.since = this.calm = start; this.trial = false; this._clear(); return; }
+    if (start - this.since < 4 * interval) return;                 // (the queue is settling to the new pace)
+    this.sum += interval; this.frames++; this.worst = Math.max(this.worst, interval);
+    if (this.frames < 24 || (!this.trial && start - this.since < this.span)) return;
+    const mean = (this.sum - this.worst) / (this.frames - 1);
+    if (this.trial) {
+      this.trial = false;
+      if (this.held > mean * 1.03) {
+        // a step down that has just been tried and failed waits twice as long for its next turn
+        this.patience = start - this.calm < 4000 ? Math.min(this.patience * 2, 40000) : 1200;
+        this.level = Math.min(this.level + (this.held > mean * 1.1 ? 2 : 1), TOP);
+        this.calm = start; this.span = 600;
+      } else {
+        this.span = Math.min(this.span * 1.6, 8000);
+        if (this.level && start - this.calm > this.patience) { this.level--; this.calm = start; this.span = 600; }
+      }
+    } else if (this.level < TOP) { this.held = mean; this.trial = true; }
+    else if (start - this.calm > this.patience) { this.level--; this.calm = start; this.span = 600; }
+    this.since = start;
+    this._clear();
   }
 
   submit(start, time) {
+    this._judge(start);
     this.inflight++;
     this.began = start;
     this.submitted = time;
@@ -91,11 +130,12 @@ class FramePacer {
   // Target a short overlap to cover completion reporting and GPU jitter.
   // Correct gradually to keep alternating loads (e.g. cached sun layers)
   // out of the movement step. Recover immediately if the queue ran dry.
-  due() {
+  due(now = 0) {
     const overlap = Math.max(0, this.finished - this.submitted);
     const error = overlap - 3.5 - Math.min(8, this.deviation * 1.35);
     const correction = error * (error > 0 ? 0.22 : 0.33) - Math.max(0, 2.7 - overlap);
-    return this.began + this.service + correction - this.lateness;
+    const due = this.began + this.service + correction - this.lateness;
+    return due > now ? now + (this.trial ? 0 : PACE[this.level][0]) * (due - now) : due;
   }
 
   woke(due, now) { this.lateness += 0.2 * (clamp(now - due, 0, 4) - this.lateness); }

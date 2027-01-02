@@ -74,7 +74,8 @@ const HUD_CSS = /* css */`
 .tm-delta:is(.neg,.pos){color:var(--amber);box-shadow:inset 0 -2px 0 currentColor}
 .tm-delta.neg{color:var(--green)}
 .tm-delta:is(.neg,.pos)::before{content:"";position:absolute;inset:0;background:currentColor;opacity:.13}
-.tm-rate{display:flex;justify-content:space-between;margin-top:.22em;padding:.2em .65em;border-radius:var(--rad);background:var(--pan);font-size:max(9px,.7em);font-stretch:87%;font-weight:650;white-space:nowrap;color:var(--soft)}
+.tm-rate{display:flex;flex-wrap:wrap;justify-content:space-between;margin-top:.22em;padding:.2em .65em;border-radius:var(--rad);background:var(--pan);font-size:max(9px,.7em);font-stretch:87%;font-weight:650;white-space:nowrap;color:var(--soft)}
+.tm-rate i{flex-basis:100%;font-style:normal;opacity:.6}
 
 /* the map, bottom left, drawn straight onto the scene, with the corner's name over it */
 .hud-map{left:var(--pl);bottom:var(--pb);width:11em}

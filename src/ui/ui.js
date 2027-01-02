@@ -458,10 +458,10 @@ function createUI(root, handlers) {
     setScreen('hud');
   };
   // One HUD update per drawn race frame. width, height: the picture as rendered
-  ui.update = (s, width, height) => {
+  ui.update = (s, width, height, load) => {
     if (ui.screen !== 'hud' || !s) return;
     const now = performance.now();
-    hud.update(s, now, width, height);
+    hud.update(s, now, width, height, load);
     ui.onboard.update(s, now);
   };
   ui.setNetStats = (str) => {           // (every frame, nearly always with nothing to show)

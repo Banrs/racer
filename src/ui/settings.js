@@ -59,7 +59,7 @@ const SETTINGS_SCHEMA = {
   haloInCockpit: { label: 'Halo in cockpit view', def: true, options: ONOFF, hint: 'Show the halo in Formula 1 cars.' },
   quality: { label: 'Graphics quality', def: 'auto', options: [['auto', 'Auto'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['ultra', 'Ultra']], hint: 'Auto adjusts resolution and effects to keep up with your target.' },
   autoFps: { label: 'Auto target', def: 60, options: [[60, '60 fps'], [90, '90 fps'], [120, '120 fps'], [0, 'Display']], hint: 'Auto quality aims for this rate and can run faster. Display follows your screen.' },
-  showFps: { label: 'FPS counter', def: false, options: ONOFF, hint: 'Show frames per second and the scene resolution beneath the lap timer.' },
+  showFps: { label: 'FPS counter', def: false, options: ONOFF, hint: 'Show frames per second, the graphics card\'s time for a frame, the scene resolution and the card in use beneath the lap timer.' },
   renderScale: { label: 'Resolution scale', def: 1, options: [[0.5, '50%'], [0.67, '67%'], [0.75, '75%'], [0.85, '85%'], [1, '100%']], hint: 'Below 100%, the game upscales to fit your screen.' },
   motionBlur: { label: 'Motion blur', def: true, options: ONOFF, hint: 'Blur fast movement to convey speed.' },
   futureBuildings: { label: 'Future buildings', def: false, options: ONOFF, hint: 'Add stands and a hotel that Spa and Le Mans plan to build.' },

@@ -16,7 +16,7 @@ function attributes({ positions, normals, uvs, zones, parts }, wheel) {
   for (let i = 0; i < zones.length; i++) {
     const z = zones[i], j = root[i], textured = z === ZONE.TEX || z === ZONE.TEXMETAL;
     const gain = wheel ? 1 : painted(z) ? 1.55 : z === ZONE.CARBON || textured ? 0.85 :
-      z === ZONE.TRIM || z === ZONE.METAL || (z >= ZONE.MACHINED && z <= ZONE.SWITCH_RED) ? 0.36 : 1;
+      z === ZONE.TRIM || z === ZONE.METAL || (z >= ZONE.MACHINED && z <= ZONE.SWITCH_RED) || z === ZONE.CAGE ? 0.36 : 1;
     for (let k = 0; k < 3; k++) values[5 * i + k] = normals[3 * i + k] * gain;
     if (uvs && (textured || z === ZONE.PAINT)) {
       values[5 * i + 3] = uvs[2 * i]; values[5 * i + 4] = uvs[2 * i + 1];

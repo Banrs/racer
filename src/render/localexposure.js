@@ -68,7 +68,8 @@ fn localGain(rgb: vec3f, broad: f32, uv: vec2f) -> f32 {
   let own = select(wide, g.x / max(g.y, 1e-7) * LOG_RANGE + LOG_MIN, g.y > 1e-6);
   // stops above (sky, clouds, a white wall in the sun) or below (under a car, a cabin) the exposure's middle grey
   let d = clamp(mix(own, wide, 0.3) - log2(0.18), -6.0, 6.0);
-  return exp2(d * select(-0.1, -0.24, d > 0.0));
+  // (by day a cabin and the shade of a wood are seen, not guessed at; after dusk the dark is the picture)
+  return exp2(d * select(-mix(0.1, 0.2, smoothstep(-0.09, 0.08, view.fog.w)), -0.24, d > 0.0));
 }`;
 
 class LocalExposure {

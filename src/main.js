@@ -206,14 +206,25 @@ function applyQuality() {
   applyWeather();
 }
 // the canvas's CSS size, kept by a ResizeObserver (reading clientWidth every frame forced a layout after the HUD's writes)
-const cssSize = { w: 0, h: 0 };
-if (typeof ResizeObserver === 'function') new ResizeObserver(() => { cssSize.w = canvas.clientWidth; cssSize.h = canvas.clientHeight; }).observe(canvas);
+// px, py: its size in the screen's own pixels, where the browser tells. At 125 or 150 % scaling the CSS size is no whole number,
+// and a canvas a pixel off is stretched by it: a band of blur across the middle of a finished picture.
+const cssSize = { w: 0, h: 0, px: 0, py: 0 };
+if (typeof ResizeObserver === 'function') {
+  const seen = new ResizeObserver(([e]) => {
+    cssSize.w = canvas.clientWidth; cssSize.h = canvas.clientHeight;
+    const own = e?.devicePixelContentBoxSize?.[0];
+    cssSize.px = own?.inlineSize || 0; cssSize.py = own?.blockSize || 0;
+  });
+  try { seen.observe(canvas, { box: 'device-pixel-content-box' }); } catch { seen.observe(canvas); }
+}
 function resize() {
   let w, h;
   if (app.sizeOverride) { [w, h] = app.sizeOverride; } else {
     const cw = cssSize.w || canvas.clientWidth, ch = cssSize.h || canvas.clientHeight;
     const dpr = outputRatio(window.devicePixelRatio, cw, ch, app.autoScale);
     w = Math.floor(cw * dpr); h = Math.floor(ch * dpr);
+    // (not while the observer is a step behind the window, nor where the ratio is capped)
+    if (dpr === window.devicePixelRatio && Math.abs(cssSize.px - cw * dpr) < 2 && Math.abs(cssSize.py - ch * dpr) < 2) { w = cssSize.px; h = cssSize.py; }
   }
   w = Math.max(16, w); h = Math.max(16, h);
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
@@ -225,7 +236,11 @@ function resize() {
 app.autoTier = PHONE ? 'medium' : 'high';
 function adaptScale(dt) {
   const r = app.renderer;
-  if (!app.autoScale || app.sizeOverride || document.hidden) { r.profile = false; return; }
+  if (!app.autoScale || app.sizeOverride || document.hidden) {
+    // (on a fixed tier the two timestamps serve the FPS counter alone)
+    r.profile = app.ui.settings.showFps && !app.sizeOverride && !document.hidden ? 'frame' : false;
+    return;
+  }
   let sample = 0;
   r.profile = 'frame';
   const res = r.profiler?.results;
@@ -918,7 +933,10 @@ function frame(dt, inp = null) {
     if (g.paused) { app.fx.update(0); app.renderer.simDt = 0; }   // (a paused race freezes its spray, sparks, rain and wipers)
     const ui = app.ui;
     // Project the halo from the camera and car pose used for this render, then upload the wheel display.
-    if (ui.screen === 'hud') ui.update(g.snapshot(), app.renderer.width, app.renderer.height);
+    if (ui.screen === 'hud') {
+      gpuLoad.ms = app.renderer.profile ? app.renderer.profiler?.results?.span : 0; gpuLoad.card = gpu.card;
+      ui.update(g.snapshot(), app.renderer.width, app.renderer.height, gpuLoad);
+    }
     const wd = ui.onboard.display;
     if (wd.dirty) { app.cars.updateDisplay(wd.levels, wd.rows); wd.dirty = false; }
     if (!app.freeCam) {
@@ -944,8 +962,10 @@ function frame(dt, inp = null) {
 }
 
 let last = 0, lastRaf = 0, startTimer = 0;
-const pacer = new FramePacer();
-app.maxInflight = 2;  // one frame on the GPU and one being prepared
+const pacer = new FramePacer(), gpuLoad = { ms: 0, card: '' };      // (the HUD's FPS counter)
+app.pacer = pacer;
+app.maxInflight = 3;  // at most: the pacer asks for two, one on the GPU and one being prepared, where that loses nothing
+const queueFull = () => pacer.inflight >= Math.min(pacer.depth, app.maxInflight);
 const canRun = () => app.ready && !app.paused && (!app.switching || !!app.studio.film) && (!document.hidden || app.online.active);
 function cancelStart() {
   if (startTimer) clearTimeout(startTimer);
@@ -968,7 +988,10 @@ function startFrame(t) {
     const now = performance.now();
     app.frameService = pacer.complete(sub, now) / 1000;
     if (reveal) reveal();
-    if (startTimer && !pacer.inflight && canRun() && !document.hidden) startFrame(now);
+    if (!canRun() || document.hidden) return;
+    if (startTimer) { if (!pacer.inflight) startFrame(now); }
+    // A GPU slower than the display: the next frame is due by now, not at the display's next tick
+    else if (pacer.service * (app.refreshHz || 60) > 1000) schedule(now, now);
   };
   gpu.device.queue.onSubmittedWorkDone().then(done, done);
 }
@@ -977,22 +1000,27 @@ function loop(t) {
   autoQuality.tick(app, lastRaf ? clamp((t - lastRaf) / 1000, 0, 0.1) : 1 / 60);
   lastRaf = t;
   if (!canRun()) { last = performance.now(); cancelStart(); return; }
+  const now = performance.now();
+  // The display stamp removes callback jitter. Remote cars use the
+  // monotonic clock, as does a tick immediately after a delayed start.
+  schedule(now, t > last + 2 && t <= now && !app.online?.active ? t : now);
+}
+// Starts a frame, at time t, now or when it is due.
+function schedule(now, t) {
   // A pending launch already owns the next free slot, even if multiple
   // display ticks pass while the GPU is occupied.
-  if (startTimer || pacer.inflight >= app.maxInflight) return;
-  const now = performance.now(), due = pacer.due();
+  if (startTimer || queueFull()) return;
+  const due = pacer.due(now);
   if (pacer.inflight && pacer.service && due > now + 0.5) {
     startTimer = setTimeout(() => {
       startTimer = 0;
       const wake = performance.now();
       pacer.woke(due, wake);
-      if (pacer.inflight < app.maxInflight && canRun()) startFrame(wake);
+      if (!queueFull() && canRun()) startFrame(wake);
     }, due - now);
     return;
   }
-  // The display stamp removes callback jitter. Remote cars use the
-  // monotonic clock, as does a tick immediately after a delayed start.
-  startFrame(t > last + 2 && t <= now && !app.online?.active ? t : now);
+  startFrame(t);
 }
 
 async function initCars(models) {

@@ -267,8 +267,8 @@ const lampAxis = (L) => L.dir || (L.at ? [L.at[0] - L.pos[0], L.at[1] - L.pos[1]
 const lampAim = (L) => L.at || [L.pos[0], L.pos[1] - 10, L.pos[2]];     // where the light lands: the aim point, or the ground below
 
 // Scalar illuminance (lux) a list of lamps (addStatic's form) puts at p, unoccluded: the same falloff, cone and
-// range window the shaders use.
-function illuminance(lamps, p) {
+// range window the shaders use. level: what falls on level ground there instead (by each lamp's height in its sky).
+function illuminance(lamps, p, level = false) {
   let e = 0;
   for (const L of lamps) {
     const dx = p[0] - L.pos[0], dy = p[1] - L.pos[1], dz = p[2] - L.pos[2], d2 = dx * dx + dy * dy + dz * dz, r2 = L.range * L.range;
@@ -281,7 +281,7 @@ function illuminance(lamps, p) {
       I = Math.min(1, Math.max(0, (c - co) / Math.max(ci - co, 1e-3))); I = I * I * (3 - 2 * I);
     }
     const win = Math.max(0, 1 - (d2 * d2) / (r2 * r2));
-    e += L.cd * I * win * win / Math.max(d2, 1);
+    e += L.cd * I * win * win / Math.max(d2, 1) * (level ? Math.max(0, -dy) / (Math.sqrt(d2) || 1) : 1);
   }
   return e;
 }
@@ -346,6 +346,18 @@ class Lights {
   // Scalar illuminance (lux) the static lamps put at p, unoccluded and at full level: the incident-light reading the
   // exposure estimate needs under floodlights (the sun and sky terms alone know nothing of them).
   illuminanceAt(p) { return illuminance(this.statics, p); }
+  // ... and on the road ahead of a camera at p that looks along (x, z): a meter's reading of what the picture shows. The
+  // lit road underfoot counts as long as it is in the picture, also where the lamps end just ahead. A camera in the air,
+  // above the lamps, finds their light further down.
+  roadLight(p, x, z) {
+    let most = 0;
+    for (const drop of [1.5, 12, 30]) {
+      const at = (d) => illuminance(this.statics, [p[0] + x * d, p[1] - drop, p[2] + z * d], true);
+      most = Math.max(most, (at(1) + at(8)) / 2, (at(10) + at(25) + at(45)) / 3);
+      if (most > 5) break;
+    }
+    return most;
+  }
 
   // Uploads the static lights and bins them. Call after all addStatic().
   build() {

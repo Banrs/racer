@@ -459,10 +459,19 @@ class Shadows {
       // A fast turn can put every map over budget. Raise age to the
       // fourth power to give a late far layer its turn even under load.
       const age = dt / (i === 1 ? 0.05 : i === 2 ? 0.11 : 0.16);
-      const late = Math.max(age ** 4, travel / (0.45 * d[io]), drift / (0.06 * old));
+      // (the second map's crowns sway within a penumbra ten times as wide: two thirds of a texel does not show there)
+      const late = Math.max(age ** 4, travel / ((i === 1 ? 0.7 : 0.45) * d[io]), drift / (0.06 * old));
       if (late >= most) { most = late; next = i; }
     }
     if (next >= 0) this.refresh[next] = true;
+    // At speed the camera leaves a map by its front. The second one, which every wood is drawn into, is laid a little ahead
+    // along the way, so that it serves one frame more. The eye stays well inside: that map shades the cabin too.
+    const was = this._was ??= [NaN, 0, 0], mx = main.pos[0] - was[0], mz = main.pos[2] - was[2], step = Math.hypot(mx, mz);
+    if (this.refresh[1] && this.cacheFrom && step > 0.2 && step < 12 && (mx * fwd[0] + mz * fwd[2]) / step > 0.7) {
+      const L = this._last[1], lead = Math.min(0.05 * L.r, L.r - Math.hypot(L.x - main.pos[0], L.y - main.pos[1], L.z - main.pos[2]) - 1);
+      if (lead > 0) { L.x += mx / step * lead; L.z += mz / step * lead; }
+    }
+    was[0] = main.pos[0]; was[1] = main.pos[1]; was[2] = main.pos[2];
     for (let i = 0; i < CASCADES; i++) {
       if (!this.refresh[i]) continue;
       const L = this._last[i], { x: cx, y: cy, z: cz, r: radius } = L;

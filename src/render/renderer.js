@@ -635,7 +635,9 @@ class Renderer {
     const eSky = 900 * saturate((sy + 0.12) / 0.2) ** 2 + 2.0;
     // under the floodlights, the light they put around the camera (a venue lit for television is far brighter than
     // the twilight sky; without it the band around this estimate held the meter at a moonlit exposure)
-    let eLamp = this.lights.level > 0 ? this.lights.illuminanceAt(P) * this.lights.level : 0;
+    // (as they fall on the road: read at the eye, from all sides, they count double, and every night race was a stop too dark)
+    const flat = Math.hypot(W[8], W[10]) || 1;
+    let eLamp = this.lights.level > 0 ? this.lights.roadLight(P, -W[8] / flat, -W[10] / flat) * this.lights.level : 0;
     // A night driver meters the strip of road in front of the car. With no track lights, using
     // only the light at the eye would set the iris for moonlight and clip the entire beam.
     // Estimate grazing incidence on a level road 20 m ahead, fading to ambient for remote views.
@@ -643,8 +645,9 @@ class Renderer {
     for (let i = 0; i < this.lights.projectorCount; i++) {
       const k = 8 + 16 * i;
       const d2 = (P[0] - lamps[k]) ** 2 + (P[1] - lamps[k + 1]) ** 2 + (P[2] - lamps[k + 2]) ** 2;
-      eLamp += lamps[k + 5] * (0.5 / 20) / (20 * 20 + d2);
+      eLamp += lamps[k + 5] * 0.0135 / (20 * 20 + d2);       // (the beam's share toward the road there, and its slant)
     }
+    this.lampShare = eLamp * 0.4 / (eLamp * 0.4 + eSky);
     this.exposure = this.exposureBias * 0.55 / (eSun * 0.55 + eSky + 60 * Math.max(sy, 0) + eLamp * 0.4);
     // a high sun: the meter asks for more than the band around this estimate allowed, which left the road and the
     // verges a stop too dark under a bright sky. A quarter of a stop more by day, none toward dusk.
@@ -807,7 +810,7 @@ class Renderer {
       if (transparent) this.onTransparent(pass, this);
       pass.end();
     }
-    this.post.update(this.sunSin, dt, this._cars()?.interior >= 0);
+    this.post.update(this.sunSin, dt, this._cars()?.interior >= 0, this.lampShare);
     if (this.post.motionBlur) this.post.spin(this._cars(), view, vd[V.venue + 3] / 60 / Math.max(dt, 1 / 400));
     this.post.heat.on = this.post.lens; this.post.heat.commit(view.pos[0], view.pos[1], view.pos[2], this.time);
     this.post.fsr.update(this.near, phases, resetView, jx, jy);

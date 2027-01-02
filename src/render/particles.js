@@ -839,7 +839,7 @@ fn projectFx(vi: u32, ii: u32, mirror: bool) -> VOut {
     let frac = sat(d.v.w / d.a.y);
     let sheet = kind == 11.0;
     var puffA = d.b.a;
-    if (kind < 11.5 && !mirror) { puffA *= chaseWater(rel, view.follow); }
+    if (!mirror) { puffA *= mix(chaseWater(rel, view.follow), 1.0, select(smoothstep(0.25, 0.7, puffA), 0.0, kind < 11.5)); }
     if (kind >= 11.5 && puffA < 0.045) {
       if (fract(pattern * 7.31) * 0.045 > puffA) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
       puffA = 0.045;

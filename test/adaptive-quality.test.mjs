@@ -165,3 +165,53 @@ test('Auto honours the manual ceiling and avoids oversized display buffers on hi
   assert.equal(outputRatio(2, 3840, 2160, true), 1);
   assert.ok(Math.abs(outputRatio(2, 1728, 1117, true) ** 2 * 1728 * 1117 - 3.15e6) < 1);
 });
+
+// The frame loop (main.js) against a model display and GPU. heard(t): when the page learns of a frame finished at t.
+function frameRate({ hz, work, heard, seconds = 120 }) {
+  let seed = 7; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+  const pacer = new FramePacer(), period = 1000 / hz, queue = [{ t: 0, kind: 'tick' }], rates = [];
+  let now = 0, free = 0, frames = 0, timer = null, mark = 0, busy = 0;
+  const start = () => {
+    timer = null;
+    const sub = now + 4; pacer.submit(now, sub); busy = sub; frames++;
+    free = Math.max(sub, free) + work * (0.9 + 0.2 * rnd());
+    queue.push({ t: Math.max(heard(free), sub), kind: 'done', sub });
+  };
+  const schedule = () => {
+    if (timer || pacer.inflight >= pacer.depth) return;
+    const due = pacer.due(now);
+    if (pacer.inflight && pacer.service && due > now + 0.5) queue.push(timer = { t: due + 0.5, kind: 'timer', due }); else start();
+  };
+  for (let tick = 0; now < seconds * 1000;) {
+    queue.sort((a, b) => a.t - b.t);
+    const e = queue.shift(); now = Math.max(now, e.t, busy);
+    if (now - mark > 10000) { rates.push(frames * 1000 / (now - mark)); mark = now; frames = 0; }
+    if (e.kind === 'tick') { queue.push({ t: ++tick * period, kind: 'tick' }); schedule(); } else if (e.kind === 'timer') {
+      if (e !== timer) continue;
+      timer = null; pacer.woke(e.due, now); if (pacer.inflight < pacer.depth) start();
+    } else {
+      pacer.complete(e.sub, now);
+      if (timer) { if (!pacer.inflight) start(); } else if (pacer.service * hz > 1000) schedule();
+    }
+  }
+  return rates;
+}
+
+test('the frame rate holds however late the browser reports a finished frame', () => {
+  for (const hz of [60, 144]) for (const work of [13, 16, 25]) {
+    const period = 1000 / hz, most = Math.min(hz, 1000 / work);
+    for (const [name, heard] of [['at once', t => t], ['once per refresh', t => Math.ceil(t / period) * period], ['6 ms late', t => t + 6]]) {
+      const rates = frameRate({ hz, work, heard });
+      // (the first ten seconds are the pacer's to find out; the mean over the rest, and no slow slide)
+      const rest = rates.slice(1), mean = rest.reduce((a, b) => a + b) / rest.length;
+      assert.ok(mean > 0.93 * most, `${hz} Hz, ${work} ms, reported ${name}: ${mean.toFixed(1)} of ${most.toFixed(1)} fps`);
+      assert.ok(Math.min(...rest) > 0.85 * most, `${hz} Hz, ${work} ms, reported ${name}: sinks to ${Math.min(...rest).toFixed(1)} of ${most.toFixed(1)} fps`);
+    }
+  }
+});
+
+test('the pacer keeps its wait, and two frames in flight, where that costs no frames', () => {
+  const pacer = new FramePacer();
+  for (let i = 0, t = 0; i < 2000; i++, t += 1000 / 60) { pacer.submit(t, t + 3); pacer.complete(t + 3, t + 11); }
+  assert.equal(pacer.level, 0);
+});

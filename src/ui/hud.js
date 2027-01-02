@@ -24,7 +24,7 @@ const hudHtml = `<section class="ag-sec ag-hud" aria-hidden="true">
       <div class="tm-row"><span class="ag-cap">Best</span><b data-r="best"></b></div>
       <div class="tm-row tm-delta" data-r="delta"><span class="ag-cap">Delta</span><b data-r="deltaTxt"></b></div>
     </div>
-    <div class="tm-rate" data-r="rate" hidden><span><b data-r="fps"></b> FPS</span><span data-r="sceneSize"></span></div>
+    <div class="tm-rate" data-r="rate" hidden><span><b data-r="fps"></b> FPS<span data-r="gpuTime"></span></span><span data-r="sceneSize"></span><i data-r="card"></i></div>
   </div>
   <div class="hud-map"><div class="hud-corner" data-r="corner"></div><canvas data-r="map"></canvas></div>
   <div class="hud-car">
@@ -133,7 +133,7 @@ function createHud(section, R, { settings, touch, message }) {
   // Count complete frame intervals. Only a real pause resets the clock.
   let countedFrom = null, frames = 0;
   function resetRate() { lastSlot = 0; countedFrom = null; show(R.rate, false); }
-  function countFrame(now, width, height) {
+  function countFrame(now, width, height, load) {
     if (!settings.showFps) { if (countedFrom !== null) resetRate(); return; }
     if (countedFrom === null) { countedFrom = now; frames = 0; return; }
     const elapsed = now - countedFrom;
@@ -142,6 +142,7 @@ function createHud(section, R, { settings, touch, message }) {
     const fps = frames * 1000 / elapsed;
     text(R.fps, fps < 1 ? fps.toPrecision(1) : String(Math.round(fps)));
     text(R.sceneSize, width + '×' + height);
+    text(R.gpuTime, load?.ms > 0 ? ` · GPU ${load.ms.toFixed(1)} ms` : ''); text(R.card, load?.card || '');
     show(R.rate, true);
     countedFrom = now; frames = 0;
   }
@@ -262,10 +263,11 @@ function createHud(section, R, { settings, touch, message }) {
   return {
     reset, resetRate,
     setTrack(t) { track = t; minimap.setTrack(t); },
-    // s: Game.snapshot(); width, height: the picture as rendered, for the FPS counter
-    update(s, now, width, height) {
+    // s: Game.snapshot(); width, height: the picture as rendered, and load: { ms: the GPU's time for a frame, card: whose },
+    // for the FPS counter
+    update(s, now, width, height, load) {
       snap = s;
-      countFrame(now, width, height);
+      countFrame(now, width, height, load);
       everyFrame(s, now);
       // Use fixed time slots. Rounding the interval to a whole number of
       // frames stretched five seconds of pedal history to 6.7 at 30 Hz.

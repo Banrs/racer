@@ -202,7 +202,7 @@ fn cabinSeen(p: vec3f, r: vec3f) -> vec4f {
       let faces = smoothstep(0.7, 0.3, dot(r, surfaceNormal(textureLoad(normalTex, px, 0))));
       let known = faces * (1.0 - smoothstep(0.02, 0.3, gap));
       if (known > best.a) {
-        let at = h.xy / dims; let d = 3.0 / dims;
+        let at = h.xy / dims; let d = (3.0 + 120.0 * gap) / dims;          // (the less it is known, the softer)
         let edge = min(min(at.x, 1.0 - at.x), min(at.y, 1.0 - at.y));
         // (two faces a few millimetres apart mirror side by side, and a pane is never quite flat)
         let c = textureSampleLevel(litTex, opticalSampler, at + d * vec2f(0.4, 1.0), 0.0).rgb + textureSampleLevel(litTex, opticalSampler, at + d * vec2f(-1.0, 0.4), 0.0).rgb
@@ -398,12 +398,13 @@ fn displayUV(lp: vec3f) -> vec2f { let d = lp - DISP_C; return vec2f(dot(d, DISP
 // Scanned blacks can fall below 0.1% reflectance. Restore matt trim to 2–5%.
 function cabinLight(model) {
   const eye = model.anchors?.driverEye ?? model.anchors?.cockpit;
-  if (!eye || !model.textures?.detail) return '';
+  const scan = !!model.textures?.detail;
+  if (!eye || !(scan || model.id === 'ferrari_296gt3')) return '';
   return `  if (interior && distance(lp, ${vec3(eye)}) < 1.4) {
     // (the carbon and rubber a driver holds are matt: they scatter what the lacquer of the bodywork mirrors)
     if (carbon) { s.albedo *= 0.75; s.roughness = max(s.roughness, 0.52); s.model = 0.0; s.param = 0.0; }
-    if (zone == ${ZONE.TRIM}) { s.albedo += 0.026; }
-  }
+${scan ? `    if (zone == ${ZONE.TRIM}) { s.albedo += 0.026; }
+` : ''}  }
 `;
 }
 
@@ -856,6 +857,11 @@ ${model.id === 'ferrari_sf26' ? `    // The import's lamps are 4 mm squares, in 
     // (the fibres' ends catch the light where the cloth turns away)
     let rim = pow(1.0 - sat(dot(s.N, normalize(toEye))), 3.0);
     s.albedo = vec3f(0.019, 0.035, 0.07) * (1.0 + 0.4 * nap + 0.5 * (pile.z - 0.5)) * (1.0 + 1.7 * rim); s.roughness = 0.95;
+  } else if (zone == ${ZONE.CAGE}) {
+    // Steel tube under a coat of paint, a little uneven from the gun.
+    let g = grainAxes(lp, n0); let orange = grain(g, 9.0, 0.00006, vec4f(0.0, 1.0, 0.0, 0.0), length(lfw));
+    s.N = leaned(s.N, toWorld, g, orange.xy);
+    s.albedo = vec3f(0.34, 0.345, 0.35) * (0.97 + 0.06 * orange.z); s.roughness = 0.55;
   } else if (zone == ${ZONE.FLOCK}) {
     s.albedo = vec3f(0.013) * (1.0 + 0.9 * pow(1.0 - sat(dot(s.N, normalize(toEye))), 4.0)); s.roughness = 1.0;
   } else if (zone == ${ZONE.WEBBING}) {

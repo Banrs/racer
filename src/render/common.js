@@ -85,6 +85,7 @@ fn windFront(q: vec2f) -> f32 {
 }
 // A chase camera sits inside its own car's wake, where the car would be all but hidden. The spray is thinned along the line
 // of sight to the car's body only: the tyres' trails, the white road behind it and all that is ahead keep all their water.
+// So is the smoke and dust of the cars ahead, which hung over the followed car as a grey veil, but only while it is thin.
 fn chaseWater(rel: vec3f, follow: vec4f) -> f32 {
   if (follow.w <= 0.0) { return 1.0; }
   let t = dot(rel, follow.xyz);
